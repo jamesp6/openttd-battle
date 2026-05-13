@@ -1,0 +1,97 @@
+/*
+ * outpost.nml — Stage 1 placeholder Outpost industry.
+ *
+ * Defines:
+ *   - A custom industry tile (outpost_tile) that visually borrows the
+ *     vanilla Factory main building (tile id 0x07) and accepts GOOD
+ *     cargo. Per-tile cargo acceptance is what the station-accept
+ *     calculation reads, so it must live here on the tile, not just
+ *     on the industry.
+ *   - A 1-tile industry layout placing one outpost_tile at (0, 0).
+ *   - The Outpost industry itself: substitutes Temperate Factory for
+ *     misc behaviour, but uses our custom layout so station tooltips
+ *     show "Accepts: Goods" and trains can unload normally.
+ *
+ * See design/stage1_tasks.md Phase 1 for context.
+ */
+
+grf {
+    grfid:                  "JP\01\01";
+    name:                   string(STR_GRF_NAME);
+    desc:                   string(STR_GRF_DESC);
+    url:                    string(STR_GRF_URL);
+    version:                2;
+    min_compatible_version: 1;
+}
+
+/* Cargo labels we reference. GOOD is vanilla Goods (4-letter label
+ * from the cargo translation table). */
+cargotable {
+    GOOD
+}
+
+/* Custom industry tile. Substitutes Factory tile 0x07 for sprite
+ * graphics; overrides cargo acceptance to take GOOD instead of
+ * Factory's coal/grain/livestock mix. The 8 is the acceptance
+ * weight — same as the vanilla Factory uses for its inputs. */
+item(FEAT_INDUSTRYTILES, outpost_tile) {
+    property {
+        substitute:      0x07;
+        accepted_cargos: [[GOOD, 8]];
+    }
+}
+
+/* Single-tile layout — Outpost is one tile, marked with outpost_tile. */
+tilelayout outpost_layout {
+    0, 0: outpost_tile;
+}
+
+/* Production callback. Each invocation consumes 1 GOOD, produces
+ * nothing. Wired into produce_256_ticks (cb 0x29B), which fires for
+ * each industry roughly every 256 ticks regardless of deliveries.
+ *
+ * Stage 1 TODO: scale subtract_input by current_production_level so
+ * GSIndustry.SetProductionLevel() will tune consumption at Stage 4.
+ * For Stage 1, a fixed rate is fine. */
+produce(produce_outpost,
+    [GOOD: 1;],
+    [],
+    0
+)
+
+item(FEAT_INDUSTRIES, outpost) {
+    property {
+        substitute:           INDUSTRYTYPE_TEMPERATE_FACTORY;
+        name:                 string(STR_IND_OUTPOST);
+        nearby_station_name:  string(STR_STATION_OUTPOST);
+
+        /* Industry-level cargo declaration. Drives the cargo monitor
+         * and industry-window text; per-tile acceptance is what the
+         * station-accept calculation reads. */
+        cargo_types: [
+            accept_cargo("GOOD"),
+        ];
+
+        /* Use our custom 1-tile layout, not Factory's 4-tile layout. */
+        layouts: [outpost_layout];
+
+        /* Processing industry so it does not auto-close when starved
+         * (depletion is handled by the Game Script). */
+        life_type:            IND_LIFE_TYPE_PROCESSING;
+
+        /* Spawn behaviour: never appear at map gen or randomly mid-game.
+         * Only player-funded or GS-spawned. */
+        prob_in_game:         0;
+        prob_map_gen:         0;
+        /* Stage 1 dev: free to fund for quick iteration. */
+        fund_cost_multiplier: 0;
+
+        /* Bright red on the minimap. */
+        map_colour:           194;
+    }
+
+    graphics {
+        produce_cargo_arrival: produce_outpost;
+        produce_256_ticks:     produce_outpost;
+    }
+}

@@ -1,0 +1,8 @@
+##grflangid 0x01
+
+STR_GRF_NAME            :Battle mod — Outpost (Stage 1 placeholder)
+STR_GRF_DESC            :Stage 1 placeholder Outpost industry. Accepts Goods; monthly consumption controlled by the companion Game Script. Not for production use.
+STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
+
+STR_IND_OUTPOST         :Outpost
+STR_STATION_OUTPOST     :{STRING} Outpost
