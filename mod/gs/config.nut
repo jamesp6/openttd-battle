@@ -1,15 +1,15 @@
 /*
  * config.nut — Stage 1 tunables for the Battle mod GS.
  *
- * Edit values in this file, then rebuild the GS tar and reinstall:
+ * Edit values in this file. If running from a loose folder (the
+ * recommended setup for testing), the changes apply next launch.
  *
+ * If running from a tar, rebuild and reinstall first:
  *     cd mod/gs && tar -cf ../build/outpost_gs.tar *.nut
  *     cp mod/build/outpost_gs.tar ~/Documents/OpenTTD/game/
- *     (Windows: copy via Explorer to %USERPROFILE%\Documents\OpenTTD\game\)
  *
- * OpenTTD must be fully restarted to pick up changes (quitting to
- * main menu is not enough). The new values take effect on the next
- * new game.
+ * OpenTTD must be fully restarted to pick up changes. New values
+ * apply at the next new game.
  *
  * --- What is tunable here ---
  * Anything in this table is runtime / GS-controlled. Values that
@@ -17,10 +17,11 @@
  * but cannot be edited here — see mod/newgrf/outpost.nml.
  *
  * --- What lives in outpost.nml (recompile-only) ---
- *   fund_cost_multiplier   : Outpost fund price. Currently 0 (free).
- *   substitute             : Industry visual template (Factory).
- *   life_type              : IND_LIFE_TYPE_PROCESSING (no auto-close).
- *   map_colour             : Minimap colour (194 = red).
+ *   fund_cost_multiplier  : Outpost fund price. Currently 0 (free).
+ *   substitute            : Industry visual template (Factory).
+ *   life_type             : IND_LIFE_TYPE_PROCESSING (no auto-close).
+ *   map_colour            : Minimap colour (194 = red).
+ *   produce_256_ticks     : Consumes 1 GOOD per ~256 ticks (~8/month).
  */
 
 Config <- {
@@ -29,9 +30,9 @@ Config <- {
     // Player economy
     // ---------------------------------------------------------------
 
-    // One-off cash bonus granted to the human player at game start.
-    // Default OpenTTD start is ~£100,000 with the standard loan.
-    // 10_000_000 = £10M, comfortable for testing without running out.
+    // One-off cash bonus granted to the human company at game start
+    // (on ET_COMPANY_NEW). Default OpenTTD start is ~£100,000 with
+    // the standard loan; 10_000_000 = £10M.
     starter_cash_bonus = 10000000,
 
     // ---------------------------------------------------------------
@@ -39,13 +40,32 @@ Config <- {
     // ---------------------------------------------------------------
 
     // Chebyshev radius around each Outpost. Stage 1 design value is
-    // 20 (gives a 41x41 square). Lower values = faster sign placement
-    // during testing; higher = more dramatic territory.
+    // 20 (41x41 square).
     territory_radius = 20,
 
     // Character (or short string) used for perimeter signs.
-    // A single character keeps the sign tiles uncluttered.
     sign_character = ".",
+
+    // ---------------------------------------------------------------
+    // Stage 1 enforcement
+    // ---------------------------------------------------------------
+
+    // Number of in-game months from company founding during which no
+    // enforcement runs (no demolition, no depletion checks). Lets the
+    // player set up an Outpost and supply line without being killed
+    // by the rules before they understand them.
+    grace_months = 6,
+
+    // ---------------------------------------------------------------
+    // Victory
+    // ---------------------------------------------------------------
+
+    // Fraction of buildable map tiles the player must claim (cover
+    // with stocked Outpost territory) to trigger Stage 1 victory.
+    // 0.5 = 50%. Stage 1 has only the human company so this is
+    // essentially "dominate half the map". Stage 2+ replaces this
+    // with a competitive condition.
+    victory_tile_ratio = 0.5,
 
     // ---------------------------------------------------------------
     // Logging

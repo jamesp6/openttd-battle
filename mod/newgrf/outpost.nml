@@ -20,7 +20,7 @@ grf {
     name:                   string(STR_GRF_NAME);
     desc:                   string(STR_GRF_DESC);
     url:                    string(STR_GRF_URL);
-    version:                2;
+    version:                4;
     min_compatible_version: 1;
 }
 
@@ -44,6 +44,17 @@ item(FEAT_INDUSTRYTILES, outpost_tile) {
 /* Single-tile layout — Outpost is one tile, marked with outpost_tile. */
 tilelayout outpost_layout {
     0, 0: outpost_tile;
+}
+
+/* Always-allow location check. Overrides every vanilla placement
+ * restriction inherited from Temperate Factory:
+ *   - "one Factory per town" → multiple Outposts per town OK
+ *   - industry-conflict distance → no minimum distance to other industries
+ *   - cargo-distance / town-distance requirements → none
+ * The Game Script is the sole arbiter of where Outposts can exist
+ * (it currently allows anywhere; design may tighten this later). */
+switch (FEAT_INDUSTRIES, SELF, outpost_location_ok, 1) {
+    return CB_RESULT_LOCATION_ALLOW;
 }
 
 /* Production callback. Each invocation consumes 1 GOOD, produces
@@ -88,10 +99,17 @@ item(FEAT_INDUSTRIES, outpost) {
 
         /* Bright red on the minimap. */
         map_colour:           194;
+
+        /* Override Temperate Factory's conflicting industry list.
+         * Empty -> CheckIfFarEnoughFromConflictingIndustry passes for
+         * every nearby industry. Stage 1 lets the player place Outposts
+         * anywhere, including overlapping with real industries. */
+        conflicting_ind_types: [];
     }
 
     graphics {
         produce_cargo_arrival: produce_outpost;
         produce_256_ticks:     produce_outpost;
+        location_check:        outpost_location_ok;
     }
 }
