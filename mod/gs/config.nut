@@ -43,8 +43,21 @@ Config <- {
     // 20 (41x41 square).
     territory_radius = 20,
 
-    // Character (or short string) used for perimeter signs.
+    // Character (or short string) used for the body of a perimeter
+    // sign. The actual sign text is prefixed with an SCC colour
+    // code (e.g. SCC_RED) so the dot inherits the owning company's
+    // primary livery colour.
     sign_character = ".",
+
+    // Maximum decay TTL, in weeks, for a perimeter sign that is no
+    // longer on the boundary of the controlled territory. Each
+    // obsolete sign is assigned a random TTL between 1 and this
+    // value; one tick (= 1 game week) later that TTL counts down,
+    // and the sign vanishes when it hits zero. Gives the border a
+    // "fading out" feel when an Outpost depletes or is destroyed
+    // instead of all the signs disappearing at once. Default 8 ≈ a
+    // two-month soft fade.
+    border_sign_decay_weeks_max = 8,
 
     // ---------------------------------------------------------------
     // Stage 1 enforcement

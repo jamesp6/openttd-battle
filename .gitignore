@@ -7,3 +7,7 @@ docs/source/*
 /out
 /vcpkg_installed
 /mod/build/
+/mod/newgrf/.nmlcache/
+/mod/newgrf/sprites/__pycache__/
+/.claude/
+/.refs/
