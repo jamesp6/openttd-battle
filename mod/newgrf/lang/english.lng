@@ -1,8 +1,8 @@
 ##grflangid 0x01
 ##plural 0
 
-STR_GRF_NAME            :Battle mod — Outpost (Stage 1.2)
-STR_GRF_DESC            :Stage 1.2 Outpost industry. Accepts Military Supplies; continuous radius derived from stockpile and altitude. Companion Game Script required.
+STR_GRF_NAME            :Battle mod — Outpost (Stage 1.3)
+STR_GRF_DESC            :Stage 1.3 Outpost industry. Player-fundable on a flat 3×3 pad; accepts Military Supplies; continuous radius derived from stockpile and altitude. Companion Game Script required.
 STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
 
 STR_IND_OUTPOST         :Outpost

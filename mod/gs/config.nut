@@ -39,6 +39,47 @@ Config <- {
     starter_cash_bonus = 100000000,
 
     // ---------------------------------------------------------------
+    // Outpost build cost (Stage 1.3)
+    // ---------------------------------------------------------------
+    //
+    // The NewGRF keeps fund_cost_multiplier = 0 (the vanilla "Fund new
+    // industry" dialog is free). The GS charges the real build cost on
+    // ScriptEventIndustryOpen instead, so cost + 50% demolition refund
+    // share a single source of truth here.
+    //
+    //   outpost_cost_mode:
+    //     "production" — charge outpost_build_cost_production (£100k).
+    //     "testing"    — charge nothing. Used during 1.x feature work.
+    //
+    // STAGE 1.5 AUDIT GATE: this MUST be flipped to "production" before
+    // any competitive match. Stage 1.5 Phase 8 verifies it. The flip
+    // needs no recompile — edit this value and restart OpenTTD.
+    outpost_cost_mode = "testing",
+
+    // Production-mode Outpost build cost, in pounds. Concept §11 v1
+    // baseline = £100,000. Demolition refund is floor(0.5 * this).
+    outpost_build_cost_production = 100000,
+
+    // ---------------------------------------------------------------
+    // Terraform rate-limit (Stage 1.3 Phase 3)
+    // ---------------------------------------------------------------
+    //
+    // Written into the engine's native per-company terraform limiter
+    // (Company::terraform_limit) at match start via
+    // GSGameSettings.SetValue. All terraform draws — explicit toolbar
+    // AND implicit track/road/station/etc. placement — share this pool.
+    //
+    //   terraform_frame_burst     : max tiles a company can hold at
+    //                               once (the reservoir cap).
+    //   terraform_per_64k_frames  : regen rate. One game month ≈ 30
+    //                               days × 74 ticks ≈ 2220 frames;
+    //                               12 × (65536 / 2220) ≈ 354 yields
+    //                               ~12 tiles regenerated per month.
+    //                               Refine in Phase 6/7 playtest.
+    terraform_frame_burst    = 12,
+    terraform_per_64k_frames = 354,
+
+    // ---------------------------------------------------------------
     // Defense (Stage 1.2)
     // ---------------------------------------------------------------
 

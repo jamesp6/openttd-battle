@@ -223,7 +223,25 @@ class MainGS extends GSController {
 
     // Victory state (one-shot; set true once threshold reached)
     victory_achieved               = false;
+
+    // --- Stage 1.3 ---------------------------------------------------
+
+    // Terraform rate-limit applied once at match start (Phase 3).
+    terraform_configured           = false;
+
+    // Voluntary-demolition command console (Phase 5).
+    //   story_page_id    : the StoryPage holding the command buttons.
+    //   demolish_element : the SPET_BUTTON_TILE element id on it.
+    //   pending_demolish : industry_id awaiting the confirm dialog
+    //                      answer, or -1 when no confirm is open.
+    story_page_id                  = -1;
+    demolish_element               = -1;
+    pending_demolish               = -1;
 }
+
+// Fixed GSGoal.Question unique id for the demolish confirm dialog.
+// Single in-flight confirm at a time, so one constant is enough.
+QID_DEMOLISH_CONFIRM <- 0xD301;
 
 // --- entry point ----------------------------------------------------
 
@@ -254,8 +272,16 @@ function MainGS::Start() {
     this.EnableMultipleIndustryPerTown();
     this.EnableRawIndustryConstruction();    // TEST — remove before ship
 
+    // Phase 3 — apply the engine terraform rate-limit once at match
+    // start (idempotent; guarded by terraform_configured).
+    this.ConfigureTerraformBudget();
+
     while (true) {
         this.DrainEvents();
+
+        // Phase 5 — (re)create the demolish command console once the
+        // player company exists. Cheap no-op when already valid.
+        this.EnsureStoryPage();
 
         if (this.outpost_type == -1) {
             this.outpost_type = this.FindOutpostType();
@@ -365,8 +391,29 @@ function MainGS::EnableRawIndustryConstruction() {
 
 function MainGS::DrainEvents() {
     while (GSEventController.IsEventWaiting()) {
-        local e = GSEventController.GetNextEvent();
-        if (e.GetEventType() != GSEvent.ET_COMPANY_NEW) continue;
+        local e  = GSEventController.GetNextEvent();
+        local et = e.GetEventType();
+
+        if (et == GSEvent.ET_INDUSTRY_OPEN) {
+            local ie = GSEventIndustryOpen.Convert(e);
+            this.HandleIndustryOpen(ie.GetIndustryID());
+            continue;
+        }
+        if (et == GSEvent.ET_STORYPAGE_TILE_SELECT) {
+            local se = GSEventStoryPageTileSelect.Convert(e);
+            if (se.GetStoryPageID() == this.story_page_id) {
+                this.HandleDemolishTilePick(se.GetTile());
+            }
+            continue;
+        }
+        if (et == GSEvent.ET_GOAL_QUESTION_ANSWER) {
+            local qe = GSEventGoalQuestionAnswer.Convert(e);
+            if (qe.GetUniqueID() == QID_DEMOLISH_CONFIRM) {
+                this.HandleDemolishAnswer(qe.GetButton());
+            }
+            continue;
+        }
+        if (et != GSEvent.ET_COMPANY_NEW) continue;
 
         local ce  = GSEventCompanyNew.Convert(e);
         local cid = ce.GetCompanyID();
@@ -395,6 +442,226 @@ function MainGS::DrainEvents() {
         }
         GSLog.Info("");
     }
+}
+
+// --- Stage 1.3: build cost, terraform budget, demolition ----------
+
+// Effective Outpost build cost for the active mode. "production" =
+// the configured £100k baseline; anything else (default "testing")
+// is free. The 50% demolition refund is derived from the same value.
+function MainGS::OutpostBuildCost() {
+    if (Config.outpost_cost_mode == "production") {
+        return Config.outpost_build_cost_production;
+    }
+    return 0;
+}
+
+// Fires on ScriptEventIndustryOpen for every industry. We only care
+// about Outposts of the player company: charge the build cost (the
+// NewGRF dialog is free; the GS is the sole cost authority). Labels
+// and signs are still drawn by the monthly Gather/Sync pass — no GS
+// polling for build completion (the Outpost is functional the moment
+// the engine finishes its build animation).
+function MainGS::HandleIndustryOpen(industry_id) {
+    if (this.outpost_type == -1) {
+        this.outpost_type = this.FindOutpostType();
+    }
+    if (!GSIndustry.IsValidIndustry(industry_id)) return;
+    if (GSIndustry.GetIndustryType(industry_id) != this.outpost_type) return;
+
+    local owner = this.OutpostOwner(industry_id);
+    if (owner == -1) return;
+
+    local cost = this.OutpostBuildCost();
+    local tile = GSIndustry.GetLocation(industry_id);
+    GSLog.Info("");
+    GSLog.Info("[event] Outpost funded — industry #" + industry_id +
+               " at tile " + tile + " (mode='" + Config.outpost_cost_mode +
+               "', cost=" + cost + ").");
+    if (cost > 0) {
+        GSCompany.ChangeBankBalance(
+            owner, -cost, GSCompany.EXPENSES_CONSTRUCTION, tile);
+        GSLog.Info("        Charged £" + cost + " to company #" + owner + ".");
+    } else {
+        GSLog.Info("        Testing mode — no charge.");
+    }
+}
+
+// Phase 3 — write the engine's native per-company terraform limiter
+// once at match start. Burst = reservoir cap; per-64k-frames = regen.
+// All terraform draws (explicit toolbar + implicit infra placement)
+// share this pool; the engine raises STR_ERROR_TERRAFORM_LIMIT_
+// REACHED on its own. If SetValue is refused, log loudly — the
+// documented fallback is to ship a scenario with the settings baked
+// in (record in design/stage1.3_notes.md if it had to be used).
+function MainGS::ConfigureTerraformBudget() {
+    if (this.terraform_configured) return;
+    local pairs = [
+        ["construction.terraform_frame_burst",    Config.terraform_frame_burst],
+        ["construction.terraform_per_64k_frames", Config.terraform_per_64k_frames],
+    ];
+    local all_ok = true;
+    foreach (kv in pairs) {
+        local key = kv[0];
+        local val = kv[1];
+        if (!GSGameSettings.IsValid(key)) {
+            GSLog.Warning("[terraform] Setting '" + key + "' not recognised " +
+                          "by this build. FALLBACK REQUIRED: ship a scenario " +
+                          "with terraform settings baked in. Note it in " +
+                          "design/stage1.3_notes.md.");
+            all_ok = false;
+            continue;
+        }
+        local cur = GSGameSettings.GetValue(key);
+        if (cur == val) {
+            GSLog.Info("[terraform] '" + key + "' already " + val + ".");
+            continue;
+        }
+        if (GSGameSettings.SetValue(key, val)) {
+            GSLog.Info("[terraform] '" + key + "' set " + cur + " -> " + val + ".");
+        } else {
+            GSLog.Warning("[terraform] SetValue refused for '" + key +
+                          "'. FALLBACK REQUIRED (scenario-baked settings). " +
+                          "Note it in design/stage1.3_notes.md.");
+            all_ok = false;
+        }
+    }
+    if (all_ok) {
+        this.terraform_configured = true;
+        GSLog.Info("[terraform] Rate-limit active: burst=" +
+                   Config.terraform_frame_burst + " tiles, regen=" +
+                   Config.terraform_per_64k_frames + "/64k frames " +
+                   "(~12 tiles per game month).");
+    }
+}
+
+// Phase 5 — create the command console Story Page once the player
+// company is known. One SPET_BUTTON_TILE: "Demolish Outpost". Later
+// stages add sibling buttons to this same page.
+function MainGS::EnsureStoryPage() {
+    if (this.story_page_id != -1 &&
+        GSStoryPage.IsValidStoryPage(this.story_page_id)) return;
+    if (this.human_company == -1) return;
+
+    this.story_page_id = GSStoryPage.New(
+        this.human_company, "Battle — Command Console");
+    if (!GSStoryPage.IsValidStoryPage(this.story_page_id)) {
+        GSLog.Warning("[storypage] GSStoryPage.New failed; demolish UI " +
+                      "unavailable this session.");
+        this.story_page_id = -1;
+        return;
+    }
+    GSStoryPage.NewElement(
+        this.story_page_id, GSStoryPage.SPET_TEXT, 0,
+        "Use the button below to voluntarily demolish one of your " +
+        "Outposts. You are refunded 50% of its build cost; the " +
+        "stockpiled Defense is forfeit.");
+    local btn = GSStoryPage.MakeTileButtonReference(
+        GSStoryPage.SPBC_RED, GSStoryPage.SPBF_NONE,
+        GSStoryPage.SPBC_INDUSTRY);
+    this.demolish_element = GSStoryPage.NewElement(
+        this.story_page_id, GSStoryPage.SPET_BUTTON_TILE, btn,
+        "Demolish Outpost");
+    GSLog.Info("[storypage] Command console created (page #" +
+               this.story_page_id + ", demolish button element #" +
+               this.demolish_element + ").");
+}
+
+// Player picked a tile with the "Demolish Outpost" button armed.
+// Verify it's one of their own Outposts; if not, exit the picker
+// silently (no error popup). If yes, pop a YES/NO confirm.
+function MainGS::HandleDemolishTilePick(tile) {
+    if (!GSMap.IsValidTile(tile)) return;
+    local ind = GSIndustry.GetIndustryID(tile);
+    if (!GSIndustry.IsValidIndustry(ind)) return;
+    if (GSIndustry.GetIndustryType(ind) != this.outpost_type) return;
+    if (this.OutpostOwner(ind) != this.human_company) return;
+
+    this.pending_demolish = ind;
+    local cost   = this.OutpostBuildCost();
+    local refund = cost / 2;   // integer floor; £0 in testing mode
+    local label  = (ind in this.outpost_labels)
+                       ? this.outpost_labels[ind] : ("Outpost #" + ind);
+    GSGoal.Question(
+        QID_DEMOLISH_CONFIRM, this.human_company,
+        "Demolish " + label + "? You will be refunded £" + refund +
+        " (50% of build cost). The stockpiled Defense is forfeit and " +
+        "cannot be recovered.",
+        GSGoal.QT_QUESTION, GSGoal.BUTTON_YES | GSGoal.BUTTON_NO);
+    GSLog.Info("[demolish] Confirm requested for industry #" + ind +
+               " (" + label + "), refund £" + refund + ".");
+}
+
+// Answer to the demolish confirm dialog.
+function MainGS::HandleDemolishAnswer(button) {
+    local ind = this.pending_demolish;
+    this.pending_demolish = -1;
+    if (button != GSGoal.BUTTON_YES) {
+        GSLog.Info("[demolish] Cancelled by player.");
+        return;
+    }
+    if (ind == -1 || !GSIndustry.IsValidIndustry(ind) ||
+        GSIndustry.GetIndustryType(ind) != this.outpost_type) {
+        GSLog.Info("[demolish] Target industry no longer valid; aborting.");
+        return;
+    }
+    this.DemolishOutpostVoluntary(ind);
+}
+
+// Execute the voluntary demolition: 50% cash refund, Defense
+// forfeit, raze the 3×3 under the owner's CompanyMode, drop tracking,
+// fire a general-news confirmation.
+function MainGS::DemolishOutpostVoluntary(industry_id) {
+    local owner  = this.OutpostOwner(industry_id);
+    local origin = GSIndustry.GetLocation(industry_id);
+    local label  = (industry_id in this.outpost_labels)
+                       ? this.outpost_labels[industry_id]
+                       : ("Outpost #" + industry_id);
+    local cost   = this.OutpostBuildCost();
+    local refund = cost / 2;
+
+    if (refund > 0) {
+        GSCompany.ChangeBankBalance(
+            owner, refund, GSCompany.EXPENSES_OTHER, origin);
+    }
+
+    // Raze all nine tiles of the 3×3 under the owner's puppet so the
+    // demolition is attributed to (and permitted for) that company.
+    local ox = GSMap.GetTileX(origin);
+    local oy = GSMap.GetTileY(origin);
+    local razed = 0;
+    {
+        local cm = GSCompanyMode(owner);
+        for (local dx = 0; dx < 3; dx++) {
+            for (local dy = 0; dy < 3; dy++) {
+                local t = GSMap.GetTileIndex(ox + dx, oy + dy);
+                if (GSMap.IsValidTile(t) && GSTile.DemolishTile(t)) razed++;
+            }
+        }
+    }
+
+    // Drop tracking. The label sign is company-owned; remove it under
+    // the same CompanyMode. Boundary/perimeter signs fade out via the
+    // normal monthly recompute + weekly decay.
+    if (industry_id in this.outpost_label_signs) {
+        local cm  = GSCompanyMode(this.human_company);
+        local sid = this.outpost_label_signs[industry_id];
+        if (GSSign.IsValidSign(sid)) GSSign.RemoveSign(sid);
+        delete this.outpost_label_signs[industry_id];
+    }
+    if (industry_id in this.outpost_labels)  delete this.outpost_labels[industry_id];
+    if (industry_id in this.outpost_signs)   delete this.outpost_signs[industry_id];
+    if (industry_id in this.outpost_warned)  delete this.outpost_warned[industry_id];
+
+    local SCC_RED = "\xEE\x81\x85";
+    GSNews.Create(
+        GSNews.NT_GENERAL,
+        SCC_RED + label + " demolished by order. £" + refund +
+        " refunded (50% of build cost); stockpiled Defense forfeit.",
+        this.human_company, GSNews.NR_TILE, origin);
+
+    GSLog.Info("[demolish] " + label + " (#" + industry_id + ") razed: " +
+               razed + "/9 tiles cleared, £" + refund + " refunded.");
 }
 
 // --- lookups --------------------------------------------------------
@@ -1366,6 +1633,9 @@ function MainGS::Save() {
         last_decay_day                 = this.last_decay_day,
         has_prev_marked_for_demolition = this.has_prev_marked_for_demolition,
         victory_achieved               = this.victory_achieved,
+        terraform_configured           = this.terraform_configured,
+        story_page_id                  = this.story_page_id,
+        demolish_element               = this.demolish_element,
         prev_marked_for_demolition     = {},
         outpost_signs                  = {},
         outpost_labels                 = {},
@@ -1431,6 +1701,10 @@ function MainGS::Load(version, data) {
     this.last_processed_month           = -1;
     this.has_prev_marked_for_demolition = false;
     this.victory_achieved               = false;
+    this.terraform_configured           = false;
+    this.story_page_id                  = -1;
+    this.demolish_element               = -1;
+    this.pending_demolish               = -1;
     this.prev_marked_for_demolition     = {};
     this.outpost_signs                  = {};
     this.outpost_labels                 = {};
@@ -1454,6 +1728,9 @@ function MainGS::Load(version, data) {
         this.has_prev_marked_for_demolition = data.has_prev_marked_for_demolition;
     }
     if ("victory_achieved" in data) this.victory_achieved = data.victory_achieved;
+    if ("terraform_configured" in data) this.terraform_configured = data.terraform_configured;
+    if ("story_page_id" in data)    this.story_page_id    = data.story_page_id;
+    if ("demolish_element" in data) this.demolish_element = data.demolish_element;
     if ("prev_marked_for_demolition" in data &&
         typeof data.prev_marked_for_demolition == "table") {
         foreach (k, _ in data.prev_marked_for_demolition) {

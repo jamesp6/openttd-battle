@@ -10,10 +10,10 @@ class OutpostGS extends GSInfo {
     function GetAuthor()      { return "openttd-battle"; }
     function GetName()        { return "Outpost Battle Stage 1"; }
     function GetShortName()   { return "OPGS"; }
-    function GetDescription() { return "Companion Game Script for the Battle mod. Stage 1 prototype: scans for Outpost industries and draws their 41x41 territory perimeters with signs."; }
-    function GetVersion()     { return 1; }
+    function GetDescription() { return "Companion Game Script for the Battle mod. Stage 1.3: player-funded Outposts (GS-charged cost), engine terraform rate-limit, and a voluntary-demolition command console with 50% refund."; }
+    function GetVersion()     { return 3; }
     function GetAPIVersion()  { return "1.11"; }
-    function GetDate()        { return "2026-05-13"; }
+    function GetDate()        { return "2026-05-19"; }
     function CreateInstance() { return "MainGS"; }
 }
 

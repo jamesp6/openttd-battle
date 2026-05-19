@@ -130,6 +130,28 @@ spriteset (spr_hut_empty, "sprites/outpost.png") {
  * register is loaded by `sw_set_palette` from the industry's
  * founder colour (PARENT scope, var founder_colour1).
  */
+/* ── Scaffolding layout (Stage 1.3 Phase 4) ────────────────────
+ *
+ * The vanilla industry build animation cycles the per-tile
+ * `construction_state` variable 0→3. While it is below 3 the tile
+ * is "under construction" and we render a bare graded pad (cleared
+ * ground, no building) as the v1 scaffolding state. When the engine
+ * flips construction_state to 3 the tile is operational and the
+ * gate switches below fall through to the real tower / stockpile
+ * sprites.
+ *
+ * NOTE (v1 simplification): OpenTTD reuses construction_state == 3
+ * for both "final build frame" and "operational", so there is no
+ * dedicated scaffold frame at state 3 — scaffolding shows for
+ * states 0–2, the finished building from 3 onward. A dedicated
+ * scaffold art progression (0–3) is a Stage 5 polish item; ground-
+ * only is the deliberate zero-new-art placeholder for now. The
+ * transition still reads like a vanilla industry coming online.
+ */
+spritelayout sl_outpost_scaffold {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+}
+
 spritelayout sl_outpost_tower {
     ground { sprite: GROUNDSPRITE_CLEARED; }
     building {
@@ -146,13 +168,23 @@ switch (FEAT_INDUSTRYTILES, PARENT, sw_set_palette,
     sl_outpost_tower;
 }
 
+/* Build gate for the centre tower tile: scaffolding for construction
+ * states 0–2, operational tower (sw_set_palette → tower spritelayout)
+ * from state 3. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_tower_build_gate, construction_state) {
+    0: sl_outpost_scaffold;
+    1: sl_outpost_scaffold;
+    2: sl_outpost_scaffold;
+    sw_set_palette;
+}
+
 item (FEAT_INDUSTRYTILES, outpost_tile) {
     property {
         substitute:      0x07;
         accepted_cargos: [[MILS, 8]];
     }
     graphics {
-        default: sw_set_palette;
+        default: sw_tower_build_gate;
     }
 }
 
@@ -338,13 +370,24 @@ switch (FEAT_INDUSTRYTILES, PARENT, sw_load_industry_rotation,
     sw_load_tile_rank_rotation;
 }
 
+/* Build gate for the 8 perimeter supply tiles: scaffolding for
+ * construction states 0–2, operational stockpile state machine
+ * (sw_load_industry_rotation → … → sw_pick_supply_by_pos) from
+ * state 3. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_supply_build_gate, construction_state) {
+    0: sl_outpost_scaffold;
+    1: sl_outpost_scaffold;
+    2: sl_outpost_scaffold;
+    sw_load_industry_rotation;
+}
+
 item (FEAT_INDUSTRYTILES, outpost_supply_tile) {
     property {
         substitute:      0x07;
         accepted_cargos: [[MILS, 8]];
     }
     graphics {
-        default: sw_load_industry_rotation;
+        default: sw_supply_build_gate;
     }
 }
 
@@ -365,10 +408,56 @@ tilelayout outpost_layout {
     2, 2: outpost_supply_tile;
 }
 
-/* Always-allow location check (overrides Temperate Factory's
- * placement restrictions). The GS is the sole arbiter of placement. */
-switch (FEAT_INDUSTRIES, SELF, outpost_location_ok, 1) {
-    return CB_RESULT_LOCATION_ALLOW;
+/* ── Location check — flat 3×3 footprint (Stage 1.3 Phase 2) ────
+ *
+ * The Outpost is now player-fundable through the vanilla "Fund new
+ * industry" dialog (prob_in_game = 1 below). It must occupy a FLAT
+ * 3×3 pad at a single height: every one of the nine tiles must have
+ * SLOPE_FLAT, sit at the same height as the anchor tile (0,0), and
+ * not be water. Uneven ground / steps / coastline refuse the fund,
+ * which is the precondition the player satisfies with the Phase 3
+ * terraform budget before placing.
+ *
+ * `nearby_tile_*` offsets are relative to the industry's north tile
+ * (0,0) = the NW tile of the 3×3 layout = what GSIndustry.GetLocation
+ * returns. Heights are compared against (0,0): two adjacent flat
+ * tiles at different heights (a cliff/step through the footprint)
+ * are individually flat but fail the equal-height test. Water tiles
+ * are flat at height 0, so the explicit is-water test is what
+ * rejects a sea-level pad.
+ *
+ * Returns CB_RESULT_LOCATION_ALLOW on a clean pad, else
+ * CB_RESULT_LOCATION_DISALLOW (vanilla "site is not suitable").
+ */
+switch (FEAT_INDUSTRIES, SELF, outpost_location_ok,
+        (nearby_tile_slope( 0, 0) == SLOPE_FLAT) &&
+        (nearby_tile_slope( 1, 0) == SLOPE_FLAT) &&
+        (nearby_tile_slope( 2, 0) == SLOPE_FLAT) &&
+        (nearby_tile_slope( 0, 1) == SLOPE_FLAT) &&
+        (nearby_tile_slope( 1, 1) == SLOPE_FLAT) &&
+        (nearby_tile_slope( 2, 1) == SLOPE_FLAT) &&
+        (nearby_tile_slope( 0, 2) == SLOPE_FLAT) &&
+        (nearby_tile_slope( 1, 2) == SLOPE_FLAT) &&
+        (nearby_tile_slope( 2, 2) == SLOPE_FLAT) &&
+        (nearby_tile_height( 1, 0) == nearby_tile_height(0, 0)) &&
+        (nearby_tile_height( 2, 0) == nearby_tile_height(0, 0)) &&
+        (nearby_tile_height( 0, 1) == nearby_tile_height(0, 0)) &&
+        (nearby_tile_height( 1, 1) == nearby_tile_height(0, 0)) &&
+        (nearby_tile_height( 2, 1) == nearby_tile_height(0, 0)) &&
+        (nearby_tile_height( 0, 2) == nearby_tile_height(0, 0)) &&
+        (nearby_tile_height( 1, 2) == nearby_tile_height(0, 0)) &&
+        (nearby_tile_height( 2, 2) == nearby_tile_height(0, 0)) &&
+        (nearby_tile_is_water( 0, 0) == 0) &&
+        (nearby_tile_is_water( 1, 0) == 0) &&
+        (nearby_tile_is_water( 2, 0) == 0) &&
+        (nearby_tile_is_water( 0, 1) == 0) &&
+        (nearby_tile_is_water( 1, 1) == 0) &&
+        (nearby_tile_is_water( 2, 1) == 0) &&
+        (nearby_tile_is_water( 0, 2) == 0) &&
+        (nearby_tile_is_water( 1, 2) == 0) &&
+        (nearby_tile_is_water( 2, 2) == 0)) {
+    1:       return CB_RESULT_LOCATION_ALLOW;
+    return CB_RESULT_LOCATION_DISALLOW;
 }
 
 /* Production callbacks — Stage 1.2 Phase 2.
@@ -493,7 +582,19 @@ item (FEAT_INDUSTRIES, outpost) {
 
         life_type:            IND_LIFE_TYPE_PROCESSING;
 
-        prob_in_game:         0;
+        /* Stage 1.3 Phase 1 — player-fundable via the vanilla "Fund
+         * new industry" dialog. prob_in_game = 1 puts the Outpost in
+         * that list (same mechanism the [TEST] cheat plant uses);
+         * prob_map_gen = 0 keeps it out of world-gen so the only way
+         * an Outpost appears is a deliberate player fund.
+         *
+         * fund_cost_multiplier stays 0 (free at the dialog). The
+         * companion GS charges the real build cost on
+         * ScriptEventIndustryOpen — see Config.outpost_cost_mode /
+         * outpost_build_cost_production in mod/gs/config.nut. This
+         * keeps build cost and the 50% demolition refund on one
+         * source of truth. */
+        prob_in_game:         1;
         prob_map_gen:         0;
         fund_cost_multiplier: 0;
 
