@@ -8,7 +8,7 @@
  *     visuals (crates, lumber pallets, Nissen hut) at construction
  *     time, fixed across saves via the tile's random_bits.
  *   - Each tile switches between FULL and EMPTY visuals based on
- *     the industry's GOOD stockpile (>0 = full, =0 = empty).
+ *     the industry's MILS stockpile (>0 = full, =0 = empty).
  *     Crates/pallets disappear when empty; the Nissen hut stays
  *     visible but its door panel goes black ("open doorway").
  *   - Tower roof still recoloured to the founding company's primary
@@ -28,12 +28,67 @@ grf {
     name:                   string(STR_GRF_NAME);
     desc:                   string(STR_GRF_DESC);
     url:                    string(STR_GRF_URL);
-    version:                5;
-    min_compatible_version: 1;
+    version:                6;
+    min_compatible_version: 6;
 }
 
+/* Cargo table.
+ *
+ * Stage 1.2 replaces the placeholder vanilla GOOD with a fresh
+ * "Military Supplies" cargo labelled MILS. The label is the bridge
+ * between this GRF, the Game Script (which looks the cargo up by
+ * label string), and any future GRF that wants to interop.
+ *
+ * MILS lives at GRF-local slot 0 (third arg of the item block below).
+ * OpenTTD assigns the real global cargo id at runtime based on the
+ * full set of active cargos. */
 cargotable {
-    GOOD
+    MILS
+}
+
+/* ── Cargo: Military Supplies (MILS) ───────────────────────────
+ *
+ * A piece-goods analogue of vanilla Goods, dyed olive-khaki for the
+ * station / payment lists. Vanilla Goods cargo icon (SPR_CARGO_GOODS
+ * = 4302) is reused as a placeholder — custom icon lands in a later
+ * polish pass (backlog #61).
+ *
+ * cargo_classes = PIECE_GOODS + COVERED so vanilla Goods Vans / box
+ * cars refit cleanly. A wagon-visuals pass in Stage 1.7 may drop
+ * COVERED so it rides flatbeds with visible crates instead.
+ *
+ * Numeric tunables (weight, price_factor, penalty curves) cribbed
+ * from vanilla Goods — close enough for Stage 1.2 playtest.
+ */
+item (FEAT_CARGOS, mils, 0) {
+    property {
+        number:                     31;      /* unused vanilla slot */
+        type_name:                  string(STR_CARGO_NAME_MILS);
+        unit_name:                  string(STR_CARGO_UNIT_MILS);
+        type_abbreviation:          string(STR_CARGO_ABBR_MILS);
+        units_of_cargo:             string(STR_CARGO_UNITS_MILS);
+        items_of_cargo:             string(STR_CARGO_ITEMS_MILS);
+
+        sprite:                     4302;    /* SPR_CARGO_GOODS */
+        weight:                     1;       /* tons per unit, like Goods */
+
+        station_list_colour:        88;      /* olive-khaki */
+        cargo_payment_list_colour:  88;
+
+        is_freight:                 1;
+        cargo_classes:              bitmask(CC_PIECE_GOODS, CC_COVERED);
+        cargo_label:                "MILS";
+
+        town_growth_effect:         TOWNGROWTH_GOODS;
+        town_growth_multiplier:     1.0;
+
+        /* Payment curve — same shape as vanilla Goods. */
+        single_penalty_length:      255;
+        penalty_lowerbound:         28;
+        price_factor:               117;
+
+        capacity_multiplier:        1.0;
+    }
 }
 
 /* ── Spritesets (one packed PNG, 5 sprites) ────────────────────
@@ -94,7 +149,7 @@ switch (FEAT_INDUSTRYTILES, PARENT, sw_set_palette,
 item (FEAT_INDUSTRYTILES, outpost_tile) {
     property {
         substitute:      0x07;
-        accepted_cargos: [[GOOD, 8]];
+        accepted_cargos: [[MILS, 8]];
     }
     graphics {
         default: sw_set_palette;
@@ -106,8 +161,8 @@ item (FEAT_INDUSTRYTILES, outpost_tile) {
  * Three visual flavours: crates, lumber pallets, or Nissen hut.
  * Each tile randomly picks one at construction (random_switch on
  * SELF / random_bits), then switches between FULL and EMPTY
- * variants based on the industry's GOOD stockpile (PARENT scope,
- * incoming_cargo_waiting(GOOD)).
+ * variants based on the industry's MILS stockpile (PARENT scope,
+ * incoming_cargo_waiting(MILS)).
  *
  * EMPTY for crates/pallets = no building sprite (just dirt).
  * EMPTY for the Nissen hut  = swap to the door-open sprite.
@@ -154,19 +209,38 @@ spritelayout sl_supply_hut_empty {
     }
 }
 
-/* State switches: stockpile > 0 → full variant, == 0 → empty. */
+/* State switches — Stage 1.2 Phase 3 per-tile outside-in depletion.
+ *
+ * Each perimeter tile carries a "drain rank" 1..8 (computed in the
+ * sw_compute_tile_rank chain below and stored in temp 0x43). The
+ * tile shows the FULL sprite while MILS stockpile is at or above
+ * `rank * 125` — i.e. each rank-step is 12.5% of the 1000-unit cap.
+ * As stockpile drains, higher-ranked tiles flip to empty first.
+ *
+ * At stockpile = 1000 (cap) every rank passes → 8 tiles full.
+ * At stockpile =  125            only ranks 1 pass → 1 tile full.
+ * At stockpile =    0            no ranks pass    → 0 tiles full.
+ *
+ * Per-industry rotation (random_bits) shuffles which physical tile
+ * has which rank, so two Outposts on the same map drain in different
+ * spatial patterns.
+ *
+ * Threshold formula `LOAD_TEMP(0x43) * 125` is hardcoded against
+ * cap=1000. If Config.defense_cap_units changes, this constant
+ * MUST change too (see comment block above `produce_outpost_arrival`).
+ */
 switch (FEAT_INDUSTRYTILES, PARENT, sw_crates_state,
-        incoming_cargo_waiting("GOOD")) {
+        incoming_cargo_waiting("MILS") >= LOAD_TEMP(0x43) * 125) {
     0: sl_supply_empty;
     sl_supply_crates;
 }
 switch (FEAT_INDUSTRYTILES, PARENT, sw_pallets_state,
-        incoming_cargo_waiting("GOOD")) {
+        incoming_cargo_waiting("MILS") >= LOAD_TEMP(0x43) * 125) {
     0: sl_supply_empty;
     sl_supply_pallets;
 }
 switch (FEAT_INDUSTRYTILES, PARENT, sw_hut_state,
-        incoming_cargo_waiting("GOOD")) {
+        incoming_cargo_waiting("MILS") >= LOAD_TEMP(0x43) * 125) {
     0: sl_supply_hut_empty;
     sl_supply_hut_full;
 }
@@ -200,21 +274,74 @@ switch (FEAT_INDUSTRYTILES, SELF, sw_pick_supply_by_pos,
     2: sw_hut_state;
 }
 
+/* ── Switch chain for per-tile rank (Stage 1.2 Phase 3) ─────────
+ *
+ * Temp register layout (NewGRF action 2 registers):
+ *   0x40 — tower CC palette (set by sw_set_palette, used by tower)
+ *   0x42 — sprite-type rotation (random_bits % 3)
+ *   0x43 — per-tile drain rank 1..8 (final output of this chain)
+ *   0x44 — tile-rank rotation (random_bits / 8 % 8), independent
+ *          of 0x42 so the spatial layout of "which tiles drain
+ *          first" varies separately from "which tile is which
+ *          sprite type"
+ *   0x45 — perimeter index 0..7 for this tile, mapping 3×3 grid
+ *          position to a flat 0..7 perimeter index (skipping the
+ *          centre tower)
+ *
+ * Resolution order:
+ *   default → sw_load_industry_rotation (PARENT) sets 0x42
+ *           → sw_load_tile_rank_rotation (PARENT) sets 0x44
+ *           → sw_compute_perimeter_index (SELF)  sets 0x45
+ *           → sw_compute_tile_rank       (SELF)  sets 0x43
+ *           → sw_pick_supply_by_pos      (SELF)  picks sprite type
+ *           → sw_*_state                 (PARENT) gates on
+ *                  incoming_cargo_waiting(MILS) >= 0x43 * 125
+ */
+
+/* Compute final rank 1..8 = ((perimeter_index + rotation) mod 8) + 1.
+ * Stored in 0x43, then hand off to sprite-type pick. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_compute_tile_rank,
+        STORE_TEMP(((LOAD_TEMP(0x45) + LOAD_TEMP(0x44)) % 8) + 1, 0x43)) {
+    sw_pick_supply_by_pos;
+}
+
+/* Map (relative_x, relative_y) ∈ {0..2}² to a flat perimeter index
+ * 0..7 by skipping the centre tile (1,1) — y*3+x == 4. For the
+ * centre tile itself the resulting value is don't-care; the centre
+ * uses a different render path (sw_set_palette → tower spritelayout)
+ * and never enters this chain. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_compute_perimeter_index,
+        STORE_TEMP(
+            ((relative_y * 3 + relative_x) < 4)
+                ? (relative_y * 3 + relative_x)
+                : (relative_y * 3 + relative_x - 1),
+            0x45
+        )) {
+    sw_compute_tile_rank;
+}
+
+/* Step 3: load the tile-rank rotation from a different bit-range of
+ * the industry's random_bits, so spatial drain order is independent
+ * of sprite-type rotation. */
+switch (FEAT_INDUSTRYTILES, PARENT, sw_load_tile_rank_rotation,
+        STORE_TEMP((random_bits / 8) % 8, 0x44)) {
+    sw_compute_perimeter_index;
+}
+
 /* Step 2 (graphics callback entry): PARENT-scope switch loads
  * `random_bits % 3` into temp register 0x42 and hands off to the
- * SELF-scope position switch above. The industry's random_bits
- * are stable per-Outpost, so each Outpost gets a different
- * rotation around the three sprite types. Register 0x42 is kept
- * separate from 0x40 (used for the tower's CC palette). */
+ * rank-computation chain (which eventually reaches sw_pick_supply_
+ * by_pos above). Register 0x42 is kept separate from 0x40 (used
+ * for the tower's CC palette). */
 switch (FEAT_INDUSTRYTILES, PARENT, sw_load_industry_rotation,
         STORE_TEMP(random_bits % 3, 0x42)) {
-    sw_pick_supply_by_pos;
+    sw_load_tile_rank_rotation;
 }
 
 item (FEAT_INDUSTRYTILES, outpost_supply_tile) {
     property {
         substitute:      0x07;
-        accepted_cargos: [[GOOD, 8]];
+        accepted_cargos: [[MILS, 8]];
     }
     graphics {
         default: sw_load_industry_rotation;
@@ -244,13 +371,113 @@ switch (FEAT_INDUSTRIES, SELF, outpost_location_ok, 1) {
     return CB_RESULT_LOCATION_ALLOW;
 }
 
-/* Production callback. Consumes 1 GOOD per invocation (no output);
- * wired into produce_256_ticks (~8 GOOD/month). */
-produce (produce_outpost,
-    [GOOD: 1;],
+/* Production callbacks — Stage 1.2 Phase 2.
+ *
+ * Two separate production blocks, wired into different industry
+ * callbacks below:
+ *
+ *   produce_outpost_arrival  — fires whenever cargo is DELIVERED to
+ *                              the Outpost (produce_cargo_arrival).
+ *                              Drains any excess above the cap so the
+ *                              stockpile is clamped to OUTPOST_DEFENSE_CAP
+ *                              on the spot. Excess deliveries are
+ *                              wasted.
+ *
+ *   produce_outpost_periodic — fires every 256 ticks (~8 times per
+ *                              game month) via produce_256_ticks.
+ *                              Drains a fixed amount per fire as the
+ *                              "natural consumption" placeholder for
+ *                              Stage 4's pressure-driven drain.
+ *
+ * The split keeps natural drain decoupled from delivery frequency
+ * (so a heavy supply day doesn't accidentally amplify consumption).
+ *
+ *   OUTPOST_DEFENSE_CAP = 1000 — stockpile ceiling, must match
+ *     Config.defense_cap_units in mod/gs/config.nut. The GS uses its
+ *     copy of the cap for the radius-formula plateau calculation;
+ *     the GRF enforces the physical ceiling. Keep both in sync if
+ *     you tune.
+ *
+ *   OUTPOST_DRAIN_PER_TICK = 10 — natural consumption per periodic
+ *     fire. At ~8 fires/month this is ~80 MILS/month → a fully
+ *     stocked Outpost (1000) has ~9 months before its radius starts
+ *     retreating (P=0.25, breakpoint at stockpile = 250), then ~3
+ *     months of visible shrinkage to zero. Tune in Phase 5 playtest.
+ */
+
+produce (produce_outpost_arrival,
+    [MILS: max(0, incoming_cargo_waiting("MILS") - 1000);],
     [],
     0
 )
+
+produce (produce_outpost_periodic,
+    [MILS: min(incoming_cargo_waiting("MILS"), 10);],
+    [],
+    0
+)
+
+/* ── Industry-window "more text" callback — Stage 1.2 Phase 6 ───
+ *
+ * Fires every time the player opens or refreshes the Outpost's
+ * right-click info window. Returns a string with current stockpile,
+ * derived defensive component, altitude bonus, and total radius.
+ *
+ * Mechanism: the callback returns a string ID (offset into the GRF's
+ * own string table). OpenTTD then substitutes the {COMMA}
+ * placeholders by popping values off the "text stack" — temp
+ * registers 0x100..0x10F, written by STORE_TEMP before returning.
+ *
+ * Register layout for STR_OUTPOST_MORE_TEXT:
+ *   0x100 = stockpile (incoming_cargo_waiting MILS)
+ *   0x101 = cap (constant 1000)
+ *   0x102 = pct (stockpile * 100 / cap)
+ *   0x103 = defensive_component (0..20)
+ *   0x104 = max_defensive (constant 20)
+ *   0x105 = altitude_bonus (0 when starved, else altitude_level)
+ *   0x106 = altitude_level (max(0, height - 1))
+ *   0x107 = total_radius (defensive_component + altitude_bonus)
+ *
+ * IMPORTANT — duplicated formula constants. The defensive_component
+ * formula and the altitude_bonus gate are duplicated between this
+ * NewGRF (for display) and mod/gs/main.nut (for the GS-authoritative
+ * radius). The two MUST agree:
+ *   - Cap is 1000 here AND Config.defense_cap_units in config.nut.
+ *   - P-plateau is 0.25 here (via the * 4 / 1000 division in
+ *     temp 0x103) AND Config.radius_plateau_P in config.nut.
+ *   - max_radius is 20 here AND Config.territory_radius in config.nut.
+ * If you tune any of these, tune both files.
+ *
+ * Integer-math note on defensive_component:
+ *   defensive = floor(20 * min(1, stockpile / (P * cap)))
+ *             = floor(min(20, 20 * stockpile / (0.25 * 1000)))
+ *             = floor(min(20, 20 * stockpile / 250))
+ *             = floor(min(20, stockpile * 2 / 25))
+ *   Computed as min(20, stockpile * 2 / 25) below — Squirrel and
+ *   NML both do integer division so the floor falls out for free.
+ */
+switch (FEAT_INDUSTRIES, SELF, sw_outpost_more_text,
+        [
+            STORE_TEMP(incoming_cargo_waiting("MILS"), 0x100),
+            STORE_TEMP(1000, 0x101),
+            STORE_TEMP(incoming_cargo_waiting("MILS") / 10, 0x102),
+            STORE_TEMP(min(20, incoming_cargo_waiting("MILS") * 2 / 25), 0x103),
+            STORE_TEMP(20, 0x104),
+            STORE_TEMP(
+                (incoming_cargo_waiting("MILS") > 0)
+                    ? max(0, nearby_tile_height(0, 0) - 1)
+                    : 0,
+                0x105),
+            STORE_TEMP(max(0, nearby_tile_height(0, 0) - 1), 0x106),
+            STORE_TEMP(
+                min(20, incoming_cargo_waiting("MILS") * 2 / 25) +
+                ((incoming_cargo_waiting("MILS") > 0)
+                    ? max(0, nearby_tile_height(0, 0) - 1)
+                    : 0),
+                0x107),
+        ]) {
+    return string(STR_OUTPOST_MORE_TEXT);
+}
 
 item (FEAT_INDUSTRIES, outpost) {
     property {
@@ -259,7 +486,7 @@ item (FEAT_INDUSTRIES, outpost) {
         nearby_station_name:  string(STR_STATION_OUTPOST);
 
         cargo_types: [
-            accept_cargo("GOOD"),
+            accept_cargo("MILS"),
         ];
 
         layouts: [outpost_layout];
@@ -276,8 +503,176 @@ item (FEAT_INDUSTRIES, outpost) {
     }
 
     graphics {
-        produce_cargo_arrival: produce_outpost;
-        produce_256_ticks:     produce_outpost;
+        produce_cargo_arrival: produce_outpost_arrival;
+        produce_256_ticks:     produce_outpost_periodic;
         location_check:        outpost_location_ok;
+        extra_text_industry:   sw_outpost_more_text;
     }
+}
+
+/* ── Military Supplies Plant ───────────────────────────────────
+ *
+ * Stage 1.2 placeholder source of Military Supplies (MILS). Produces
+ * from nothing — no input cargos. Stage 1.5 will replace this with a
+ * proper production chain (Iron Ore + Coal → Steel → Military
+ * Supplies, or similar).
+ *
+ * Spawn rules:
+ *   - prob_map_gen = 8: lands on the map at world-gen, roughly one
+ *     per generic Factory's footprint. The GS additionally guarantees
+ *     one plant near the player's HQ at company-creation time so a
+ *     supply source is always within rail-build range.
+ *   - prob_in_game = 4: appears via the random-funding ticker too.
+ *   - fund_cost_multiplier = 100: roughly the same fund cost as a
+ *     vanilla Factory; cheap enough that the player can hand-place
+ *     extras during Stage 1.2 playtest.
+ *
+ * Output rate: produce_256_ticks fires ~8 times per game month. We
+ * emit 8 MILS per fire, so roughly 64 MILS per month per plant —
+ * enough to keep one Outpost just above its monthly absorption with
+ * a single dedicated train, multiple Outposts requiring multiple
+ * plants or longer trains. Tune in Phase 5 playtest.
+ */
+
+produce (produce_mil_supply,
+    [],
+    [MILS: 8;],
+    0
+)
+
+switch (FEAT_INDUSTRIES, SELF, mil_supply_location_ok, 1) {
+    return CB_RESULT_LOCATION_ALLOW;
+}
+
+item (FEAT_INDUSTRIES, military_supplies_plant) {
+    property {
+        substitute:           INDUSTRYTYPE_TEMPERATE_FACTORY;
+        name:                 string(STR_IND_MIL_SUPPLY_PLANT);
+        nearby_station_name:  string(STR_STATION_MIL_SUPPLY);
+
+        cargo_types: [
+            produce_cargo("MILS", 8),
+        ];
+
+        life_type:            IND_LIFE_TYPE_PROCESSING;
+
+        prob_in_game:         4;
+        prob_map_gen:         8;
+        fund_cost_multiplier: 100;
+
+        map_colour:           88;     /* olive-khaki, matches MILS */
+
+        conflicting_ind_types: [];
+    }
+
+    graphics {
+        produce_256_ticks: produce_mil_supply;
+        location_check:    mil_supply_location_ok;
+    }
+}
+
+/* ════════════════════════════════════════════════════════════════
+ * TEST INDUSTRY — REMOVE BEFORE SHIPPING
+ *
+ * "[TEST] MILS Cheat Plant" exists purely to support Stage 1.2
+ * Phase 5 playtest. Substitutes the vanilla Steel Mill for its
+ * sprite + footprint. Produces an absurd amount of Military
+ * Supplies per tick so the player can saturate an Outpost's cap
+ * in days rather than months, without having to set up a real
+ * production chain.
+ *
+ * Funding behaviour:
+ *   - prob_in_game: 1 → appears in the "Fund new industry" list.
+ *   - prob_map_gen: 0 → never spawns at world-gen.
+ *   - fund_cost_multiplier: 0 → free to place.
+ *
+ * The companion GS sets `construction.raw_industry_construction`
+ * to 2 at startup so the player can actually fund raw industries
+ * by picking a tile — that game-setting toggle is what makes the
+ * cheat plant placeable. Without it, the funding dialog hides
+ * raw industries entirely.
+ *
+ * Remove this entire block + its english.lng strings + the GS
+ * setting toggle when Stage 1.2 is done.
+ * ════════════════════════════════════════════════════════════════
+ */
+
+produce (produce_test_mils_plant,
+    [],
+    [MILS: 500;],         /* 500 MILS per produce_256_ticks fire
+                             ≈ 4000/month — saturates a 1000-cap
+                             Outpost in roughly two game days. */
+    0
+)
+
+switch (FEAT_INDUSTRIES, SELF, test_mils_plant_location_ok, 1) {
+    return CB_RESULT_LOCATION_ALLOW;
+}
+
+item (FEAT_INDUSTRIES, test_mils_cheat_plant) {
+    property {
+        substitute:           INDUSTRYTYPE_STEEL_MILL;
+        name:                 string(STR_IND_TEST_MILS_PLANT);
+        nearby_station_name:  string(STR_STATION_TEST_MILS);
+
+        cargo_types: [
+            produce_cargo("MILS", 255),    /* property is a byte
+                                              max 255; produce
+                                              callback emits 500 */
+        ];
+
+        /* EXTRACTIVE, not PROCESSING. A processing industry only
+         * produces when fed input cargo; with no input the periodic
+         * production handler never adds output and produce_256_ticks
+         * has nothing to emit. EXTRACTIVE = coal-mine behaviour:
+         * engine runs periodic production from nothing on a timer.
+         * Steel Mill sprite/footprint still come from `substitute`
+         * (graphics are independent of life_type). */
+        life_type:            IND_LIFE_TYPE_EXTRACTIVE;
+
+        prob_in_game:         1;
+        prob_map_gen:         0;
+        fund_cost_multiplier: 0;
+
+        map_colour:           194;    /* bright red — visually loud
+                                         on the minimap so it's
+                                         obvious this is the test
+                                         cheat plant */
+
+        conflicting_ind_types: [];
+    }
+
+    graphics {
+        produce_256_ticks: produce_test_mils_plant;
+        location_check:    test_mils_plant_location_ok;
+    }
+}
+/* ════════════════════════════════════════════════════════════════
+ * END TEST INDUSTRY
+ * ════════════════════════════════════════════════════════════════
+ */
+
+/* ── Steel Wagon refit: also accept Military Supplies ──────────
+ *
+ * Vanilla rail Steel Wagon ("Steel Truck") engine IDs:
+ *   36 = temperate, 66 = arctic, 98 = tropical (block offset +32).
+ *
+ * `cargo_allow_refit` ADDS MILS to that wagon's allowed-refit set
+ * without removing its native Steel capability. Player buys the
+ * stock Steel Wagon and refits it to Military Supplies — gives a
+ * thematically-appropriate carrier with zero new sprite art.
+ * (Dedicated MILS wagon visuals deferred to the Stage 1.7 wagon
+ * art pass, backlog #61.)
+ *
+ * Only the refit property is overridden; name/graphics/stats stay
+ * vanilla so this is a minimal, low-risk extension.
+ */
+item (FEAT_TRAINS, steel_wagon_temperate, 36) {
+    property { cargo_allow_refit: [MILS]; }
+}
+item (FEAT_TRAINS, steel_wagon_arctic, 66) {
+    property { cargo_allow_refit: [MILS]; }
+}
+item (FEAT_TRAINS, steel_wagon_tropical, 98) {
+    property { cargo_allow_refit: [MILS]; }
 }

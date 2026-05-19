@@ -21,7 +21,7 @@
  *   substitute            : Industry visual template (Factory).
  *   life_type             : IND_LIFE_TYPE_PROCESSING (no auto-close).
  *   map_colour            : Minimap colour (194 = red).
- *   produce_256_ticks     : Consumes 1 GOOD per ~256 ticks (~8/month).
+ *   produce_256_ticks     : Consumes 1 MILS per ~256 ticks (~8/month).
  */
 
 Config <- {
@@ -32,15 +32,43 @@ Config <- {
 
     // One-off cash bonus granted to the human company at game start
     // (on ET_COMPANY_NEW). Default OpenTTD start is ~£100,000 with
-    // the standard loan; 10_000_000 = £10M.
-    starter_cash_bonus = 10000000,
+    // the standard loan; 100_000_000 = £100M. Stage 1.2 raised this
+    // from £10M because the new Military Supplies Plant + longer
+    // supply chains under continuous radius eat budget faster than
+    // the Stage 1.0/1.1 fixed-radius prototype.
+    starter_cash_bonus = 100000000,
+
+    // ---------------------------------------------------------------
+    // Defense (Stage 1.2)
+    // ---------------------------------------------------------------
+
+    // Stockpile cap per Outpost, in units of MILS (Military Supplies).
+    // Deliveries above this are wasted (drained by the production
+    // callback). v1 baseline for the Medium 3×3 Outpost is 1000 —
+    // matches concept §11 "Defense cap per Outpost".
+    //
+    // The GS reads this for the continuous radius formula
+    //     defensive_component = 20 * min(1, stockpile / (P * cap))
+    // even though the NewGRF physically enforces the absolute ceiling
+    // — keep the two in sync if you tune.
+    defense_cap_units = 1000,
+
+    // Plateau threshold P for the radius formula. At stockpile = P *
+    // cap the defensive component reaches its max of 20. Lower P =
+    // defenders reach full radius cheaper (more headroom before the
+    // spiral starts). 0.25 = 25% of cap, the concept-doc starting
+    // value. Tune in Phase 5 playtest.
+    radius_plateau_P = 0.25,
 
     // ---------------------------------------------------------------
     // Territory
     // ---------------------------------------------------------------
 
-    // Chebyshev radius around each Outpost. Stage 1 design value is
-    // 20 (41x41 square).
+    // [LEGACY — Stage 1.0/1.1] Fixed Chebyshev radius. Stage 1.2
+    // replaces this with the continuous formula above; left here as
+    // a fallback constant for the Phase 3 transition and as the
+    // hard upper bound on the defensive component. Do not raise
+    // without updating the formula.
     territory_radius = 20,
 
     // Character (or short string) used for the body of a perimeter

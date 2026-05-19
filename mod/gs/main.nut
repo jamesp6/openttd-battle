@@ -1,38 +1,50 @@
 /*
- * main.nut — Stage 1 MainGS.
+ * main.nut — Stage 1.2 MainGS.
  *
- * Implements Phase 3 of design/stage1_tasks.md.
+ * History:
+ *   - Stage 1.0: fixed 41×41 Chebyshev territory + month-end
+ *     stocked-vs-unstocked cliff.
+ *   - Stage 1.1: per-Outpost labels, company-coloured border signs,
+ *     weekly fade-out of obsolete signs.
+ *   - Stage 1.2 (this file): continuous radius from the §11 formula
+ *     (defensive_component = floor(20 × min(1, stockpile / (P × cap)))),
+ *     no cliff event, MILS cargo, Military Supplies Plant industry.
+ *     Phase 4 adds altitude bonus, Phase 6 adds industry-window text.
  *
  * Algorithm (executed only at end-of-month):
  *
- *   1. Determine which Outposts are "effectively stocked":
- *        - During founding grace (first N months): ALL company-owned
- *          Outposts behave as if stocked, regardless of real stockpile.
- *        - After grace: stocked iff GetStockpiledCargo > 0.
+ *   1. Gather Outposts. For each one, compute its current radius
+ *      from stockpile + P + cap. During grace, radius is pinned at
+ *      Config.territory_radius regardless of real stockpile.
  *
- *   2. Sync signs: each effectively-stocked Outpost has its 41x41
- *      Chebyshev perimeter signs drawn; each non-stocked Outpost has
- *      its signs removed. Border state therefore changes only at
- *      monthly boundaries.
+ *   2. Sync the per-Outpost "contributing to border" state. Fire
+ *      depletion / demolition news on transitions (radius>0 →
+ *      radius=0 is the new "out of supplies" trigger).
  *
- *   3. If still in grace: stop. No demolition, prev_marked untouched.
+ *   3. Sync the boundary signs. Recompute the boundary of the UNION
+ *      of all per-Outpost radius squares from the claim matrix.
  *
- *   4. Build the claim matrix from effectively-stocked Outposts. (For
- *      "post-grace" runs, this means stocked = stockpile > 0.)
+ *   4. If still in grace: stop. No demolition, prev_marked untouched.
  *
- *   5. Scan the map. For every tile not in claim that's either:
+ *   5. Build the claim matrix from Outposts with radius > 0.
+ *
+ *   6. Scan the map. For every tile not in claim that's either:
  *        (a) owned by the human company, or
  *        (b) an Outpost industry tile,
  *      add it to current_marked_for_demolition.
  *
- *   6. For every tile in current_marked_for_demolition that was ALSO
+ *   7. For every tile in current_marked_for_demolition that was ALSO
  *      in prev_marked_for_demolition, demolish under a GSCompanyMode
  *      of the human company.
  *
- *   7. prev_marked_for_demolition = current_marked_for_demolition.
+ *   8. prev_marked_for_demolition = current_marked_for_demolition.
  *
  * Two-month grace per neutralisation falls out naturally: a tile
- * must be marked at two successive month-ends before it dies.
+ * must be marked at two successive month-ends before it dies. Under
+ * the continuous-radius rule there is no longer a sharp "month-end
+ * cliff" — instead the radius shrinks gradually each month as the
+ * stockpile drains, and tiles fall outside the new perimeter as
+ * they go.
  */
 
 require("config.nut");
@@ -145,7 +157,7 @@ function _Pad(s, width) {
 class MainGS extends GSController {
     // NewGRF-resolved IDs
     outpost_type     = -1;
-    goods_cargo      = -1;
+    defense_cargo    = -1;
 
     // Company / founding tracking
     human_company    = -1;
@@ -240,6 +252,7 @@ function MainGS::Start() {
     // that already has one — and the rejection happens before our
     // location_check callback can override it.
     this.EnableMultipleIndustryPerTown();
+    this.EnableRawIndustryConstruction();    // TEST — remove before ship
 
     while (true) {
         this.DrainEvents();
@@ -250,10 +263,11 @@ function MainGS::Start() {
                 GSLog.Info("Outpost industry type id = " + this.outpost_type);
             }
         }
-        if (this.goods_cargo == -1) {
-            this.goods_cargo = this.FindGoodsCargo();
-            if (this.goods_cargo != -1) {
-                GSLog.Info("Goods cargo id = " + this.goods_cargo);
+        if (this.defense_cargo == -1) {
+            this.defense_cargo = this.FindDefenseCargo();
+            if (this.defense_cargo != -1) {
+                GSLog.Info("Defense cargo id = " + this.defense_cargo +
+                           " (label MILS — Military Supplies)");
             }
         }
 
@@ -301,6 +315,51 @@ function MainGS::EnableMultipleIndustryPerTown() {
     } else {
         GSLog.Warning("        SetValue refused. Player may need to enable " +
                       "the setting manually in Advanced Settings.");
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// TEST / Phase 5 only — REMOVE BEFORE SHIPPING
+//
+// Forces the engine setting that controls whether players can fund
+// raw (primary) industries. Setting values:
+//   0 = no funding of raw industries (vanilla default)
+//   1 = "prospecting" — fund triggers a random nearby placement
+//   2 = "as other industries" — player picks the tile themselves
+// We want 2 so the [TEST] MILS Cheat Plant can be placed exactly
+// where the playtest needs it.
+//
+// Paired with the [TEST] MILS Cheat Plant block in outpost.nml.
+// Remove both when Stage 1.2 wraps.
+// ════════════════════════════════════════════════════════════════
+function MainGS::EnableRawIndustryConstruction() {
+    local key = "construction.raw_industry_construction";
+    if (!GSGameSettings.IsValid(key)) {
+        GSLog.Warning("[setup-test] Game setting '" + key + "' not " +
+                      "recognised; player can't fund the [TEST] MILS " +
+                      "Cheat Plant. Enable it manually from Advanced " +
+                      "Settings (set to 'as other industries').");
+        return;
+    }
+    // Value map (OpenTTD world_settings.ini, strval base = _NONE):
+    //   0 = None        (no raw-industry funding)
+    //   1 = As other industries (player picks the tile — "funding")
+    //   2 = Prospecting (funding triggers a RANDOM placement)
+    // We want 1 so the [TEST] MILS Cheat Plant is placed exactly
+    // where the playtest needs it, not scattered randomly.
+    local cur = GSGameSettings.GetValue(key);
+    GSLog.Info("[setup-test] Game setting '" + key + "' was " + cur);
+    if (cur == 1) {
+        GSLog.Info("             Already 'as other industries' (funding) — no change.");
+        return;
+    }
+    if (GSGameSettings.SetValue(key, 1)) {
+        GSLog.Info("             Forced to 1 ('as other industries' / funding) so");
+        GSLog.Info("             the [TEST] MILS Cheat Plant is placed on the tile");
+        GSLog.Info("             the player picks, not a random prospect spot.");
+    } else {
+        GSLog.Warning("             SetValue refused. Enable it manually from");
+        GSLog.Warning("             Advanced Settings (set to 'as other industries').");
     }
 }
 
@@ -353,33 +412,103 @@ function MainGS::FindOutpostType() {
     return -1;
 }
 
-function MainGS::FindGoodsCargo() {
+function MainGS::FindDefenseCargo() {
     local list = GSCargoList();
     foreach (cargo_id, _ in list) {
-        if (GSCargo.GetCargoLabel(cargo_id) == "GOOD") {
-            GSLog.Info("[setup] Goods cargo resolved: cargo id = " + cargo_id +
-                       " (label 'GOOD')");
+        if (GSCargo.GetCargoLabel(cargo_id) == "MILS") {
+            GSLog.Info("[setup] Defense cargo resolved: cargo id = " + cargo_id +
+                       " (label 'MILS' — Military Supplies)");
             return cargo_id;
         }
     }
     return -1;
 }
 
-// Returns table { list = [{ id, centre, stockpile, stocked }], seen = {id:true} }.
-// `stocked` is the "effective stocked" flag: true during grace for
-// every Outpost regardless of stockpile, else stockpile > 0.
+// Returns table { list = [{ id, centre, stockpile, defensive_component,
+//                            radius, stocked }],
+//                 seen = {id:true} }.
+//
+// Stage 1.2 Phase 3 — continuous radius. Per-Outpost radius is derived
+// from the current stockpile via the §11 formula
+//     defensive_component = floor(20 * min(1, stockpile / (P * cap)))
+// where P = Config.radius_plateau_P and cap = Config.defense_cap_units.
+//
+// During the founding grace period every Outpost is treated as fully
+// stocked — radius pinned at Config.territory_radius (20) regardless
+// of real stockpile, matching Stage 1.0/1.1 behaviour. Post-grace,
+// radius = defensive_component. (Altitude bonus folded in by Phase 4.)
+//
+// `stocked` flag is preserved for now to keep diff size down; it is
+// now defined as `radius > 0` so the existing news-state machine
+// keeps working. Will likely retire fully once Phase 6's industry
+// window display lands and no caller needs the boolean.
 function MainGS::GatherOutposts(in_grace) {
-    local list = [];
-    local seen = {};
-    local all  = GSIndustryList();
+    local list  = [];
+    local seen  = {};
+    local all   = GSIndustryList();
+    local cap   = Config.defense_cap_units;
+    local P     = Config.radius_plateau_P;
+    // Plateau stockpile: stockpile at which defensive_component
+    // reaches its max of 20. Pre-computed once per month tick.
+    local plateau = P * cap.tofloat();
+    if (plateau < 1.0) plateau = 1.0;  // guard divide-by-zero
+    local max_radius = Config.territory_radius;  // 20 by Stage 1 design
+
     foreach (industry_id, _ in all) {
         if (GSIndustry.GetIndustryType(industry_id) != this.outpost_type) continue;
-        local s = GSIndustry.GetStockpiledCargo(industry_id, this.goods_cargo);
+        local s      = GSIndustry.GetStockpiledCargo(industry_id, this.defense_cargo);
+        local centre = GSIndustry.GetLocation(industry_id);
+
+        local def_component;
+        if (in_grace) {
+            // Grace: pin defensive component at max regardless of
+            // real stockpile. Player should not see territory shrink
+            // before they have had a chance to build a supply line.
+            def_component = max_radius;
+        } else {
+            local frac = s.tofloat() / plateau;
+            if (frac > 1.0) frac = 1.0;
+            def_component = (max_radius.tofloat() * frac).tointeger();
+        }
+
+        // Stage 1.2 Phase 4 — altitude radius bonus.
+        //
+        // Read the terrain height at the north corner of this
+        // Outpost's anchor tile. GSIndustry.GetLocation returns the
+        // NW tile of the 3×3 footprint; its north corner is the
+        // northernmost point of the whole compound. We standardise
+        // on this corner so the bonus is consistent across all
+        // Outposts (the four corners of a 3×3 on a sloped tile can
+        // legitimately differ by a step or two, but we don't care
+        // about the per-corner detail at Stage 1.2 — pick one and
+        // keep it).
+        //
+        // altitude_level = max(0, height - 1). At sea level (0) and
+        // at height 1 the level is 0, so coastal / lowland Outposts
+        // get no bonus. Each terraformed step from height 2 upwards
+        // adds one tile of radius.
+        //
+        // Gate the BONUS on stockpile > 0. An Outpost with zero
+        // MILS in storage gets no altitude reward — the "alive"
+        // gate from concept §11. (The altitude_level itself is
+        // still computed and stored for display purposes, even when
+        // the bonus is suppressed.)
+        local tile_height    = GSTile.GetCornerHeight(centre, GSTile.CORNER_N);
+        local altitude_level = tile_height - 1;
+        if (altitude_level < 0) altitude_level = 0;
+        local altitude_bonus = (s > 0) ? altitude_level : 0;
+
+        local r = def_component + altitude_bonus;
+
         list.append({
-            id        = industry_id,
-            centre    = GSIndustry.GetLocation(industry_id),
-            stockpile = s,
-            stocked   = in_grace || (s > 0),
+            id                  = industry_id,
+            centre              = centre,
+            stockpile           = s,
+            defensive_component = def_component,
+            altitude_level      = altitude_level,
+            altitude_bonus      = altitude_bonus,
+            radius              = r,
+            stocked             = (r > 0),
         });
         seen[industry_id] <- true;
     }
@@ -548,10 +677,21 @@ function MainGS::SyncLabels(outposts) {
 // Per-Outpost depletion / demolition news state machine. Tracks
 // each Outpost's "was contributing last month" state in
 // `outpost_signs[id]` (a bool now — the actual sign objects live in
-// `boundary_signs`, not here). Fires news on transitions:
-//   stocked → empty       : depletion news (first warning), warned=1
-//   empty   → empty (w=1) : demolition news (second warning), warned=2
-//   empty   → stocked     : warning state cleared
+// `boundary_signs`, not here).
+//
+// Stage 1.2 Phase 3: `op.stocked` is now defined as `radius > 0`,
+// where radius is derived from the continuous formula in
+// GatherOutposts. Under this definition the state machine fires:
+//   - "depletion news" when an Outpost's radius drops to 0 (it has
+//     been drained below ~1/20 of plateau ≈ 12 MILS at P=0.25).
+//   - "demolition news" the next month if it's still at 0.
+// The two-month gap between the two news items naturally lines up
+// with the two-month grace built into the demolition scan.
+//
+// Transitions:
+//   radius>0 → radius=0 : depletion news (first warning),  warned=1
+//   radius=0 → radius=0 (warned=1) : demolition news,       warned=2
+//   radius=0 → radius>0 : warning state cleared
 function MainGS::SyncSigns(outposts, in_grace) {
     local newly_stocked  = 0;
     local newly_empty    = 0;
@@ -777,13 +917,32 @@ function MainGS::ApplyBoundary(boundary, owner_company) {
     }
 
     // 2. Tiles that used to have a sign but aren't in the new
-    //    boundary — schedule for fade-out.
+    //    boundary — schedule for fade-out. TTL is uniform over
+    //    0..max_ttl-1: TTL=0 means "fade NOW in this same boundary
+    //    sync", giving the player an immediate cue that the border
+    //    has moved. On average 1 in max_ttl obsolete tiles drops
+    //    on the tick the border changes; the rest spread over the
+    //    following 1..max_ttl-1 weeks via the weekly decay pass.
+    local to_remove_now = [];
     foreach (t, sid in this.boundary_signs) {
         if (t in boundary) continue;
         if (t in this.pending_removal) continue;
-        local ttl = (GSBase.RandRange(max_ttl) + 1); // 1..max_ttl
-        this.pending_removal[t] <- ttl;
-        scheduled++;
+        local ttl = GSBase.RandRange(max_ttl); // 0..max_ttl-1
+        if (ttl == 0) {
+            to_remove_now.append(t);
+        } else {
+            this.pending_removal[t] <- ttl;
+            scheduled++;
+        }
+    }
+    // Apply the immediate-removal batch outside the foreach so we
+    // aren't mutating boundary_signs while iterating it.
+    local removed_now = 0;
+    foreach (t in to_remove_now) {
+        local s = this.boundary_signs[t];
+        if (GSSign.IsValidSign(s)) GSSign.RemoveSign(s);
+        delete this.boundary_signs[t];
+        removed_now++;
     }
 
     // 3. Defensive sweep: walk every sign currently on the map. Any
@@ -799,6 +958,7 @@ function MainGS::ApplyBoundary(boundary, owner_company) {
     // owner-coloured signs. Strip any leading SCC bytes before the
     // text comparison so those old signs are still recognised.
     local adopted = 0;
+    local adopted_now = 0;
     local scanned = 0;
     local all_signs = GSSignList();
     foreach (sid, _ in all_signs) {
@@ -811,18 +971,30 @@ function MainGS::ApplyBoundary(boundary, owner_company) {
         local tile = GSSign.GetLocation(sid);
         if (tile in boundary) continue;
         if (tile in this.pending_removal) continue;
-        this.boundary_signs[tile] <- sid;
-        local ttl = (GSBase.RandRange(max_ttl) + 1);
-        this.pending_removal[tile] <- ttl;
-        adopted++;
+        local ttl = GSBase.RandRange(max_ttl); // 0..max_ttl-1
+        if (ttl == 0) {
+            // Remove the stray sign on this same tick.
+            GSSign.RemoveSign(sid);
+            // Don't add to boundary_signs; ensure we don't leave
+            // a dangling entry for this tile either.
+            if (tile in this.boundary_signs) delete this.boundary_signs[tile];
+            adopted_now++;
+        } else {
+            this.boundary_signs[tile] <- sid;
+            this.pending_removal[tile] <- ttl;
+            adopted++;
+        }
     }
 
     GSLog.Info("[boundary] Border-sign sync this month:");
-    GSLog.Info("  - " + placed    + " new sign(s) placed");
-    GSLog.Info("  - " + revived   + " sign(s) revived (border returned)");
-    GSLog.Info("  - " + scheduled + " sign(s) scheduled for fade-out");
+    GSLog.Info("  - " + placed      + " new sign(s) placed");
+    GSLog.Info("  - " + revived     + " sign(s) revived (border returned)");
+    GSLog.Info("  - " + removed_now + " sign(s) removed immediately " +
+               "(TTL=0 — instant fade cue)");
+    GSLog.Info("  - " + scheduled   + " sign(s) scheduled for fade-out");
     GSLog.Info("  - defensive sweep: scanned " + scanned +
-               " sign(s) on the map, adopted " + adopted);
+               " sign(s) on the map, adopted " + adopted +
+               ", removed-now " + adopted_now);
     GSLog.Info("  - " + this.boundary_signs.len() +
                " sign(s) currently on the map " +
                "(" + this.pending_removal.len() + " pending fade-out)");
@@ -897,9 +1069,9 @@ function MainGS::ProcessMonthEnd() {
         GSLog.Info("[skip] No company has been founded yet. No work to do.");
         return;
     }
-    if (this.outpost_type == -1 || this.goods_cargo == -1) {
-        GSLog.Info("[skip] Outpost industry type or Goods cargo not yet");
-        GSLog.Info("       resolved. Waiting until next month.");
+    if (this.outpost_type == -1 || this.defense_cargo == -1) {
+        GSLog.Info("[skip] Outpost industry type or Defense cargo (MILS)");
+        GSLog.Info("       not yet resolved. Waiting until next month.");
         return;
     }
 
@@ -973,20 +1145,25 @@ function MainGS::LogOutpostInventory(outposts, in_grace) {
         GSLog.Info("[inventory] No Outposts on the map.");
         return;
     }
-    GSLog.Info("[inventory] " + n + " Outpost(s) on the map:");
+    local cap = Config.defense_cap_units;
+    GSLog.Info("[inventory] " + n + " Outpost(s) on the map " +
+               "(cap = " + cap + ", P = " + Config.radius_plateau_P +
+               (in_grace ? ", GRACE active — radius pinned at max" : "") + "):");
     foreach (op in outposts.list) {
-        local cx = GSMap.GetTileX(op.centre);
-        local cy = GSMap.GetTileY(op.centre);
-        local status;
-        if (in_grace) {
-            status = (op.stockpile > 0 ?
-                "STOCKED (grace also covers)" :
-                "EMPTY but counts as stocked while in grace");
-        } else {
-            status = (op.stocked ? "STOCKED" : "EMPTY (no territory this month)");
-        }
-        GSLog.Info("  - Outpost #" + op.id + " at (" + cx + "," + cy +
-                   "), stockpile = " + op.stockpile + " — " + status);
+        local cx  = GSMap.GetTileX(op.centre);
+        local cy  = GSMap.GetTileY(op.centre);
+        local pct = (cap > 0 ? (op.stockpile * 100) / cap : 0);
+        // altitude_bonus may be 0 even when altitude_level > 0 if
+        // the Outpost is starved — print both so the gating is
+        // visible in the log.
+        GSLog.Info("  - Outpost #" + op.id +
+                   " at (" + cx + "," + cy + ")" +
+                   " stockpile=" + op.stockpile + "/" + cap +
+                   " (" + pct + "%)" +
+                   " def_component=" + op.defensive_component +
+                   " altitude_level=" + op.altitude_level +
+                   " (+" + op.altitude_bonus + ")" +
+                   " radius=" + op.radius);
     }
 }
 
@@ -1044,13 +1221,16 @@ function MainGS::BuildClaimMatrix(outposts) {
     local claim = {};
     local map_x = GSMap.GetMapSizeX();
     local map_y = GSMap.GetMapSizeY();
-    local r = Config.territory_radius;
-    local stocked_count = 0;
+    local contributing_count = 0;
     local raw_total = 0;   // total tile claims before overlap dedup
 
+    // Stage 1.2 Phase 3: each Outpost contributes a square of its OWN
+    // radius (continuous, derived from stockpile + P × cap in
+    // GatherOutposts). Outposts with radius 0 contribute nothing.
     foreach (op in outposts.list) {
-        if (!op.stocked) continue;
-        stocked_count++;
+        if (op.radius <= 0) continue;
+        contributing_count++;
+        local r = op.radius;
         local cx = GSMap.GetTileX(op.centre);
         local cy = GSMap.GetTileY(op.centre);
         for (local dx = -r; dx <= r; dx++) {
@@ -1066,10 +1246,8 @@ function MainGS::BuildClaimMatrix(outposts) {
         }
     }
     local overlap = raw_total - claim.len();
-    GSLog.Info("[territory] Building claim matrix from stocked Outposts:");
-    GSLog.Info("  - Stocked Outposts contributing: " + stocked_count);
-    GSLog.Info("  - Footprint per Outpost: " + ((2*r+1) * (2*r+1)) +
-               " tiles (" + (2*r+1) + "x" + (2*r+1) + " square)");
+    GSLog.Info("[territory] Building claim matrix from contributing Outposts:");
+    GSLog.Info("  - Outposts with radius > 0: " + contributing_count);
     GSLog.Info("  - Total tiles claimed (after overlap dedup): " + claim.len());
     if (overlap > 0) {
         GSLog.Info("  - Overlap saved " + overlap +

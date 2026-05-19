@@ -1,8 +1,23 @@
 ##grflangid 0x01
+##plural 0
 
-STR_GRF_NAME            :Battle mod — Outpost (Stage 1 placeholder)
-STR_GRF_DESC            :Stage 1 placeholder Outpost industry. Accepts Goods; monthly consumption controlled by the companion Game Script. Not for production use.
+STR_GRF_NAME            :Battle mod — Outpost (Stage 1.2)
+STR_GRF_DESC            :Stage 1.2 Outpost industry. Accepts Military Supplies; continuous radius derived from stockpile and altitude. Companion Game Script required.
 STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
 
 STR_IND_OUTPOST         :Outpost
 STR_STATION_OUTPOST     :{STRING} Outpost
+
+STR_IND_MIL_SUPPLY_PLANT :Military Supplies Plant
+STR_STATION_MIL_SUPPLY  :{STRING} Munitions Works
+
+STR_IND_TEST_MILS_PLANT :[TEST] MILS Cheat Plant
+STR_STATION_TEST_MILS   :{STRING} TEST Cheat Plant
+
+STR_CARGO_NAME_MILS     :Military Supplies
+STR_CARGO_UNIT_MILS     :{COMMA}{NBSP}ton{P "" s} of military supplies
+STR_CARGO_ABBR_MILS     :MilSup
+STR_CARGO_UNITS_MILS    :{COMMA}{NBSP}ton{P "" s} of military supplies
+STR_CARGO_ITEMS_MILS    :{COMMA}{NBSP}ton{P "" s} of military supplies
+
+STR_OUTPOST_MORE_TEXT   :{BLACK}Stockpile: {COMMA} / {COMMA} ({COMMA}%){}Defensive component: {COMMA} / {COMMA} tiles{}Altitude bonus: +{COMMA} (level {COMMA}){}Total radius: {COMMA} tiles
