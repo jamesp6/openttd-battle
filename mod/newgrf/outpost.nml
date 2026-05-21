@@ -517,15 +517,15 @@ produce (produce_outpost_periodic,
  * placeholders by popping values off the "text stack" — temp
  * registers 0x100..0x10F, written by STORE_TEMP before returning.
  *
- * Register layout for STR_OUTPOST_MORE_TEXT:
+ * Register layout for STR_OUTPOST_MORE_TEXT (popped sequentially
+ * from 0x100 by the {COMMA} codes — order is load-bearing):
  *   0x100 = stockpile (incoming_cargo_waiting MILS)
- *   0x101 = cap (constant 1000)
- *   0x102 = pct (stockpile * 100 / cap)
- *   0x103 = defensive_component (0..20)
- *   0x104 = max_defensive (constant 20)
- *   0x105 = altitude_bonus (0 when starved, else altitude_level)
- *   0x106 = altitude_level (max(0, height - 1))
- *   0x107 = total_radius (defensive_component + altitude_bonus)
+ *   0x101 = pct of plateau (stockpile * 100 / 250)
+ *   0x102 = defensive_radius (0..20)
+ *   0x103 = max_radius (constant 20)
+ *   0x104 = altitude_bonus (0 when starved, else altitude_level)
+ *   0x105 = altitude_level (max(0, height - 1))
+ *   0x106 = total_radius (defensive_radius + altitude_bonus)
  *
  * IMPORTANT — duplicated formula constants. The defensive_component
  * formula and the altitude_bonus gate are duplicated between this
@@ -547,35 +547,36 @@ produce (produce_outpost_periodic,
  */
 switch (FEAT_INDUSTRIES, SELF, sw_outpost_more_text,
         [
+            /* Registers are popped SEQUENTIALLY from 0x100 by the
+             * {COMMA} codes in STR_OUTPOST_MORE_TEXT, so they must be
+             * stored contiguously in the exact order the string
+             * consumes them. Layout:
+             *   0x100 = stockpile
+             *   0x101 = pct of plateau (stockpile * 100 / 250)
+             *   0x102 = defensive radius (0..20)
+             *   0x103 = max radius (constant 20)
+             *   0x104 = altitude bonus (0 when starved)
+             *   0x105 = altitude level (max(0, height - 1))
+             *   0x106 = total radius (0x102 + 0x104) */
             STORE_TEMP(incoming_cargo_waiting("MILS"), 0x100),
-            /* Denominator shown in the readout = the PLATEAU (250 =
-             * P*cap), not the absolute cap (1000). The plateau is the
-             * stockpile at which the radius hits its maximum; using
-             * it as the % base makes "100% = radius is maxed" obvious
-             * and "400% = full buffer" the natural ceiling. */
-            STORE_TEMP(250, 0x101),
-            /* Percentage RESCALED to the plateau (P*cap = 250), not
-             * to the absolute cap. At stockpile = 250 the readout is
-             * 100% (radius hits its 20-tile max here); at the cap
-             * 1000 the readout is 400%. Makes it obvious that extra
-             * stockpile past 250 buys no radius — it is overhead /
-             * buffer against drain. Formula: stockpile * 100 / 250 =
-             * stockpile * 2 / 5. */
-            STORE_TEMP(incoming_cargo_waiting("MILS") * 2 / 5, 0x102),
-            STORE_TEMP(min(20, incoming_cargo_waiting("MILS") * 2 / 25), 0x103),
-            STORE_TEMP(20, 0x104),
+            /* Percentage of the radius PLATEAU (P*cap = 250), not of
+             * the absolute cap. 250 = 100% (radius maxed); cap 1000 =
+             * 400%. stockpile * 100 / 250 = stockpile * 2 / 5. */
+            STORE_TEMP(incoming_cargo_waiting("MILS") * 2 / 5, 0x101),
+            STORE_TEMP(min(20, incoming_cargo_waiting("MILS") * 2 / 25), 0x102),
+            STORE_TEMP(20, 0x103),
             STORE_TEMP(
                 (incoming_cargo_waiting("MILS") > 0)
                     ? max(0, nearby_tile_height(0, 0) - 1)
                     : 0,
-                0x105),
-            STORE_TEMP(max(0, nearby_tile_height(0, 0) - 1), 0x106),
+                0x104),
+            STORE_TEMP(max(0, nearby_tile_height(0, 0) - 1), 0x105),
             STORE_TEMP(
                 min(20, incoming_cargo_waiting("MILS") * 2 / 25) +
                 ((incoming_cargo_waiting("MILS") > 0)
                     ? max(0, nearby_tile_height(0, 0) - 1)
                     : 0),
-                0x107),
+                0x106),
         ]) {
     return string(STR_OUTPOST_MORE_TEXT);
 }
