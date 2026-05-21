@@ -141,6 +141,26 @@ Battle GS selected. Suggested checks:
 
 Demolition is OUT of Stage 1.3 (dropped) — no demolish checks.
 
-Record outcomes here, then Phase 8: tag `stage-1.3-prototype`,
-confirm the testing flag is documented (it is — `config.nut`
-`outpost_cost_mode`), surface tunings to §11.
+## Playtest result (sandbox, 2026-05-21)
+
+ALL PASS. Backlog checklist cl#12 (item #68). Two issues found and
+fixed in-session, both re-verified pass:
+- "Military Supplies Plant" renamed to "Munitions Factory".
+- Outpost info text reformatted to:
+  `Stockpile: X (A%)` / `Defensive radius: X / 20 tiles` /
+  `Altitude bonus: +X (level Y)` / `Total radius: X tiles`.
+Earlier-session fixes (NO_CLOSURE, label-colour live-refresh,
+stockpile %% rescale) also verified pass.
+
+Demolition (Phase 5) not tested — dropped from stage (backlog #57/#72).
+
+## Phase 8 — hand-off (DONE)
+
+- Tagged `stage-1.3-prototype`.
+- Testing-mode flag documented + still set: `config.nut`
+  `outpost_cost_mode = "testing"`. **STAGE 1.5 AUDIT GATE: flip to
+  "production" before any competitive match** (Stage 1.5 Phase 8).
+- Tunings to surface to concept §11 if they move in later playtest:
+  build cost £100k, terraform burst 12 / regen 354 per-64k-frames,
+  radius plateau 250 (= P·cap, P=0.25), cap 1000.
+- No engine changes shipped — `src/` untouched, mod-only stage.
