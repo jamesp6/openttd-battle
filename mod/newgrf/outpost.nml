@@ -548,8 +548,20 @@ produce (produce_outpost_periodic,
 switch (FEAT_INDUSTRIES, SELF, sw_outpost_more_text,
         [
             STORE_TEMP(incoming_cargo_waiting("MILS"), 0x100),
-            STORE_TEMP(1000, 0x101),
-            STORE_TEMP(incoming_cargo_waiting("MILS") / 10, 0x102),
+            /* Denominator shown in the readout = the PLATEAU (250 =
+             * P*cap), not the absolute cap (1000). The plateau is the
+             * stockpile at which the radius hits its maximum; using
+             * it as the % base makes "100% = radius is maxed" obvious
+             * and "400% = full buffer" the natural ceiling. */
+            STORE_TEMP(250, 0x101),
+            /* Percentage RESCALED to the plateau (P*cap = 250), not
+             * to the absolute cap. At stockpile = 250 the readout is
+             * 100% (radius hits its 20-tile max here); at the cap
+             * 1000 the readout is 400%. Makes it obvious that extra
+             * stockpile past 250 buys no radius — it is overhead /
+             * buffer against drain. Formula: stockpile * 100 / 250 =
+             * stockpile * 2 / 5. */
+            STORE_TEMP(incoming_cargo_waiting("MILS") * 2 / 5, 0x102),
             STORE_TEMP(min(20, incoming_cargo_waiting("MILS") * 2 / 25), 0x103),
             STORE_TEMP(20, 0x104),
             STORE_TEMP(

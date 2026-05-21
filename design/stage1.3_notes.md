@@ -35,26 +35,57 @@ Flipping production⇄testing needs no recompile — edit config, restart.
 - **Phase 4** — `outpost.nml`: `sl_outpost_scaffold` (ground only) +
   `sw_tower_build_gate` / `sw_supply_build_gate` switches keyed on
   `construction_state`. States 0–2 → scaffold; state 3 → operational.
-- **Phase 5** — GS command-console Story Page (`EnsureStoryPage`),
-  one `SPET_BUTTON_TILE` "Demolish Outpost". Flow: pick → ownership
-  check → `GSGoal.Question` YES/NO → on YES: 50% refund
-  (`EXPENSES_OTHER`), raze 3×3 under `GSCompanyMode(owner)`, drop
-  tracking, `GSNews.NT_GENERAL`. Defense stockpile forfeit (no cargo
-  refund). Persisted: `story_page_id`, `demolish_element`,
-  `terraform_configured`.
+- **Phase 5 — DROPPED.** Voluntary Outpost demolition is not in
+  Stage 1.3. A first cut (Story Page tile-pick + confirm + refund +
+  removal) was built and reverted: clean industry removal requires an
+  engine command (`GSTile.DemolishTile` is refused on industry tiles;
+  there is no vanilla GS API to delete an industry). The engine-patch
+  route (`CmdIndustryRemove`) was ruled out — this project is mod-only,
+  no C++ changes. The auto-close/starvation fallback is also dead
+  (5-year `PROCESSING_INDUSTRY_ABANDONMENT_YEARS` floor + per-month
+  RNG → ~5–20 years, and it blocks the tile the whole time). A
+  mod-only "fake demolish" (refund + strip radius/signs, building
+  stays inert and the footprint is permanently blocked) is captured
+  as **backlog #72**; the feature umbrella stays **backlog #57**
+  (reset to `proposed`). All Phase-5 GS code (Story Page, tile-pick,
+  confirm, `DemolishOutpostVoluntary`, the `story_page_id` /
+  `demolish_element` / `pending_demolish` state + save/load) has been
+  removed.
+
+- **NO_CLOSURE auto-close fix (NEW, this session).** Independent of
+  the demolition discussion, a latent bug was found: an Outpost is a
+  `Processing` industry that never produces a cargo, so it trips the
+  engine's "abandoned" closure path after 5 economy years regardless
+  of how well it is supplied (`last_prod_year` only advances on
+  nonzero *produced* cargo). Fix: GS `EnsureNoClosure(id)` sets
+  `INDCTL_NO_CLOSURE` via `GSIndustry.SetControlFlags` (deity-only,
+  outside `GSCompanyMode`). Idempotent; called from `HandleIndustryOpen`
+  (new Outposts) and the first-sight branch of `SyncLabels`
+  (save-loaded Outposts whose open-event was missed). Mod-only.
+
+- **Label-colour live-refresh fix (NEW, this session).** Bug: changing
+  company colour left old colour in Outpost labels. Fix: store the
+  per-Outpost integer N (`outpost_label_number`) separately and
+  re-derive the `Colour-N` string from the owner's *current* primary
+  livery colour every `SyncLabels` pass. Save/load + back-compat
+  (parse trailing N from legacy `Colour-N` strings) added.
+
+- **Stockpile %% rescale (NEW, this session).** Outpost info-window
+  text now shows stockpile as a percentage of the radius **plateau**
+  (250 = P·cap), not the absolute cap: 250 = 100%, cap 1000 = 400%.
+  Makes it obvious radius stops growing past 250. `outpost.nml` temps
+  0x101/0x102 + `STR_OUTPOST_MORE_TEXT` updated.
 
 Artifacts rebuilt and installed: `mod/build/outpost.grf` →
 `~/Documents/OpenTTD/newgrf/`, `mod/build/outpost_gs.tar` →
-`~/Documents/OpenTTD/game/`. GS `info.nut` bumped to v3.
+`~/Documents/OpenTTD/game/`. GS `info.nut` bumped to v5. **No engine
+binary change — `src/` is untouched.**
 
 ## Deviations from the task text (intentional)
 
-1. **`GSGoal.Question`, not `GSGoal.QuestionClient`.** Task Phase 5
-   wrote `QuestionClient`. `QuestionClient` targets a network
-   *client* (dedicated/MP). For the single-player sandbox the
-   company-targeted `GSGoal.Question` is the correct call and the
-   one that actually shows a dialog. Same single-button-vs-confirm
-   intent (YES/NO confirm to prevent misclicks).
+1. **Phase 5 (voluntary demolition) dropped** — see "What landed"
+   above. Engine-patch removal route ruled out (mod-only project);
+   mod-only fake-demolish deferred to backlog #72.
 2. **Scaffolding = ground-only placeholder.** No new art was drawn.
    OpenTTD reuses `construction_state == 3` for both the final build
    frame and the operational state, so scaffolding shows for states
@@ -98,15 +129,17 @@ Battle GS selected. Suggested checks:
       `STR_ERROR_TERRAFORM_LIMIT_REACHED`; budget refills
       continuously; ~12 tiles back per game month; implicit draws
       (track/station) hit the same pool.
-- [ ] Story Page "Demolish Outpost": pick own Outpost → confirm →
-      50% refund credited, 3×3 razed, news fired, signs/labels gone.
-      Pick a non-Outpost tile → picker exits silently, no popup.
-      Demolish mid-build → still works, same refund.
-- [ ] Phase 6 thought-experiment: demolish a low Outpost, terraform
-      the pad up within the monthly budget, re-fund higher. Confirm
-      the new Outpost starts at zero Defense/zero radius and the
-      total cost (cash + time + forfeit + supply gap) feels heavy
-      enough that relocation is a real decision.
+- [ ] Stockpile readout: at 250 MILS the info window shows 100%; at
+      cap (1000) it shows 400%; radius stops growing past 250.
+- [ ] Label colour: change the company primary colour in the company
+      window → every Outpost label re-colours within one monthly tick
+      (next `SyncLabels`), keeping its number.
+- [ ] No auto-close: an old, well-supplied Outpost is NOT closed by
+      the engine (NO_CLOSURE flag). (Hard to verify in a short
+      session — confirm via GS log line "NO_CLOSURE set on Outpost
+      #N" appearing on funding.)
+
+Demolition is OUT of Stage 1.3 (dropped) — no demolish checks.
 
 Record outcomes here, then Phase 8: tag `stage-1.3-prototype`,
 confirm the testing flag is documented (it is — `config.nut`

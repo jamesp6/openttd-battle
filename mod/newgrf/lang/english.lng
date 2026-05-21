@@ -20,4 +20,4 @@ STR_CARGO_ABBR_MILS     :MilSup
 STR_CARGO_UNITS_MILS    :{COMMA}{NBSP}ton{P "" s} of military supplies
 STR_CARGO_ITEMS_MILS    :{COMMA}{NBSP}ton{P "" s} of military supplies
 
-STR_OUTPOST_MORE_TEXT   :{BLACK}Stockpile: {COMMA} / {COMMA} ({COMMA}%){}Defensive component: {COMMA} / {COMMA} tiles{}Altitude bonus: +{COMMA} (level {COMMA}){}Total radius: {COMMA} tiles
+STR_OUTPOST_MORE_TEXT   :{BLACK}Stockpile: {COMMA} (radius plateau {COMMA} = {COMMA}%, max 400%){}Defensive component: {COMMA} / {COMMA} tiles{}Altitude bonus: +{COMMA} (level {COMMA}){}Total radius: {COMMA} tiles

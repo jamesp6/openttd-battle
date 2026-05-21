@@ -209,6 +209,12 @@ class MainGS extends GSController {
     //                          next Red Outpost is "Red-4" or later.
     outpost_labels                 = null;
     outpost_label_signs            = null;
+    // Stage 1.3 bug-fix: store the per-Outpost integer N separately
+    // from the rendered "Colour-N" string. The colour part is
+    // re-derived from the current company colour on every SyncLabels
+    // pass so changing your company colour live-updates every label.
+    // outpost_label_number : industry_id -> integer N.
+    outpost_label_number           = null;
     company_label_counter          = null;
 
     // Warning-state machine per Outpost:
@@ -229,19 +235,14 @@ class MainGS extends GSController {
     // Terraform rate-limit applied once at match start (Phase 3).
     terraform_configured           = false;
 
-    // Voluntary-demolition command console (Phase 5).
-    //   story_page_id    : the StoryPage holding the command buttons.
-    //   demolish_element : the SPET_BUTTON_TILE element id on it.
-    //   pending_demolish : industry_id awaiting the confirm dialog
-    //                      answer, or -1 when no confirm is open.
-    story_page_id                  = -1;
-    demolish_element               = -1;
-    pending_demolish               = -1;
+    // NOTE: voluntary Outpost demolition (Phase 5) is DROPPED from
+    // Stage 1.3. Vanilla industries cannot be removed by a Game
+    // Script without an engine command (GSTile.DemolishTile is
+    // refused on industry tiles), and the engine-patch route is out
+    // of scope for the mod. A mod-only "fake demolish" (strip
+    // radius/signs + refund, leave the building inert on the map) is
+    // tracked in the backlog for a later stage. See backlog #57.
 }
-
-// Fixed GSGoal.Question unique id for the demolish confirm dialog.
-// Single in-flight confirm at a time, so one constant is enough.
-QID_DEMOLISH_CONFIRM <- 0xD301;
 
 // --- entry point ----------------------------------------------------
 
@@ -257,6 +258,7 @@ function MainGS::Start() {
     if (this.outpost_signs              == null) this.outpost_signs              = {};
     if (this.outpost_labels             == null) this.outpost_labels             = {};
     if (this.outpost_label_signs        == null) this.outpost_label_signs        = {};
+    if (this.outpost_label_number       == null) this.outpost_label_number       = {};
     if (this.company_label_counter      == null) this.company_label_counter      = {};
     if (this.outpost_warned             == null) this.outpost_warned             = {};
     if (this.boundary_signs             == null) this.boundary_signs             = {};
@@ -278,10 +280,6 @@ function MainGS::Start() {
 
     while (true) {
         this.DrainEvents();
-
-        // Phase 5 — (re)create the demolish command console once the
-        // player company exists. Cheap no-op when already valid.
-        this.EnsureStoryPage();
 
         if (this.outpost_type == -1) {
             this.outpost_type = this.FindOutpostType();
@@ -399,20 +397,6 @@ function MainGS::DrainEvents() {
             this.HandleIndustryOpen(ie.GetIndustryID());
             continue;
         }
-        if (et == GSEvent.ET_STORYPAGE_TILE_SELECT) {
-            local se = GSEventStoryPageTileSelect.Convert(e);
-            if (se.GetStoryPageID() == this.story_page_id) {
-                this.HandleDemolishTilePick(se.GetTile());
-            }
-            continue;
-        }
-        if (et == GSEvent.ET_GOAL_QUESTION_ANSWER) {
-            local qe = GSEventGoalQuestionAnswer.Convert(e);
-            if (qe.GetUniqueID() == QID_DEMOLISH_CONFIRM) {
-                this.HandleDemolishAnswer(qe.GetButton());
-            }
-            continue;
-        }
         if (et != GSEvent.ET_COMPANY_NEW) continue;
 
         local ce  = GSEventCompanyNew.Convert(e);
@@ -485,6 +469,40 @@ function MainGS::HandleIndustryOpen(industry_id) {
     } else {
         GSLog.Info("        Testing mode — no charge.");
     }
+
+    this.EnsureNoClosure(industry_id);
+}
+
+// Prevent engine auto-closure on an Outpost. A Processing industry
+// that never produces a cargo trips the "abandoned" closure path
+// after PROCESSING_INDUSTRY_ABANDONMENT_YEARS (=5) economy years
+// (industry_cmd.cpp ChangeIndustryProduction, ~line 2995): the gate
+// is `year - last_prod_year >= 5`, and last_prod_year only advances
+// on nonzero PRODUCED cargo. The Outpost only accepts MILS and
+// produces nothing, so the gate opens regardless of how well it is
+// supplied, after which a per-month random roll can close it.
+// INDCTL_NO_CLOSURE is the engine's purpose-built switch to disable
+// that.
+//
+// Idempotent: re-asserting the flag is harmless, so this is called
+// both on ScriptEventIndustryOpen (new Outposts) AND on first-sight
+// in the monthly label pass (covers Outposts loaded from a save or
+// otherwise present before the open-event was seen).
+//
+// SetControlFlags is deity-only — MUST be called OUTSIDE any
+// GSCompanyMode. All callers honour that.
+function MainGS::EnsureNoClosure(industry_id) {
+    if (!GSIndustry.IsValidIndustry(industry_id)) return;
+    local flags = GSIndustry.GetControlFlags(industry_id);
+    if (flags & GSIndustry.INDCTL_NO_CLOSURE) return;   // already set
+    if (GSIndustry.SetControlFlags(
+            industry_id, flags | GSIndustry.INDCTL_NO_CLOSURE)) {
+        GSLog.Info("        NO_CLOSURE set on Outpost #" + industry_id +
+                   " (engine auto-close disabled).");
+    } else {
+        GSLog.Warning("        Failed to set NO_CLOSURE on Outpost #" +
+                      industry_id + " — it may self-close after ~5 years.");
+    }
 }
 
 // Phase 3 — write the engine's native per-company terraform limiter
@@ -533,135 +551,6 @@ function MainGS::ConfigureTerraformBudget() {
                    Config.terraform_per_64k_frames + "/64k frames " +
                    "(~12 tiles per game month).");
     }
-}
-
-// Phase 5 — create the command console Story Page once the player
-// company is known. One SPET_BUTTON_TILE: "Demolish Outpost". Later
-// stages add sibling buttons to this same page.
-function MainGS::EnsureStoryPage() {
-    if (this.story_page_id != -1 &&
-        GSStoryPage.IsValidStoryPage(this.story_page_id)) return;
-    if (this.human_company == -1) return;
-
-    this.story_page_id = GSStoryPage.New(
-        this.human_company, "Battle — Command Console");
-    if (!GSStoryPage.IsValidStoryPage(this.story_page_id)) {
-        GSLog.Warning("[storypage] GSStoryPage.New failed; demolish UI " +
-                      "unavailable this session.");
-        this.story_page_id = -1;
-        return;
-    }
-    GSStoryPage.NewElement(
-        this.story_page_id, GSStoryPage.SPET_TEXT, 0,
-        "Use the button below to voluntarily demolish one of your " +
-        "Outposts. You are refunded 50% of its build cost; the " +
-        "stockpiled Defense is forfeit.");
-    local btn = GSStoryPage.MakeTileButtonReference(
-        GSStoryPage.SPBC_RED, GSStoryPage.SPBF_NONE,
-        GSStoryPage.SPBC_INDUSTRY);
-    this.demolish_element = GSStoryPage.NewElement(
-        this.story_page_id, GSStoryPage.SPET_BUTTON_TILE, btn,
-        "Demolish Outpost");
-    GSLog.Info("[storypage] Command console created (page #" +
-               this.story_page_id + ", demolish button element #" +
-               this.demolish_element + ").");
-}
-
-// Player picked a tile with the "Demolish Outpost" button armed.
-// Verify it's one of their own Outposts; if not, exit the picker
-// silently (no error popup). If yes, pop a YES/NO confirm.
-function MainGS::HandleDemolishTilePick(tile) {
-    if (!GSMap.IsValidTile(tile)) return;
-    local ind = GSIndustry.GetIndustryID(tile);
-    if (!GSIndustry.IsValidIndustry(ind)) return;
-    if (GSIndustry.GetIndustryType(ind) != this.outpost_type) return;
-    if (this.OutpostOwner(ind) != this.human_company) return;
-
-    this.pending_demolish = ind;
-    local cost   = this.OutpostBuildCost();
-    local refund = cost / 2;   // integer floor; £0 in testing mode
-    local label  = (ind in this.outpost_labels)
-                       ? this.outpost_labels[ind] : ("Outpost #" + ind);
-    GSGoal.Question(
-        QID_DEMOLISH_CONFIRM, this.human_company,
-        "Demolish " + label + "? You will be refunded £" + refund +
-        " (50% of build cost). The stockpiled Defense is forfeit and " +
-        "cannot be recovered.",
-        GSGoal.QT_QUESTION, GSGoal.BUTTON_YES | GSGoal.BUTTON_NO);
-    GSLog.Info("[demolish] Confirm requested for industry #" + ind +
-               " (" + label + "), refund £" + refund + ".");
-}
-
-// Answer to the demolish confirm dialog.
-function MainGS::HandleDemolishAnswer(button) {
-    local ind = this.pending_demolish;
-    this.pending_demolish = -1;
-    if (button != GSGoal.BUTTON_YES) {
-        GSLog.Info("[demolish] Cancelled by player.");
-        return;
-    }
-    if (ind == -1 || !GSIndustry.IsValidIndustry(ind) ||
-        GSIndustry.GetIndustryType(ind) != this.outpost_type) {
-        GSLog.Info("[demolish] Target industry no longer valid; aborting.");
-        return;
-    }
-    this.DemolishOutpostVoluntary(ind);
-}
-
-// Execute the voluntary demolition: 50% cash refund, Defense
-// forfeit, raze the 3×3 under the owner's CompanyMode, drop tracking,
-// fire a general-news confirmation.
-function MainGS::DemolishOutpostVoluntary(industry_id) {
-    local owner  = this.OutpostOwner(industry_id);
-    local origin = GSIndustry.GetLocation(industry_id);
-    local label  = (industry_id in this.outpost_labels)
-                       ? this.outpost_labels[industry_id]
-                       : ("Outpost #" + industry_id);
-    local cost   = this.OutpostBuildCost();
-    local refund = cost / 2;
-
-    if (refund > 0) {
-        GSCompany.ChangeBankBalance(
-            owner, refund, GSCompany.EXPENSES_OTHER, origin);
-    }
-
-    // Raze all nine tiles of the 3×3 under the owner's puppet so the
-    // demolition is attributed to (and permitted for) that company.
-    local ox = GSMap.GetTileX(origin);
-    local oy = GSMap.GetTileY(origin);
-    local razed = 0;
-    {
-        local cm = GSCompanyMode(owner);
-        for (local dx = 0; dx < 3; dx++) {
-            for (local dy = 0; dy < 3; dy++) {
-                local t = GSMap.GetTileIndex(ox + dx, oy + dy);
-                if (GSMap.IsValidTile(t) && GSTile.DemolishTile(t)) razed++;
-            }
-        }
-    }
-
-    // Drop tracking. The label sign is company-owned; remove it under
-    // the same CompanyMode. Boundary/perimeter signs fade out via the
-    // normal monthly recompute + weekly decay.
-    if (industry_id in this.outpost_label_signs) {
-        local cm  = GSCompanyMode(this.human_company);
-        local sid = this.outpost_label_signs[industry_id];
-        if (GSSign.IsValidSign(sid)) GSSign.RemoveSign(sid);
-        delete this.outpost_label_signs[industry_id];
-    }
-    if (industry_id in this.outpost_labels)  delete this.outpost_labels[industry_id];
-    if (industry_id in this.outpost_signs)   delete this.outpost_signs[industry_id];
-    if (industry_id in this.outpost_warned)  delete this.outpost_warned[industry_id];
-
-    local SCC_RED = "\xEE\x81\x85";
-    GSNews.Create(
-        GSNews.NT_GENERAL,
-        SCC_RED + label + " demolished by order. £" + refund +
-        " refunded (50% of build cost); stockpiled Defense forfeit.",
-        this.human_company, GSNews.NR_TILE, origin);
-
-    GSLog.Info("[demolish] " + label + " (#" + industry_id + ") razed: " +
-               razed + "/9 tiles cleared, £" + refund + " refunded.");
 }
 
 // --- lookups --------------------------------------------------------
@@ -855,22 +744,37 @@ function MainGS::SyncLabels(outposts) {
     local signs_removed = 0;
 
     foreach (op in outposts.list) {
-        // Mint a label the first time we see this Outpost.
-        if (!(op.id in this.outpost_labels)) {
-            local owner = this.OutpostOwner(op.id);
-            // GSCompany.GetPrimaryLiveryColour operates on the
-            // "current" company set by GSCompanyMode, not by
-            // explicit ID — so wrap the query.
-            local colour_id;
-            {
-                local cm = GSCompanyMode(owner);
-                colour_id = GSCompany.GetPrimaryLiveryColour(
-                                GSCompany.LS_DEFAULT);
-            }
-            local colour_name = this.ColourName(colour_id);
-            local n           = this.NextLabelNumber(owner);
-            this.outpost_labels[op.id] <- colour_name + "-" + n;
+        local owner = this.OutpostOwner(op.id);
+
+        // Mint the per-Outpost integer N on first sight. The number
+        // is stable for the life of the Outpost; only the colour part
+        // is live.
+        if (!(op.id in this.outpost_label_number)) {
+            this.outpost_label_number[op.id] <- this.NextLabelNumber(owner);
             labeled_new++;
+            // First time the GS has seen this Outpost this session —
+            // covers save-loaded Outposts whose open-event we missed.
+            // Called here (before the GSCompanyMode block below) so it
+            // runs in deity scope as SetControlFlags requires.
+            this.EnsureNoClosure(op.id);
+        }
+
+        // Re-derive the displayed label "Colour-N" from the OWNER's
+        // CURRENT primary livery colour every pass, so changing your
+        // company colour live-updates every Outpost label.
+        // GSCompany.GetPrimaryLiveryColour reads the company set by
+        // GSCompanyMode, not an explicit ID — so wrap the query.
+        local colour_id;
+        {
+            local cm = GSCompanyMode(owner);
+            colour_id = GSCompany.GetPrimaryLiveryColour(
+                            GSCompany.LS_DEFAULT);
+        }
+        local fresh_label = this.ColourName(colour_id) + "-" +
+                            this.outpost_label_number[op.id];
+        if (!(op.id in this.outpost_labels) ||
+            this.outpost_labels[op.id] != fresh_label) {
+            this.outpost_labels[op.id] <- fresh_label;
         }
 
         local label_tile   = this.OutpostLabelTile(op.centre);
@@ -878,8 +782,8 @@ function MainGS::SyncLabels(outposts) {
 
         // Place / update under the owner's CompanyMode so the sign
         // text renders in that company's primary colour and follows
-        // future colour changes automatically.
-        local owner = this.OutpostOwner(op.id);
+        // future colour changes automatically. `owner` is already
+        // bound above.
         local cm    = GSCompanyMode(owner);
 
         if (op.id in this.outpost_label_signs) {
@@ -926,6 +830,12 @@ function MainGS::SyncLabels(outposts) {
         if (!(id in outposts.seen)) gone_labels.append(id);
     }
     foreach (id in gone_labels) delete this.outpost_labels[id];
+    // Drop the parallel integer-N tracking too.
+    local gone_numbers = [];
+    foreach (id, _ in this.outpost_label_number) {
+        if (!(id in outposts.seen)) gone_numbers.append(id);
+    }
+    foreach (id in gone_numbers) delete this.outpost_label_number[id];
 
     GSLog.Info("[labels] Outpost label sync this month:");
     GSLog.Info("  - " + labeled_new   + " new label(s) assigned");
@@ -1634,11 +1544,10 @@ function MainGS::Save() {
         has_prev_marked_for_demolition = this.has_prev_marked_for_demolition,
         victory_achieved               = this.victory_achieved,
         terraform_configured           = this.terraform_configured,
-        story_page_id                  = this.story_page_id,
-        demolish_element               = this.demolish_element,
         prev_marked_for_demolition     = {},
         outpost_signs                  = {},
         outpost_labels                 = {},
+        outpost_label_number           = {},
         outpost_label_signs            = {},
         company_label_counter          = {},
         outpost_warned                 = {},
@@ -1659,6 +1568,11 @@ function MainGS::Save() {
     if (this.outpost_labels != null) {
         foreach (id, label in this.outpost_labels) {
             out.outpost_labels[id.tostring()] <- label;
+        }
+    }
+    if (this.outpost_label_number != null) {
+        foreach (id, n in this.outpost_label_number) {
+            out.outpost_label_number[id.tostring()] <- n;
         }
     }
     if (this.outpost_label_signs != null) {
@@ -1702,12 +1616,10 @@ function MainGS::Load(version, data) {
     this.has_prev_marked_for_demolition = false;
     this.victory_achieved               = false;
     this.terraform_configured           = false;
-    this.story_page_id                  = -1;
-    this.demolish_element               = -1;
-    this.pending_demolish               = -1;
     this.prev_marked_for_demolition     = {};
     this.outpost_signs                  = {};
     this.outpost_labels                 = {};
+    this.outpost_label_number           = {};
     this.outpost_label_signs            = {};
     this.company_label_counter          = {};
     this.outpost_warned                 = {};
@@ -1729,8 +1641,6 @@ function MainGS::Load(version, data) {
     }
     if ("victory_achieved" in data) this.victory_achieved = data.victory_achieved;
     if ("terraform_configured" in data) this.terraform_configured = data.terraform_configured;
-    if ("story_page_id" in data)    this.story_page_id    = data.story_page_id;
-    if ("demolish_element" in data) this.demolish_element = data.demolish_element;
     if ("prev_marked_for_demolition" in data &&
         typeof data.prev_marked_for_demolition == "table") {
         foreach (k, _ in data.prev_marked_for_demolition) {
@@ -1745,6 +1655,24 @@ function MainGS::Load(version, data) {
     if ("outpost_labels" in data && typeof data.outpost_labels == "table") {
         foreach (k, v in data.outpost_labels) {
             this.outpost_labels[k.tointeger()] <- v;
+        }
+    }
+    if ("outpost_label_number" in data &&
+        typeof data.outpost_label_number == "table") {
+        foreach (k, v in data.outpost_label_number) {
+            this.outpost_label_number[k.tointeger()] <- v;
+        }
+    } else {
+        // Backwards-compat for saves predating outpost_label_number:
+        // parse the trailing integer from the rendered "Colour-N"
+        // string so existing Outposts keep their numbers.
+        foreach (id, label in this.outpost_labels) {
+            local dash = label.find("-");
+            if (dash != null) {
+                local tail = label.slice(dash + 1);
+                try { this.outpost_label_number[id] <- tail.tointeger(); }
+                catch (e) { /* leave unset; next Sync will re-mint */ }
+            }
         }
     }
     if ("outpost_label_signs" in data && typeof data.outpost_label_signs == "table") {
