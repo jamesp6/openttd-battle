@@ -8,7 +8,7 @@
  *     weekly fade-out of obsolete signs.
  *   - Stage 1.2 (this file): continuous radius from the §11 formula
  *     (defensive_component = floor(20 × min(1, stockpile / (P × cap)))),
- *     no cliff event, MILS cargo, Military Supplies Plant industry.
+ *     no cliff event, Materiel cargo, Military Supplies Plant industry.
  *     Phase 4 adds altitude bonus, Phase 6 adds industry-window text.
  *
  * Algorithm (executed only at end-of-month):
@@ -158,6 +158,19 @@ class MainGS extends GSController {
     // NewGRF-resolved IDs
     outpost_type     = -1;
     defense_cargo    = -1;
+    offense_cargo    = -1;   // Troops (TRPS) cargo id
+
+    // Stage 1.4 Offense tracking.
+    //   outpost_offense_component : industry_id -> int. The offensive
+    //     radius component derived from LAST month's Troops delivery,
+    //     floor(k*sqrt(troops)). Applied to THIS month's radius (the
+    //     one-month delay rule). Updated at the end of each month's
+    //     GatherOutposts from the freshly-polled monthly total.
+    //   outpost_troops_last_month : industry_id -> int. Raw Troops
+    //     delivered in the most-recently-polled month, kept for the
+    //     label-sign display.
+    outpost_offense_component      = null;
+    outpost_troops_last_month      = null;
 
     // Company / founding tracking
     human_company    = -1;
@@ -265,6 +278,8 @@ function MainGS::Start() {
     if (this.pending_removal            == null) this.pending_removal            = {};
     if (this.last_known_company_colour  == null) this.last_known_company_colour  = {};
     if (this.prev_marked_for_demolition == null) this.prev_marked_for_demolition = {};
+    if (this.outpost_offense_component  == null) this.outpost_offense_component  = {};
+    if (this.outpost_troops_last_month  == null) this.outpost_troops_last_month  = {};
 
     // Force the game setting that allows multiple industries of the
     // same type per town. Without this, OpenTTD's
@@ -291,7 +306,14 @@ function MainGS::Start() {
             this.defense_cargo = this.FindDefenseCargo();
             if (this.defense_cargo != -1) {
                 GSLog.Info("Defense cargo id = " + this.defense_cargo +
-                           " (label MILS — Military Supplies)");
+                           " (label MATE — Materiel)");
+            }
+        }
+        if (this.offense_cargo == -1) {
+            this.offense_cargo = this.FindOffenseCargo();
+            if (this.offense_cargo != -1) {
+                GSLog.Info("Offense cargo id = " + this.offense_cargo +
+                           " (label TRPS — Troops)");
             }
         }
 
@@ -350,17 +372,17 @@ function MainGS::EnableMultipleIndustryPerTown() {
 //   0 = no funding of raw industries (vanilla default)
 //   1 = "prospecting" — fund triggers a random nearby placement
 //   2 = "as other industries" — player picks the tile themselves
-// We want 2 so the [TEST] MILS Cheat Plant can be placed exactly
+// We want 2 so the [TEST] Materiel Cheat Plant can be placed exactly
 // where the playtest needs it.
 //
-// Paired with the [TEST] MILS Cheat Plant block in outpost.nml.
+// Paired with the [TEST] Materiel Cheat Plant block in outpost.nml.
 // Remove both when Stage 1.2 wraps.
 // ════════════════════════════════════════════════════════════════
 function MainGS::EnableRawIndustryConstruction() {
     local key = "construction.raw_industry_construction";
     if (!GSGameSettings.IsValid(key)) {
         GSLog.Warning("[setup-test] Game setting '" + key + "' not " +
-                      "recognised; player can't fund the [TEST] MILS " +
+                      "recognised; player can't fund the [TEST] Materiel " +
                       "Cheat Plant. Enable it manually from Advanced " +
                       "Settings (set to 'as other industries').");
         return;
@@ -369,7 +391,7 @@ function MainGS::EnableRawIndustryConstruction() {
     //   0 = None        (no raw-industry funding)
     //   1 = As other industries (player picks the tile — "funding")
     //   2 = Prospecting (funding triggers a RANDOM placement)
-    // We want 1 so the [TEST] MILS Cheat Plant is placed exactly
+    // We want 1 so the [TEST] Materiel Cheat Plant is placed exactly
     // where the playtest needs it, not scattered randomly.
     local cur = GSGameSettings.GetValue(key);
     GSLog.Info("[setup-test] Game setting '" + key + "' was " + cur);
@@ -379,7 +401,7 @@ function MainGS::EnableRawIndustryConstruction() {
     }
     if (GSGameSettings.SetValue(key, 1)) {
         GSLog.Info("             Forced to 1 ('as other industries' / funding) so");
-        GSLog.Info("             the [TEST] MILS Cheat Plant is placed on the tile");
+        GSLog.Info("             the [TEST] Materiel Cheat Plant is placed on the tile");
         GSLog.Info("             the player picks, not a random prospect spot.");
     } else {
         GSLog.Warning("             SetValue refused. Enable it manually from");
@@ -478,7 +500,7 @@ function MainGS::HandleIndustryOpen(industry_id) {
 // after PROCESSING_INDUSTRY_ABANDONMENT_YEARS (=5) economy years
 // (industry_cmd.cpp ChangeIndustryProduction, ~line 2995): the gate
 // is `year - last_prod_year >= 5`, and last_prod_year only advances
-// on nonzero PRODUCED cargo. The Outpost only accepts MILS and
+// on nonzero PRODUCED cargo. The Outpost only accepts Materiel and
 // produces nothing, so the gate opens regardless of how well it is
 // supplied, after which a per-month random roll can close it.
 // INDCTL_NO_CLOSURE is the engine's purpose-built switch to disable
@@ -571,13 +593,61 @@ function MainGS::FindOutpostType() {
 function MainGS::FindDefenseCargo() {
     local list = GSCargoList();
     foreach (cargo_id, _ in list) {
-        if (GSCargo.GetCargoLabel(cargo_id) == "MILS") {
+        if (GSCargo.GetCargoLabel(cargo_id) == "MATE") {
             GSLog.Info("[setup] Defense cargo resolved: cargo id = " + cargo_id +
-                       " (label 'MILS' — Military Supplies)");
+                       " (label 'MATE' — Materiel)");
             return cargo_id;
         }
     }
     return -1;
+}
+
+function MainGS::FindOffenseCargo() {
+    local list = GSCargoList();
+    foreach (cargo_id, _ in list) {
+        if (GSCargo.GetCargoLabel(cargo_id) == "TRPS") {
+            GSLog.Info("[setup] Offense cargo resolved: cargo id = " + cargo_id +
+                       " (label 'TRPS' — Troops)");
+            return cargo_id;
+        }
+    }
+    return -1;
+}
+
+// Integer square root (deterministic; avoids float sqrt and any
+// Squirrel math-lib sandbox concerns). Returns floor(sqrt(n)) for
+// n >= 0, 0 otherwise.
+function _isqrt(n) {
+    if (n <= 0) return 0;
+    local x = n;
+    local y = (x + 1) / 2;
+    while (y < x) {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    return x;
+}
+
+// --- Stage 1.4 altitude multipliers (dormant) ----------------------
+//
+// Both land as live GS code but are applied DORMANT in Stage 1.4:
+// the quantities they scale (pressure absorption, enemy-targeted
+// pulse magnitude) are zero in single-player with no enemy. Stage 2
+// wires the inputs and these light up. Gate for BOTH is Materiel
+// stockpile > 0 (the §11 "alive" threshold) — NOT Troops delivery.
+//
+//   DefenseAbsorptionMultiplier = 1 + defense_alt_coef * altitude
+//   OffensePulseMultiplier      = 1 + offense_alt_coef * altitude
+// Return 1.0 when starved (stockpile <= 0) so a depleted Outpost
+// gets no altitude reward.
+function MainGS::DefenseAbsorptionMultiplier(altitude_level, defense_stockpile) {
+    if (defense_stockpile <= 0) return 1.0;
+    return 1.0 + Config.defense_alt_coef * altitude_level;
+}
+
+function MainGS::OffensePulseMultiplier(altitude_level, defense_stockpile) {
+    if (defense_stockpile <= 0) return 1.0;
+    return 1.0 + Config.offense_alt_coef * altitude_level;
 }
 
 // Returns table { list = [{ id, centre, stockpile, defensive_component,
@@ -645,7 +715,7 @@ function MainGS::GatherOutposts(in_grace) {
         // adds one tile of radius.
         //
         // Gate the BONUS on stockpile > 0. An Outpost with zero
-        // MILS in storage gets no altitude reward — the "alive"
+        // Materiel in storage gets no altitude reward — the "alive"
         // gate from concept §11. (The altitude_level itself is
         // still computed and stored for display purposes, even when
         // the bonus is suppressed.)
@@ -654,15 +724,60 @@ function MainGS::GatherOutposts(in_grace) {
         if (altitude_level < 0) altitude_level = 0;
         local altitude_bonus = (s > 0) ? altitude_level : 0;
 
-        local r = def_component + altitude_bonus;
+        // Stage 1.4 — offensive radius component (one-month delay).
+        //
+        // The radius applied THIS month uses the offensive component
+        // derived from LAST month's Troops delivery (cached in
+        // outpost_offense_component). We then poll this month's Troops
+        // total and recompute the component to use NEXT month.
+        //
+        // Troops are counted by GSCargoMonitor, which returns the
+        // amount delivered to this industry since the previous poll
+        // (keep_monitoring = true resets the window). GatherOutposts
+        // runs exactly once per month, so each poll == one month's
+        // delivery.
+        local prev_off = (industry_id in this.outpost_offense_component)
+                             ? this.outpost_offense_component[industry_id] : 0;
+
+        local troops_this_month = 0;
+        if (this.offense_cargo != -1 && this.human_company != -1) {
+            troops_this_month = GSCargoMonitor.GetIndustryDeliveryAmount(
+                this.human_company, this.offense_cargo, industry_id, true);
+            if (troops_this_month < 0) troops_this_month = 0;
+        }
+        // offensive_component = floor(k * sqrt(troops)). _isqrt gives
+        // floor(sqrt), then the k-scale is floored — deterministic,
+        // integer-only. (For k=1.0 this is exactly floor(sqrt).)
+        local next_off = (Config.radius_offense_k * _isqrt(troops_this_month)).tointeger();
+
+        // Persist for next month + for the label-sign display.
+        this.outpost_offense_component[industry_id] <- next_off;
+        this.outpost_troops_last_month[industry_id] <- troops_this_month;
+
+        // Dormant altitude multipliers (Stage 1.4 Phase 4) — computed
+        // for display only; the quantities they scale are zero until
+        // Stage 2.
+        local def_mult = this.DefenseAbsorptionMultiplier(altitude_level, s);
+        local off_mult = this.OffensePulseMultiplier(altitude_level, s);
+
+        // Offense applies only post-grace AND only with a live Materiel
+        // garrison (stockpile > 0) — same "alive" gate as the altitude
+        // bonus, and matching the NewGRF window's Materiel>0 gate.
+        local off_applied = (in_grace || s <= 0) ? 0 : prev_off;
+        local r = def_component + off_applied + altitude_bonus;
 
         list.append({
             id                  = industry_id,
             centre              = centre,
             stockpile           = s,
             defensive_component = def_component,
+            offensive_component = off_applied,
+            offense_next_month  = next_off,
+            troops_this_month   = troops_this_month,
             altitude_level      = altitude_level,
             altitude_bonus      = altitude_bonus,
+            defense_multiplier  = def_mult,
+            offense_multiplier  = off_mult,
             radius              = r,
             stocked             = (r > 0),
         });
@@ -732,6 +847,9 @@ function MainGS::OutpostLabelTile(location_tile) {
 // through one place.
 function MainGS::BuildLabelText(industry_id) {
     if (!(industry_id in this.outpost_labels)) return "";
+    // Stage 1.4 Phase 6: the Troops/offense readout now lives in the
+    // Outpost industry window (NewGRF more-text), so the label sign is
+    // back to just the colour-number identity.
     return this.outpost_labels[industry_id];
 }
 
@@ -860,7 +978,7 @@ function MainGS::SyncLabels(outposts) {
 // where radius is derived from the continuous formula in
 // GatherOutposts. Under this definition the state machine fires:
 //   - "depletion news" when an Outpost's radius drops to 0 (it has
-//     been drained below ~1/20 of plateau ≈ 12 MILS at P=0.25).
+//     been drained below ~1/20 of plateau ≈ 12 Materiel at P=0.25).
 //   - "demolition news" the next month if it's still at 0.
 // The two-month gap between the two news items naturally lines up
 // with the two-month grace built into the demolition scan.
@@ -1247,7 +1365,7 @@ function MainGS::ProcessMonthEnd() {
         return;
     }
     if (this.outpost_type == -1 || this.defense_cargo == -1) {
-        GSLog.Info("[skip] Outpost industry type or Defense cargo (MILS)");
+        GSLog.Info("[skip] Outpost industry type or Defense cargo (MATE)");
         GSLog.Info("       not yet resolved. Waiting until next month.");
         return;
     }
@@ -1338,8 +1456,13 @@ function MainGS::LogOutpostInventory(outposts, in_grace) {
                    " stockpile=" + op.stockpile + "/" + cap +
                    " (" + pct + "%)" +
                    " def_component=" + op.defensive_component +
+                   " off_component=" + op.offensive_component +
+                   " (troops_this_month=" + op.troops_this_month +
+                   " ->next=" + op.offense_next_month + ")" +
                    " altitude_level=" + op.altitude_level +
                    " (+" + op.altitude_bonus + ")" +
+                   " def_mult=" + op.defense_multiplier +
+                   " off_mult=" + op.offense_multiplier +
                    " radius=" + op.radius);
     }
 }
@@ -1554,6 +1677,8 @@ function MainGS::Save() {
         boundary_signs                 = {},
         pending_removal                = {},
         last_known_company_colour      = {},
+        outpost_offense_component      = {},
+        outpost_troops_last_month      = {},
     };
     if (this.prev_marked_for_demolition != null) {
         foreach (t, _ in this.prev_marked_for_demolition) {
@@ -1605,6 +1730,20 @@ function MainGS::Save() {
             out.last_known_company_colour[cid.tostring()] <- col;
         }
     }
+    // Stage 1.4 — offense state. Preserving outpost_offense_component
+    // keeps the one-month-delay radius continuous across a save/load
+    // (the GSCargoMonitor window itself is engine-persisted; the first
+    // post-load monthly poll resumes from there).
+    if (this.outpost_offense_component != null) {
+        foreach (id, c in this.outpost_offense_component) {
+            out.outpost_offense_component[id.tostring()] <- c;
+        }
+    }
+    if (this.outpost_troops_last_month != null) {
+        foreach (id, t in this.outpost_troops_last_month) {
+            out.outpost_troops_last_month[id.tostring()] <- t;
+        }
+    }
     return out;
 }
 
@@ -1626,6 +1765,8 @@ function MainGS::Load(version, data) {
     this.boundary_signs                 = {};
     this.pending_removal                = {};
     this.last_known_company_colour      = {};
+    this.outpost_offense_component      = {};
+    this.outpost_troops_last_month      = {};
     this.last_decay_day                 = -1;
 
     if (typeof data != "table") {
@@ -1705,6 +1846,18 @@ function MainGS::Load(version, data) {
         typeof data.last_known_company_colour == "table") {
         foreach (k, v in data.last_known_company_colour) {
             this.last_known_company_colour[k.tointeger()] <- v;
+        }
+    }
+    if ("outpost_offense_component" in data &&
+        typeof data.outpost_offense_component == "table") {
+        foreach (k, v in data.outpost_offense_component) {
+            this.outpost_offense_component[k.tointeger()] <- v;
+        }
+    }
+    if ("outpost_troops_last_month" in data &&
+        typeof data.outpost_troops_last_month == "table") {
+        foreach (k, v in data.outpost_troops_last_month) {
+            this.outpost_troops_last_month[k.tointeger()] <- v;
         }
     }
     if ("last_decay_day" in data) this.last_decay_day = data.last_decay_day;

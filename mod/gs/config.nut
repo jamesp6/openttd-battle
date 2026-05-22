@@ -21,7 +21,7 @@
  *   substitute            : Industry visual template (Factory).
  *   life_type             : IND_LIFE_TYPE_PROCESSING (no auto-close).
  *   map_colour            : Minimap colour (194 = red).
- *   produce_256_ticks     : Consumes 1 MILS per ~256 ticks (~8/month).
+ *   produce_256_ticks     : Consumes 1 MATE per ~256 ticks (~8/month).
  */
 
 Config <- {
@@ -33,7 +33,7 @@ Config <- {
     // One-off cash bonus granted to the human company at game start
     // (on ET_COMPANY_NEW). Default OpenTTD start is ~£100,000 with
     // the standard loan; 100_000_000 = £100M. Stage 1.2 raised this
-    // from £10M because the new Military Supplies Plant + longer
+    // from £10M because the new Materiel Plant + longer
     // supply chains under continuous radius eat budget faster than
     // the Stage 1.0/1.1 fixed-radius prototype.
     starter_cash_bonus = 100000000,
@@ -83,7 +83,7 @@ Config <- {
     // Defense (Stage 1.2)
     // ---------------------------------------------------------------
 
-    // Stockpile cap per Outpost, in units of MILS (Military Supplies).
+    // Stockpile cap per Outpost, in units of MATE (Materiel).
     // Deliveries above this are wasted (drained by the production
     // callback). v1 baseline for the Medium 3×3 Outpost is 1000 —
     // matches concept §11 "Defense cap per Outpost".
@@ -100,6 +100,41 @@ Config <- {
     // spiral starts). 0.25 = 25% of cap, the concept-doc starting
     // value. Tune in Phase 5 playtest.
     radius_plateau_P = 0.25,
+
+    // ---------------------------------------------------------------
+    // Offense — Troops (Stage 1.4)
+    // ---------------------------------------------------------------
+    //
+    // Troops (cargo label TRPS) are the Offense cargo. They are NOT
+    // stockpiled in the Outpost — the NewGRF drains the incoming
+    // buffer to zero on every arrival. The monthly delivered total is
+    // counted by GSCargoMonitor.GetIndustryDeliveryAmount, polled once
+    // per month in GatherOutposts.
+    //
+    // The offensive radius component uses a sqrt curve so each extra
+    // tile of radius costs progressively more Troops:
+    //     offensive_component = floor(k * sqrt(troops_delivered))
+    // Troops delivered in month N extend the radius in month N+1
+    // (one-month delay; Materiel acts immediately).
+    //
+    //   k=0.1  →  100 troops = +1 tile, 400 = +2, 900 = +3, 2500 = +5.
+    // Offensive component also REQUIRES Materiel stockpile > 0 (a live
+    // garrison) — same gate as the altitude bonus.
+    //
+    // NOTE: this k is duplicated as a sqrt-free threshold ladder in
+    // mod/newgrf/outpost.nml (sw_outpost_more_text). Change both.
+    radius_offense_k = 0.1,
+
+    // Altitude multiplier coefficients (Stage 1.4 Phase 4). Both
+    // helpers land as live GS code but are applied DORMANT in Stage
+    // 1.4 — the values they scale (pressure absorption, enemy-targeted
+    // pulse magnitude) are zero until Stage 2 wires the inputs. Gate
+    // for BOTH is Materiel stockpile > 0 (the §11 "alive" threshold).
+    //
+    //   defense_alt_coef : Materiel absorption ×(1 + coef * altitude).
+    //   offense_alt_coef : Troops pulse        ×(1 + coef * altitude).
+    defense_alt_coef = 0.05,
+    offense_alt_coef = 0.10,
 
     // ---------------------------------------------------------------
     // Territory

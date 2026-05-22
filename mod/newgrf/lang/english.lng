@@ -1,8 +1,8 @@
 ##grflangid 0x01
 ##plural 0
 
-STR_GRF_NAME            :Battle mod — Outpost (Stage 1.3)
-STR_GRF_DESC            :Stage 1.3 Outpost industry. Player-fundable on a flat 3×3 pad; accepts Military Supplies; continuous radius derived from stockpile and altitude. Companion Game Script required.
+STR_GRF_NAME            :Battle mod — Outpost (Stage 1.4)
+STR_GRF_DESC            :Stage 1.4 Outpost industry. Player-fundable on a flat 3×3 pad; accepts Materiel (Defense) and Troops (Offense); continuous radius derived from stockpile, monthly Troops delivery and altitude. Companion Game Script required.
 STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
 
 STR_IND_OUTPOST         :Outpost
@@ -11,13 +11,23 @@ STR_STATION_OUTPOST     :{STRING} Outpost
 STR_IND_MIL_SUPPLY_PLANT :Munitions Factory
 STR_STATION_MIL_SUPPLY  :{STRING} Munitions Works
 
-STR_IND_TEST_MILS_PLANT :[TEST] MILS Cheat Plant
-STR_STATION_TEST_MILS   :{STRING} TEST Cheat Plant
+STR_IND_TEST_MATE_PLANT :[TEST] Materiel Cheat Plant
+STR_STATION_TEST_MATE   :{STRING} TEST Cheat Plant
 
-STR_CARGO_NAME_MILS     :Military Supplies
-STR_CARGO_UNIT_MILS     :{COMMA}{NBSP}ton{P "" s} of military supplies
-STR_CARGO_ABBR_MILS     :MilSup
-STR_CARGO_UNITS_MILS    :{COMMA}{NBSP}ton{P "" s} of military supplies
-STR_CARGO_ITEMS_MILS    :{COMMA}{NBSP}ton{P "" s} of military supplies
+STR_IND_TEST_TRPS_PLANT :[TEST] Troops Cheat Plant
+STR_STATION_TEST_TRPS   :{STRING} TEST Troops Plant
 
-STR_OUTPOST_MORE_TEXT   :{BLACK}Stockpile: {COMMA} ({COMMA}%){}Defensive radius: {COMMA} / {COMMA} tiles{}Altitude bonus: +{COMMA} (level {COMMA}){}Total radius: {COMMA} tiles
+STR_CARGO_NAME_MATE     :Materiel
+STR_CARGO_UNIT_MATE     :{COMMA}{NBSP}ton{P "" s} of materiel
+STR_CARGO_ABBR_MATE     :Mat
+STR_CARGO_UNITS_MATE    :{COMMA}{NBSP}ton{P "" s} of materiel{SILVER}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}
+STR_CARGO_ITEMS_MATE    :{COMMA}{NBSP}ton{P "" s} of materiel{SILVER}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}
+
+STR_CARGO_NAME_TRPS     :Troops
+STR_CARGO_UNIT_TRPS     :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment
+STR_CARGO_ABBR_TRPS     :Trp
+STR_CARGO_UNITS_TRPS    :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment{SILVER}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}
+STR_CARGO_ITEMS_TRPS    :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment{SILVER}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}
+
+STR_OUTPOST_MORE_TEXT_ACTIVE   :{BLACK}Materiel stored: {COMMA} ({COMMA}%){}Troops ready for deployment: {COMMA}{}{}Outpost radius of influence:{}    Outpost is active: TRUE{SKIP}{SKIP}{}    Defensive component: {COMMA} / {COMMA} tiles{}    Offensive component: {COMMA} tiles{}    Altitude bonus: +{COMMA} (level {COMMA}){}    Total: {COMMA} tiles{}{}Damage received last month: {COMMA} tons of materiel{}Damage dealt last month: {COMMA} tons of materiel
+STR_OUTPOST_MORE_TEXT_INACTIVE :{BLACK}Materiel stored: {COMMA} ({COMMA}%){}Troops ready for deployment: {COMMA}{}{}Outpost radius of influence:{}    Outpost is active: FALSE for {COMMA} {P month months}{}    Defensive component: {COMMA} / {COMMA} tiles{}    Offensive component: {COMMA} tiles{}    Altitude bonus: +{COMMA} (level {COMMA}){}    Total: {COMMA} tiles{}{}Damage received last month: {COMMA} tons of materiel{}Damage dealt last month: {COMMA} tons of materiel

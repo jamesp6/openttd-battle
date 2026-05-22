@@ -8,7 +8,7 @@
  *     visuals (crates, lumber pallets, Nissen hut) at construction
  *     time, fixed across saves via the tile's random_bits.
  *   - Each tile switches between FULL and EMPTY visuals based on
- *     the industry's MILS stockpile (>0 = full, =0 = empty).
+ *     the industry's MATE stockpile (>0 = full, =0 = empty).
  *     Crates/pallets disappear when empty; the Nissen hut stays
  *     visible but its door panel goes black ("open doorway").
  *   - Tower roof still recoloured to the founding company's primary
@@ -28,25 +28,25 @@ grf {
     name:                   string(STR_GRF_NAME);
     desc:                   string(STR_GRF_DESC);
     url:                    string(STR_GRF_URL);
-    version:                6;
-    min_compatible_version: 6;
+    version:                7;
+    min_compatible_version: 7;
 }
 
 /* Cargo table.
  *
  * Stage 1.2 replaces the placeholder vanilla GOOD with a fresh
- * "Military Supplies" cargo labelled MILS. The label is the bridge
+ * "Military Supplies" cargo labelled MATE. The label is the bridge
  * between this GRF, the Game Script (which looks the cargo up by
  * label string), and any future GRF that wants to interop.
  *
- * MILS lives at GRF-local slot 0 (third arg of the item block below).
+ * MATE lives at GRF-local slot 0 (third arg of the item block below).
  * OpenTTD assigns the real global cargo id at runtime based on the
  * full set of active cargos. */
 cargotable {
-    MILS
+    MATE, TRPS
 }
 
-/* ── Cargo: Military Supplies (MILS) ───────────────────────────
+/* ── Cargo: Military Supplies (MATE) ───────────────────────────
  *
  * A piece-goods analogue of vanilla Goods, dyed olive-khaki for the
  * station / payment lists. Vanilla Goods cargo icon (SPR_CARGO_GOODS
@@ -60,14 +60,14 @@ cargotable {
  * Numeric tunables (weight, price_factor, penalty curves) cribbed
  * from vanilla Goods — close enough for Stage 1.2 playtest.
  */
-item (FEAT_CARGOS, mils, 0) {
+item (FEAT_CARGOS, mate, 0) {
     property {
         number:                     31;      /* unused vanilla slot */
-        type_name:                  string(STR_CARGO_NAME_MILS);
-        unit_name:                  string(STR_CARGO_UNIT_MILS);
-        type_abbreviation:          string(STR_CARGO_ABBR_MILS);
-        units_of_cargo:             string(STR_CARGO_UNITS_MILS);
-        items_of_cargo:             string(STR_CARGO_ITEMS_MILS);
+        type_name:                  string(STR_CARGO_NAME_MATE);
+        unit_name:                  string(STR_CARGO_UNIT_MATE);
+        type_abbreviation:          string(STR_CARGO_ABBR_MATE);
+        units_of_cargo:             string(STR_CARGO_UNITS_MATE);
+        items_of_cargo:             string(STR_CARGO_ITEMS_MATE);
 
         sprite:                     4302;    /* SPR_CARGO_GOODS */
         weight:                     1;       /* tons per unit, like Goods */
@@ -77,7 +77,7 @@ item (FEAT_CARGOS, mils, 0) {
 
         is_freight:                 1;
         cargo_classes:              bitmask(CC_PIECE_GOODS, CC_COVERED);
-        cargo_label:                "MILS";
+        cargo_label:                "MATE";
 
         town_growth_effect:         TOWNGROWTH_GOODS;
         town_growth_multiplier:     1.0;
@@ -86,6 +86,55 @@ item (FEAT_CARGOS, mils, 0) {
         single_penalty_length:      255;
         penalty_lowerbound:         28;
         price_factor:               117;
+
+        capacity_multiplier:        1.0;
+    }
+}
+
+/* ── Cargo: Troops (TRPS) — Offense ────────────────────────────
+ *
+ * Stage 1.4 Offense cargo. Delivered to an Outpost it is NOT
+ * stockpiled — the production callback drains it to zero on every
+ * arrival (see produce_outpost_arrival). The monthly delivered
+ * total is tracked GS-side via GSCargoMonitor.GetIndustryDelivery-
+ * Amount (the city-builder pattern), which counts deliveries at
+ * the moment they land regardless of what the industry does with
+ * them. Draining keeps the buffer at 0 so it never overflows and
+ * the Outpost never shows a Troops stockpile.
+ *
+ * Troops are PASSENGERS-class so vanilla passenger coaches refit to
+ * carry them — zero new wagon art for Stage 1.4. A dedicated troop-
+ * transport visual is a later polish item.
+ *
+ * Distinct colour from Materiel: index 191 (bright orange/yellow)
+ * for the station / payment lists. Reuses the vanilla passenger
+ * cargo icon as a placeholder.
+ */
+item (FEAT_CARGOS, trps, 1) {
+    property {
+        number:                     32;      /* unused vanilla slot */
+        type_name:                  string(STR_CARGO_NAME_TRPS);
+        unit_name:                  string(STR_CARGO_UNIT_TRPS);
+        type_abbreviation:          string(STR_CARGO_ABBR_TRPS);
+        units_of_cargo:             string(STR_CARGO_UNITS_TRPS);
+        items_of_cargo:             string(STR_CARGO_ITEMS_TRPS);
+
+        sprite:                     4297;    /* SPR_CARGO_PASSENGER */
+        weight:                     1;
+
+        station_list_colour:        191;     /* bright orange */
+        cargo_payment_list_colour:  191;
+
+        is_freight:                 0;        /* passenger-like */
+        cargo_classes:              bitmask(CC_PASSENGERS);
+        cargo_label:                "TRPS";
+
+        town_growth_effect:         TOWNGROWTH_PASSENGERS;
+        town_growth_multiplier:     0.0;      /* troops don't grow towns */
+
+        single_penalty_length:      255;
+        penalty_lowerbound:         28;
+        price_factor:               130;
 
         capacity_multiplier:        1.0;
     }
@@ -181,7 +230,7 @@ switch (FEAT_INDUSTRYTILES, SELF, sw_tower_build_gate, construction_state) {
 item (FEAT_INDUSTRYTILES, outpost_tile) {
     property {
         substitute:      0x07;
-        accepted_cargos: [[MILS, 8]];
+        accepted_cargos: [[MATE, 8], [TRPS, 8]];
     }
     graphics {
         default: sw_tower_build_gate;
@@ -193,8 +242,8 @@ item (FEAT_INDUSTRYTILES, outpost_tile) {
  * Three visual flavours: crates, lumber pallets, or Nissen hut.
  * Each tile randomly picks one at construction (random_switch on
  * SELF / random_bits), then switches between FULL and EMPTY
- * variants based on the industry's MILS stockpile (PARENT scope,
- * incoming_cargo_waiting(MILS)).
+ * variants based on the industry's MATE stockpile (PARENT scope,
+ * incoming_cargo_waiting(MATE)).
  *
  * EMPTY for crates/pallets = no building sprite (just dirt).
  * EMPTY for the Nissen hut  = swap to the door-open sprite.
@@ -245,7 +294,7 @@ spritelayout sl_supply_hut_empty {
  *
  * Each perimeter tile carries a "drain rank" 1..8 (computed in the
  * sw_compute_tile_rank chain below and stored in temp 0x43). The
- * tile shows the FULL sprite while MILS stockpile is at or above
+ * tile shows the FULL sprite while MATE stockpile is at or above
  * `rank * 125` — i.e. each rank-step is 12.5% of the 1000-unit cap.
  * As stockpile drains, higher-ranked tiles flip to empty first.
  *
@@ -262,17 +311,17 @@ spritelayout sl_supply_hut_empty {
  * MUST change too (see comment block above `produce_outpost_arrival`).
  */
 switch (FEAT_INDUSTRYTILES, PARENT, sw_crates_state,
-        incoming_cargo_waiting("MILS") >= LOAD_TEMP(0x43) * 125) {
+        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 125) {
     0: sl_supply_empty;
     sl_supply_crates;
 }
 switch (FEAT_INDUSTRYTILES, PARENT, sw_pallets_state,
-        incoming_cargo_waiting("MILS") >= LOAD_TEMP(0x43) * 125) {
+        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 125) {
     0: sl_supply_empty;
     sl_supply_pallets;
 }
 switch (FEAT_INDUSTRYTILES, PARENT, sw_hut_state,
-        incoming_cargo_waiting("MILS") >= LOAD_TEMP(0x43) * 125) {
+        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 125) {
     0: sl_supply_hut_empty;
     sl_supply_hut_full;
 }
@@ -327,7 +376,7 @@ switch (FEAT_INDUSTRYTILES, SELF, sw_pick_supply_by_pos,
  *           → sw_compute_tile_rank       (SELF)  sets 0x43
  *           → sw_pick_supply_by_pos      (SELF)  picks sprite type
  *           → sw_*_state                 (PARENT) gates on
- *                  incoming_cargo_waiting(MILS) >= 0x43 * 125
+ *                  incoming_cargo_waiting(MATE) >= 0x43 * 125
  */
 
 /* Compute final rank 1..8 = ((perimeter_index + rotation) mod 8) + 1.
@@ -384,7 +433,7 @@ switch (FEAT_INDUSTRYTILES, SELF, sw_supply_build_gate, construction_state) {
 item (FEAT_INDUSTRYTILES, outpost_supply_tile) {
     property {
         substitute:      0x07;
-        accepted_cargos: [[MILS, 8]];
+        accepted_cargos: [[MATE, 8], [TRPS, 8]];
     }
     graphics {
         default: sw_supply_build_gate;
@@ -488,23 +537,77 @@ switch (FEAT_INDUSTRIES, SELF, outpost_location_ok,
  *     you tune.
  *
  *   OUTPOST_DRAIN_PER_TICK = 10 — natural consumption per periodic
- *     fire. At ~8 fires/month this is ~80 MILS/month → a fully
+ *     fire. At ~8 fires/month this is ~80 MATE/month → a fully
  *     stocked Outpost (1000) has ~9 months before its radius starts
  *     retreating (P=0.25, breakpoint at stockpile = 250), then ~3
  *     months of visible shrinkage to zero. Tune in Phase 5 playtest.
  */
 
+/* Materiel: clamp to cap (excess wasted) on every arrival. Troops:
+ * NOT drained here — they accumulate in the incoming buffer so the
+ * industry window can show a live running monthly tally (Stage 1.4
+ * Phase 6 feedback). The buffer is zeroed at the month boundary by
+ * produce_outpost_periodic (see the month-change detector below),
+ * which also snapshots the month's total into perm register 0x02 for
+ * the one-month-delayed offensive radius component. */
 produce (produce_outpost_arrival,
-    [MILS: max(0, incoming_cargo_waiting("MILS") - 1000);],
+    [MATE: max(0, incoming_cargo_waiting("MATE") - 1000);],
     [],
     0
 )
 
+/* Periodic production (~8 fires/month). Drains a little Materiel as
+ * natural consumption, and on the FIRST fire of each calendar month
+ * zeroes the accumulated Troops buffer.
+ *
+ * Industry perm registers (persistent, per-industry, survive saves):
+ *   0x01 = last calendar month this Outpost saw (1..12)
+ *   0x02 = Troops delivered during the PREVIOUS full month — the
+ *          value the offensive radius component reads (one-month
+ *          delay; see sw_offense_component below).
+ *
+ * The chained switch sw_outpost_periodic detects the month rollover,
+ * snapshots the just-ended month's Troops total into 0x02, and sets
+ * temp 0x50 = 1 so the produce block knows to drain the Troops buffer
+ * to zero this fire. On all other fires 0x50 = 0 and Troops are left
+ * to keep accumulating (the live tally shown in the window). */
 produce (produce_outpost_periodic,
-    [MILS: min(incoming_cargo_waiting("MILS"), 10);],
+    [MATE: min(incoming_cargo_waiting("MATE"), 10);
+     TRPS: (LOAD_TEMP(0x50) == 1) ? incoming_cargo_waiting("TRPS") : 0;],
     [],
     0
 )
+
+switch (FEAT_INDUSTRIES, SELF, sw_outpost_periodic,
+    [
+        /* 0x50 = month-changed flag (1 on the first periodic fire of
+         * a new calendar month, else 0). */
+        STORE_TEMP((current_month != LOAD_PERM(0x01)) ? 1 : 0, 0x50),
+        /* On a month change, snapshot the just-ended month's Troops
+         * total (still sitting in the buffer — the produce drain
+         * happens after this switch) into 0x02. Otherwise keep the
+         * previous snapshot. */
+        STORE_PERM((LOAD_TEMP(0x50) == 1)
+                       ? incoming_cargo_waiting("TRPS")
+                       : LOAD_PERM(0x02),
+                   0x02),
+        /* 0x03 = consecutive months the Outpost has been INACTIVE
+         * (Materiel stockpile == 0). On each month rollover: if no
+         * Materiel, increment; otherwise reset to 0. Read by the
+         * industry window's "...FALSE for N months" line. Untouched on
+         * non-rollover fires. */
+        STORE_PERM((LOAD_TEMP(0x50) == 1)
+                       ? ((incoming_cargo_waiting("MATE") == 0)
+                              ? (LOAD_PERM(0x03) + 1)
+                              : 0)
+                       : LOAD_PERM(0x03),
+                   0x03),
+        /* Record the current month so the next fire compares against
+         * it. */
+        STORE_PERM(current_month, 0x01),
+    ]) {
+    produce_outpost_periodic;
+}
 
 /* ── Industry-window "more text" callback — Stage 1.2 Phase 6 ───
  *
@@ -519,7 +622,7 @@ produce (produce_outpost_periodic,
  *
  * Register layout for STR_OUTPOST_MORE_TEXT (popped sequentially
  * from 0x100 by the {COMMA} codes — order is load-bearing):
- *   0x100 = stockpile (incoming_cargo_waiting MILS)
+ *   0x100 = stockpile (incoming_cargo_waiting MATE)
  *   0x101 = pct of plateau (stockpile * 100 / 250)
  *   0x102 = defensive_radius (0..20)
  *   0x103 = max_radius (constant 20)
@@ -545,40 +648,119 @@ produce (produce_outpost_periodic,
  *   Computed as min(20, stockpile * 2 / 25) below — Squirrel and
  *   NML both do integer division so the floor falls out for free.
  */
+/* Stage 1.4 Phase 6 — full Outpost readout in the industry window.
+ *
+ * Scratch temps (computed first, reused below):
+ *   0x62 = Materiel waiting (current stockpile)
+ *   0x61 = Troops delivered LAST month (perm 0x02, one-month delay)
+ *   0x63 = altitude level = max(0, north-corner height - 1)
+ *
+ * Display temps, popped SEQUENTIALLY from 0x100 by the {COMMA} codes
+ * in STR_OUTPOST_MORE_TEXT (order is load-bearing):
+ *   0x100 = defensive component (0..20)
+ *   0x101 = max radius (constant 20)
+ *   0x102 = offensive component (tiles) — gated on Materiel > 0
+ *   0x103 = altitude bonus (0 when Materiel starved)
+ *   0x104 = altitude level
+ *   0x105 = total radius (def + off + altitude bonus)
+ *   0x106 = Materiel stored (units)
+ *   0x107 = Materiel stored as % of cap (1000)
+ *   0x108 = Troops ready for deployment (live monthly tally)
+ *   0x109 = Damage received last month (static 0 — Stage 2)
+ *   0x10A = Damage dealt last month (static 0 — Stage 2)
+ *   0x10B = altitude level (Materiel absorption multiplier line)
+ *   0x10C = altitude level (Troops pulse multiplier line)
+ *
+ * OFFENSIVE COMPONENT — must stay in sync with the GS. The GS computes
+ * floor(radius_offense_k * sqrt(troops)) with k = 0.1, i.e.
+ * floor(0.1 * sqrt(t)). That increments to n exactly when
+ * t >= (10n)^2 = 100*n^2, so the threshold ladder below (100, 400,
+ * 900, 1600, ...) is the sqrt-free integer equivalent. If
+ * Config.radius_offense_k changes in mod/gs/config.nut, this ladder
+ * MUST change too. Capped at 12 tiles (t >= 14400). Gated on Materiel
+ * stockpile > 0 (Phase 6 feedback: offense needs a live garrison).
+ *
+ * MATERIEL %: percentage of the absolute cap (1000), so a full store
+ * reads 100%. (The defensive-radius line separately shows the 0..20
+ * tile value, which plateaus at 25% of cap.) */
+/* All values computed into SCRATCH temps 0x60..0x67 first (LOAD_TEMP
+ * caps at register 255, so the 0x100+ text-stack registers are
+ * write-only — never LOAD_TEMP them). Display registers are then
+ * stored from the scratch temps in the exact order the string pops
+ * them.
+ *
+ * Scratch:
+ *   0x62 = Materiel waiting        0x61 = Troops last month (perm 0x02)
+ *   0x63 = altitude level L        0x64 = defensive component D
+ *   0x65 = offensive component O   0x66 = altitude bonus A
+ *   0x67 = total radius T = D+O+A
+ *
+ * Display (popped sequentially from 0x100):
+ *   0x100 Materiel stored   0x101 Materiel % of plateau   0x102 Troops
+ *   0x103 inactive-months N (perm 0x03)
+ *   0x104 D   0x105 max(20)   0x106 O   0x107 A   0x108 L   0x109 T
+ *   0x10A damage received (0)   0x10B damage dealt (0)
+ *
+ * Switch value = "is the Outpost active" = Materiel stockpile > 0,
+ * selecting the ACTIVE (TRUE) or INACTIVE (FALSE) string variant. Both
+ * variants consume the SAME register sequence; the ACTIVE string uses
+ * {SKIP}{SKIP} to silently consume the inactive-months arg (0x103) so
+ * the later fields stay aligned, while the INACTIVE string prints it
+ * as "FALSE for N months".
+ *
+ * GOTCHA: a {COMMA} arg is 4 bytes but {SKIP} only advances 2 bytes,
+ * so skipping one {COMMA}-sized value needs TWO {SKIP}s. A single
+ * {SKIP} leaves a 2-byte misalignment that makes every following
+ * {COMMA} read garbage (huge numbers).
+ *
+ * Offensive-component threshold ladder = floor(0.1*sqrt(troops)),
+ * sqrt-free integer form (n at troops >= 100*n^2). MUST stay in sync
+ * with Config.radius_offense_k (= 0.1) in mod/gs/config.nut. Gated on
+ * Materiel > 0. Materiel % is of the radius PLATEAU (P*cap = 250),
+ * so stockpile 250 reads 100% (radius maxed) and the 1000 cap reads
+ * 400%: stockpile * 100 / 250 = stockpile * 2 / 5. */
 switch (FEAT_INDUSTRIES, SELF, sw_outpost_more_text,
         [
-            /* Registers are popped SEQUENTIALLY from 0x100 by the
-             * {COMMA} codes in STR_OUTPOST_MORE_TEXT, so they must be
-             * stored contiguously in the exact order the string
-             * consumes them. Layout:
-             *   0x100 = stockpile
-             *   0x101 = pct of plateau (stockpile * 100 / 250)
-             *   0x102 = defensive radius (0..20)
-             *   0x103 = max radius (constant 20)
-             *   0x104 = altitude bonus (0 when starved)
-             *   0x105 = altitude level (max(0, height - 1))
-             *   0x106 = total radius (0x102 + 0x104) */
-            STORE_TEMP(incoming_cargo_waiting("MILS"), 0x100),
-            /* Percentage of the radius PLATEAU (P*cap = 250), not of
-             * the absolute cap. 250 = 100% (radius maxed); cap 1000 =
-             * 400%. stockpile * 100 / 250 = stockpile * 2 / 5. */
-            STORE_TEMP(incoming_cargo_waiting("MILS") * 2 / 5, 0x101),
-            STORE_TEMP(min(20, incoming_cargo_waiting("MILS") * 2 / 25), 0x102),
-            STORE_TEMP(20, 0x103),
+            STORE_TEMP(incoming_cargo_waiting("MATE"), 0x62),
+            STORE_TEMP(LOAD_PERM(0x02), 0x61),
+            STORE_TEMP(max(0, nearby_tile_height(0, 0) - 1), 0x63),
+            STORE_TEMP(min(20, LOAD_TEMP(0x62) * 2 / 25), 0x64),
             STORE_TEMP(
-                (incoming_cargo_waiting("MILS") > 0)
-                    ? max(0, nearby_tile_height(0, 0) - 1)
+                (LOAD_TEMP(0x62) > 0)
+                    ? ( (LOAD_TEMP(0x61) >= 14400) ? 12 :
+                        (LOAD_TEMP(0x61) >= 12100) ? 11 :
+                        (LOAD_TEMP(0x61) >= 10000) ? 10 :
+                        (LOAD_TEMP(0x61) >=  8100) ?  9 :
+                        (LOAD_TEMP(0x61) >=  6400) ?  8 :
+                        (LOAD_TEMP(0x61) >=  4900) ?  7 :
+                        (LOAD_TEMP(0x61) >=  3600) ?  6 :
+                        (LOAD_TEMP(0x61) >=  2500) ?  5 :
+                        (LOAD_TEMP(0x61) >=  1600) ?  4 :
+                        (LOAD_TEMP(0x61) >=   900) ?  3 :
+                        (LOAD_TEMP(0x61) >=   400) ?  2 :
+                        (LOAD_TEMP(0x61) >=   100) ?  1 : 0 )
                     : 0,
-                0x104),
-            STORE_TEMP(max(0, nearby_tile_height(0, 0) - 1), 0x105),
-            STORE_TEMP(
-                min(20, incoming_cargo_waiting("MILS") * 2 / 25) +
-                ((incoming_cargo_waiting("MILS") > 0)
-                    ? max(0, nearby_tile_height(0, 0) - 1)
-                    : 0),
-                0x106),
+                0x65),
+            STORE_TEMP((LOAD_TEMP(0x62) > 0) ? LOAD_TEMP(0x63) : 0, 0x66),
+            STORE_TEMP(LOAD_TEMP(0x64) + LOAD_TEMP(0x65) + LOAD_TEMP(0x66), 0x67),
+
+            STORE_TEMP(LOAD_TEMP(0x62), 0x100),
+            STORE_TEMP(LOAD_TEMP(0x62) * 2 / 5, 0x101),
+            STORE_TEMP(incoming_cargo_waiting("TRPS"), 0x102),
+            STORE_TEMP(LOAD_PERM(0x03), 0x103),
+            STORE_TEMP(LOAD_TEMP(0x64), 0x104),
+            STORE_TEMP(20, 0x105),
+            STORE_TEMP(LOAD_TEMP(0x65), 0x106),
+            STORE_TEMP(LOAD_TEMP(0x66), 0x107),
+            STORE_TEMP(LOAD_TEMP(0x63), 0x108),
+            STORE_TEMP(LOAD_TEMP(0x67), 0x109),
+            STORE_TEMP(0, 0x10A),
+            STORE_TEMP(0, 0x10B),
+
+            (LOAD_TEMP(0x62) > 0) ? 1 : 0,
         ]) {
-    return string(STR_OUTPOST_MORE_TEXT);
+    1:       return string(STR_OUTPOST_MORE_TEXT_ACTIVE);
+    return string(STR_OUTPOST_MORE_TEXT_INACTIVE);
 }
 
 item (FEAT_INDUSTRIES, outpost) {
@@ -588,7 +770,8 @@ item (FEAT_INDUSTRIES, outpost) {
         nearby_station_name:  string(STR_STATION_OUTPOST);
 
         cargo_types: [
-            accept_cargo("MILS"),
+            accept_cargo("MATE"),
+            accept_cargo("TRPS"),
         ];
 
         layouts: [outpost_layout];
@@ -618,7 +801,7 @@ item (FEAT_INDUSTRIES, outpost) {
 
     graphics {
         produce_cargo_arrival: produce_outpost_arrival;
-        produce_256_ticks:     produce_outpost_periodic;
+        produce_256_ticks:     sw_outpost_periodic;
         location_check:        outpost_location_ok;
         extra_text_industry:   sw_outpost_more_text;
     }
@@ -626,7 +809,7 @@ item (FEAT_INDUSTRIES, outpost) {
 
 /* ── Military Supplies Plant ───────────────────────────────────
  *
- * Stage 1.2 placeholder source of Military Supplies (MILS). Produces
+ * Stage 1.2 placeholder source of Military Supplies (MATE). Produces
  * from nothing — no input cargos. Stage 1.5 will replace this with a
  * proper production chain (Iron Ore + Coal → Steel → Military
  * Supplies, or similar).
@@ -642,7 +825,7 @@ item (FEAT_INDUSTRIES, outpost) {
  *     extras during Stage 1.2 playtest.
  *
  * Output rate: produce_256_ticks fires ~8 times per game month. We
- * emit 8 MILS per fire, so roughly 64 MILS per month per plant —
+ * emit 8 MATE per fire, so roughly 64 MATE per month per plant —
  * enough to keep one Outpost just above its monthly absorption with
  * a single dedicated train, multiple Outposts requiring multiple
  * plants or longer trains. Tune in Phase 5 playtest.
@@ -650,7 +833,7 @@ item (FEAT_INDUSTRIES, outpost) {
 
 produce (produce_mil_supply,
     [],
-    [MILS: 8;],
+    [MATE: 8;],
     0
 )
 
@@ -665,7 +848,7 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
         nearby_station_name:  string(STR_STATION_MIL_SUPPLY);
 
         cargo_types: [
-            produce_cargo("MILS", 8),
+            produce_cargo("MATE", 8),
         ];
 
         life_type:            IND_LIFE_TYPE_PROCESSING;
@@ -674,7 +857,7 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
         prob_map_gen:         8;
         fund_cost_multiplier: 100;
 
-        map_colour:           88;     /* olive-khaki, matches MILS */
+        map_colour:           88;     /* olive-khaki, matches MATE */
 
         conflicting_ind_types: [];
     }
@@ -688,7 +871,7 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
 /* ════════════════════════════════════════════════════════════════
  * TEST INDUSTRY — REMOVE BEFORE SHIPPING
  *
- * "[TEST] MILS Cheat Plant" exists purely to support Stage 1.2
+ * "[TEST] MATE Cheat Plant" exists purely to support Stage 1.2
  * Phase 5 playtest. Substitutes the vanilla Steel Mill for its
  * sprite + footprint. Produces an absurd amount of Military
  * Supplies per tick so the player can saturate an Outpost's cap
@@ -711,26 +894,26 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
  * ════════════════════════════════════════════════════════════════
  */
 
-produce (produce_test_mils_plant,
+produce (produce_test_mate_plant,
     [],
-    [MILS: 500;],         /* 500 MILS per produce_256_ticks fire
+    [MATE: 500;],         /* 500 MATE per produce_256_ticks fire
                              ≈ 4000/month — saturates a 1000-cap
                              Outpost in roughly two game days. */
     0
 )
 
-switch (FEAT_INDUSTRIES, SELF, test_mils_plant_location_ok, 1) {
+switch (FEAT_INDUSTRIES, SELF, test_mate_plant_location_ok, 1) {
     return CB_RESULT_LOCATION_ALLOW;
 }
 
-item (FEAT_INDUSTRIES, test_mils_cheat_plant) {
+item (FEAT_INDUSTRIES, test_mate_cheat_plant) {
     property {
         substitute:           INDUSTRYTYPE_STEEL_MILL;
-        name:                 string(STR_IND_TEST_MILS_PLANT);
-        nearby_station_name:  string(STR_STATION_TEST_MILS);
+        name:                 string(STR_IND_TEST_MATE_PLANT);
+        nearby_station_name:  string(STR_STATION_TEST_MATE);
 
         cargo_types: [
-            produce_cargo("MILS", 255),    /* property is a byte
+            produce_cargo("MATE", 255),    /* property is a byte
                                               max 255; produce
                                               callback emits 500 */
         ];
@@ -757,8 +940,49 @@ item (FEAT_INDUSTRIES, test_mils_cheat_plant) {
     }
 
     graphics {
-        produce_256_ticks: produce_test_mils_plant;
-        location_check:    test_mils_plant_location_ok;
+        produce_256_ticks: produce_test_mate_plant;
+        location_check:    test_mate_plant_location_ok;
+    }
+}
+/* [TEST] Troops Cheat Plant — Stage 1.4 offense playtest. Emits an
+ * absurd amount of Troops (TRPS) per fire so the player can deliver
+ * large monthly Troops totals to an Outpost without a real chain.
+ * Same funding behaviour as the Materiel cheat plant. Remove with
+ * the rest of the test harness (backlog #64). */
+produce (produce_test_trps_plant,
+    [],
+    [TRPS: 500;],
+    0
+)
+
+switch (FEAT_INDUSTRIES, SELF, test_trps_plant_location_ok, 1) {
+    return CB_RESULT_LOCATION_ALLOW;
+}
+
+item (FEAT_INDUSTRIES, test_trps_cheat_plant) {
+    property {
+        substitute:           INDUSTRYTYPE_STEEL_MILL;
+        name:                 string(STR_IND_TEST_TRPS_PLANT);
+        nearby_station_name:  string(STR_STATION_TEST_TRPS);
+
+        cargo_types: [
+            produce_cargo("TRPS", 255),
+        ];
+
+        life_type:            IND_LIFE_TYPE_EXTRACTIVE;
+
+        prob_in_game:         1;
+        prob_map_gen:         0;
+        fund_cost_multiplier: 0;
+
+        map_colour:           191;    /* orange — matches TRPS */
+
+        conflicting_ind_types: [];
+    }
+
+    graphics {
+        produce_256_ticks: produce_test_trps_plant;
+        location_check:    test_trps_plant_location_ok;
     }
 }
 /* ════════════════════════════════════════════════════════════════
@@ -771,22 +995,22 @@ item (FEAT_INDUSTRIES, test_mils_cheat_plant) {
  * Vanilla rail Steel Wagon ("Steel Truck") engine IDs:
  *   36 = temperate, 66 = arctic, 98 = tropical (block offset +32).
  *
- * `cargo_allow_refit` ADDS MILS to that wagon's allowed-refit set
+ * `cargo_allow_refit` ADDS MATE to that wagon's allowed-refit set
  * without removing its native Steel capability. Player buys the
  * stock Steel Wagon and refits it to Military Supplies — gives a
  * thematically-appropriate carrier with zero new sprite art.
- * (Dedicated MILS wagon visuals deferred to the Stage 1.7 wagon
+ * (Dedicated MATE wagon visuals deferred to the Stage 1.7 wagon
  * art pass, backlog #61.)
  *
  * Only the refit property is overridden; name/graphics/stats stay
  * vanilla so this is a minimal, low-risk extension.
  */
 item (FEAT_TRAINS, steel_wagon_temperate, 36) {
-    property { cargo_allow_refit: [MILS]; }
+    property { cargo_allow_refit: [MATE, TRPS]; }
 }
 item (FEAT_TRAINS, steel_wagon_arctic, 66) {
-    property { cargo_allow_refit: [MILS]; }
+    property { cargo_allow_refit: [MATE, TRPS]; }
 }
 item (FEAT_TRAINS, steel_wagon_tropical, 98) {
-    property { cargo_allow_refit: [MILS]; }
+    property { cargo_allow_refit: [MATE, TRPS]; }
 }
