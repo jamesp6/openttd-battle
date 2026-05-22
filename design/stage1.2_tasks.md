@@ -1,8 +1,8 @@
-# Stage 1.2 — Defense mechanic + continuous radius + altitude prototype
+# Stage 1.2 — Materiel mechanic + continuous radius + altitude prototype
 
-> Rename the placeholder cargo to **Defense**. Add a real stockpile
+> Rename the placeholder cargo to **Materiel**. Add a real stockpile
 > cap of 1000 units for the v1 Medium 3×3 Outpost. Replace the fixed
-> 20-tile radius with the continuous Defense-component formula from
+> 20-tile radius with the continuous Materiel-component formula from
 > §11 of the concept doc. **No cliff rule** — stockpile and radius
 > evolve continuously each monthly tick; no month-end depletion event.
 > Add the altitude term to the radius formula so the system can be
@@ -12,7 +12,7 @@
 > **Read first:**
 > - `CLAUDE.md` §13, §14
 > - `design/concept.md` §11 — "Outpost territory radius — dynamic,"
->   "Defense cap per Outpost," "Supply-shortfall behaviour
+>   "Materiel cap per Outpost," "Supply-shortfall behaviour
 >   (continuous)," and "Altitude bonus" entries
 > - `design/concept.compressed.md` — `radius_formula`,
 >   `defensive_component`, `defense_cap`, `supply_shortfall`,
@@ -21,10 +21,10 @@
 >   refactor flags
 >
 > **Stage 1.2 scope:**
-> - Cargo rename: GOODS placeholder → Defense (new NewGRF cargo)
+> - Cargo rename: GOODS placeholder → Materiel (new NewGRF cargo)
 > - Stockpile cap of 1000 units for the Medium 3×3 footprint
 >   (knob: `defense_cap_units`, default 1000)
-> - Continuous Defense-component radius formula
+> - Continuous Materiel-component radius formula
 >   (`20 × min(1, stockpile / (P × cap))`) replacing the fixed
 >   Stage 1 radius
 > - **No cliff rule.** Stockpile drains continuously; radius
@@ -37,8 +37,8 @@
 > - Continuous-evolution playtest with the P knob (was the
 >   "death-spiral" playtest in the pre-rewrite plan)
 >
-> Single company, single cargo (Defense only), no Outpost demolition
-> mechanic yet (lands in 1.3), no Offense (lands in 1.4), no enemy
+> Single company, single cargo (Materiel only), no Outpost demolition
+> mechanic yet (lands in 1.3), no Troops (lands in 1.4), no enemy
 > (lands in 2.x).
 
 ---
@@ -56,33 +56,33 @@
       persists once placed; only the stockpile, radius, and
       territory derived from radius are dynamic.
 
-## Phase 1 — Define Defense cargo
+## Phase 1 — Define Materiel cargo
 
-- [ ] In `outpost.nml`, define a new cargo `DEFENSE`. Choose a
+- [ ] In `warworks.nml`, define a new cargo `MATE`. Choose a
       cargo class (PIECE GOODS or BULK), a colour (red / military
       khaki — tune later), and a cargo label suitable for industry
       window display.
 - [ ] Replace the placeholder GOODS reference in the Outpost spec
-      with DEFENSE. Confirm the Outpost still accepts cargo when
+      with MATE. Confirm the Outpost still accepts cargo when
       deliveries arrive.
-- [ ] At this stage, Defense is produced by some placeholder
+- [ ] At this stage, Materiel is produced by some placeholder
       source. Use vanilla Goods-producing industry, refit
       deliveries via a dummy intermediate, OR simply set a vanilla
-      Factory's output to DEFENSE in the NewGRF temporarily. The
+      Factory's output to MATE in the NewGRF temporarily. The
       real production chain lands in Stage 1.5.
 
 ## Phase 2 — Stockpile cap
 
-The Defense cap is the most important new constraint: deliveries
+The Materiel cap is the most important new constraint: deliveries
 above 1000 units are wasted.
 
-- [ ] In `outpost.nml`, set the **incoming cargo limit** for
-      DEFENSE on the Outpost spec. Verify which NewGRF property
+- [ ] In `warworks.nml`, set the **incoming cargo limit** for
+      MATE on the Outpost spec. Verify which NewGRF property
       controls the maximum `waiting` value (commonly cargo
       acceptance threshold or property 0x12). Cap at 1000 (knob).
 - [ ] If the property cannot clamp `waiting` directly, use the
       production callback to drain excess: each monthly tick, set
-      `subtract_input[DEFENSE] = max(0, waiting - cap)`. This
+      `subtract_input[MATE] = max(0, waiting - cap)`. This
       eats excess immediately.
 - [ ] Add a config knob in the GS: `defense_cap_units`, default
       1000. Allows playtesters to tune the cap without recompiling
@@ -93,7 +93,7 @@ above 1000 units are wasted.
       should be wasted. Confirm the cargo doesn't bleed past the
       cap.
 
-## Phase 3 — Continuous Defense-component radius
+## Phase 3 — Continuous Materiel-component radius
 
 Replace the Stage 1 fixed 20-tile radius with the formula:
 `defensive_component = 20 × min(1, stockpile / (P × cap))`. With the
@@ -103,18 +103,18 @@ altitude term from Phase 4, the full Stage 1.2 radius is
 - [ ] Add knob `radius_plateau_P` in the GS, default 0.25.
 - [ ] In `mod/gs/main.nut`, refactor the radius computation:
   - For each owned Outpost each monthly tick, read
-    `GSIndustry.GetStockpiledCargo(industry_id, DEFENSE)`.
+    `GSIndustry.GetStockpiledCargo(industry_id, MATE)`.
   - Compute `defensive_component = floor(20 * min(1.0, stockpile / (P * cap)))`.
   - Use the result (plus the altitude term from Phase 4) as that
     Outpost's Chebyshev radius for the territory map.
 - [ ] **No cliff event.** At empty stockpile, the defensive
-      component is 0; with no Offense contribution and no altitude
+      component is 0; with no Troops contribution and no altitude
       contribution the total radius is 0; the territory tiles
       previously claimed by this Outpost simply fall outside its
       new radius and revert to neutral on the next monthly tick.
       The Outpost building itself persists at zero stockpile,
       vulnerable but standing — it can be revived by a fresh
-      Defense delivery at any later tick.
+      Materiel delivery at any later tick.
 - [ ] Update the sprite-variant random_switch from Stage 1.1 to
       use real cap-relative thresholds now that the cap is a
       knob, not a hardcoded value.
@@ -123,8 +123,8 @@ altitude term from Phase 4, the full Stage 1.2 radius is
 
 Implement the altitude term of the §11 radius formula now, against
 placeholder cargo, so the altitude system is testable before the
-dual-cargo split. The full multipliers (Defense absorption ×1.05/lvl,
-Offense pulse ×1.10/lvl) land in Stage 1.4 alongside Offense itself
+dual-cargo split. The full multipliers (Materiel absorption ×1.05/lvl,
+Troops pulse ×1.10/lvl) land in Stage 1.4 alongside Troops itself
 — this stage only does the radius bonus.
 
 - [ ] In `mod/gs/main.nut`, compute `altitude_level` per Outpost
@@ -139,7 +139,7 @@ Offense pulse ×1.10/lvl) land in Stage 1.4 alongside Offense itself
       (stockpile = 0) gets no altitude bonus and no radius.
 - [ ] Apply the bonus additively to the radius computed in Phase 3:
       `radius = defensive_component + (altitude_level if stockpile > 0 else 0)`.
-      The Offense term lands in Stage 1.4.
+      The Troops term lands in Stage 1.4.
 - [ ] Verify the NewGRF tile-slope check prerequisite is not yet
       enforced (lands in 1.3). At Stage 1.2 the player has no
       control over Outpost placement — the starter Outpost is
@@ -160,11 +160,11 @@ emergent death-spiral texture without any hard cliff. Playtest
 deliberately to find the slope.
 
 - [ ] Build a sandbox map with 4–5 Outposts spread out. Top up
-      Defense on all of them. Confirm all show full radius
+      Materiel on all of them. Confirm all show full radius
       (defensive component plateau at 20, plus any altitude
       bonus).
 - [ ] Cut off supply to one Outpost. Track:
-  - How fast does its radius shrink as Defense drains below
+  - How fast does its radius shrink as Materiel drains below
     `P × cap`?
   - Do its neighbours' supply lines get demolished as the border
     retreats? Does that cascade — does a neighbour's stockpile
@@ -189,12 +189,12 @@ current radius components, and configured cap so the player can
 read the state without inferring.
 
 - [ ] Implement `CBID_INDUSTRY_WINDOW_MORE_TEXT` (0x3A) in
-      `outpost.nml`. Return text such as:
-      "Defense: 360 / 1000 (36%) — defensive component 14 tiles,
+      `warworks.nml`. Return text such as:
+      "Materiel: 360 / 1000 (36%) — defensive component 14 tiles,
       altitude bonus +3, total radius 17 tiles".
 - [ ] Test in-game by right-clicking the Outpost on tiles of
       varying altitude.
-- [ ] Note for Stage 1.4: this display will gain an Offense
+- [ ] Note for Stage 1.4: this display will gain an Troops
       component and a predicted-next-month total. Architect the
       text-builder helper so additions are clean.
 
@@ -216,7 +216,7 @@ read the state without inferring.
 | Doc / file | Why |
 |---|---|
 | `CLAUDE.md` §13 | Risk #2 (variable consumption via `ProdMultiHandling`) |
-| `design/concept.md` §11 | Defense cap (1000), continuous radius formula, plateau knob, altitude formula |
+| `design/concept.md` §11 | Materiel cap (1000), continuous radius formula, plateau knob, altitude formula |
 | `design/concept.compressed.md` | Quick-skim keys for the same |
 | `design/stage1.1_tasks.md` | Sprite-variant logic to refactor |
 | `src/newgrf_industries.cpp` | Production callback + subtract_input |
@@ -226,9 +226,9 @@ read the state without inferring.
 ## Out of scope for Stage 1.2
 
 - Cliff rule (DROPPED — replaced by continuous evolution)
-- Offense cargo (Stage 1.4)
+- Troops cargo (Stage 1.4)
 - Offensive component of radius (Stage 1.4)
-- Altitude multipliers for Defense absorption / Offense pulse
+- Altitude multipliers for Materiel absorption / Troops pulse
   (Stage 1.4)
 - Voluntary Outpost demolition (Stage 1.3, backlog #57)
 - NewGRF tile-slope check at placement (Stage 1.3)
