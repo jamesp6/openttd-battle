@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+#
+# ottd-test — run openttd-battle scripted GS test scenarios.
+#
+# v1: host-agnostic, process-per-test, sentinel-log signalling.
+# One openttd process per scenario, fresh small world, the scenario
+# runs as the Game Script, PASS/FAIL/DONE records are scraped from
+# openttd stderr. See testing/scripted-tests.md for the design.
+#
+# Usage:
+#   scripts/ottd-test                 # run every testing/scenarios/*.nut
+#   scripts/ottd-test smoke           # run one scenario by name
+#   scripts/ottd-test smoke flip ...  # run several
+#
+# Env overrides:
+#   OTTD_BIN     path to the fork binary   (default: build/openttd)
+#   OTTD_TICKS   tick budget per match     (default: 20000)
+#   OTTD_TIMEOUT wall seconds per match    (default: 120)
+#   OTTD_KEEP    1 = keep rundirs on pass  (default: only keep failures)
+#
+# Exit code: 0 iff every selected scenario PASSed. 1 on any FAIL/ERROR.
+
+set -u
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCEN_DIR="$REPO/testing/scenarios"
+RUNNER_DIR="$SCEN_DIR/_runner"
+BIN="${OTTD_BIN:-$REPO/build/openttd}"
+TICKS="${OTTD_TICKS:-20000}"
+TIMEOUT="${OTTD_TIMEOUT:-120}"
+KEEP="${OTTD_KEEP:-0}"
+RUNS_ROOT="$REPO/testing/.runs"
+
+[ -x "$BIN" ] || { echo "FATAL: openttd binary not found/executable: $BIN" >&2; exit 2; }
+[ -d "$RUNNER_DIR" ] || { echo "FATAL: runner dir missing: $RUNNER_DIR" >&2; exit 2; }
+
+# --- scenario selection ------------------------------------------------
+scenarios=()
+if [ "$#" -gt 0 ]; then
+	for name in "$@"; do
+		f="$SCEN_DIR/${name%.nut}.nut"
+		[ -f "$f" ] || { echo "FATAL: no such scenario: $f" >&2; exit 2; }
+		scenarios+=("$f")
+	done
+else
+	for f in "$SCEN_DIR"/*.nut; do
+		[ -e "$f" ] || { echo "FATAL: no scenarios in $SCEN_DIR" >&2; exit 2; }
+		scenarios+=("$f")
+	done
+fi
+
+mkdir -p "$RUNS_ROOT"
+ts="$(date -u +%Y%m%dT%H%M%SZ)"
+overall=0
+printf '%-28s %-7s %s\n' "SCENARIO" "RESULT" "DETAIL"
+printf '%-28s %-7s %s\n' "--------" "------" "------"
+
+run_one() {
+	local scenario_file="$1"
+	local name; name="$(basename "${scenario_file%.nut}")"
+	local rundir="$RUNS_ROOT/$ts/$name"
+	local gsdir="$rundir/game/scripted-test"
+	local log="$rundir/openttd.log"
+	mkdir -p "$gsdir"
+
+	# Assemble the generated GS: generic runner + harness + this scenario.
+	cp "$RUNNER_DIR/info.nut"    "$gsdir/info.nut"
+	cp "$RUNNER_DIR/main.nut"    "$gsdir/main.nut"
+	cp "$RUNNER_DIR/harness.nut" "$gsdir/harness.nut"
+	cp "$scenario_file"          "$gsdir/scenario.nut"
+
+	# Stage the mod GS sources so a scenario may `require("modgs.nut")`
+	# and call mod logic directly (the scenario GS is the only GS in
+	# this game — no collision). Renamed to modgs.nut so it does not
+	# clash with the runner's own main.nut. config.nut keeps its name
+	# because mod/gs/main.nut does `require("config.nut")` internally.
+	if [ -d "$REPO/mod/gs" ]; then
+		cp "$REPO/mod/gs/main.nut"   "$gsdir/modgs.nut"
+		cp "$REPO/mod/gs/config.nut" "$gsdir/config.nut"
+	fi
+
+	# Minimal deterministic config. Working dir is an openttd search
+	# path, so ./game/scripted-test/ is discovered (same trick the
+	# upstream regression suite uses with ./ai/).
+	cat > "$rundir/openttd.cfg" <<-CFG
+		[misc]
+		display_opt = SHOW_TOWN_NAMES|SHOW_STATION_NAMES|SHOW_SIGNS|WAYPOINTS
+		language = english.lng
+
+		[gui]
+		autosave = off
+
+		[game_creation]
+		town_name = english
+		map_x = 8
+		map_y = 8
+
+		[ai_players]
+		none =
+
+		[game_scripts]
+		ScriptedTestRunner =
+	CFG
+
+	# Headless launch, mirroring cmake/scripts/Regression.cmake:
+	#  -x  don't write the cfg back
+	#  -c  use our cfg
+	#  -g  start a new game immediately (configured GS auto-starts)
+	#  -snull -mnull -vnull:ticks=N  no sound/music/video, N-tick budget
+	#  -d script=4  emit GSLog.Info to stderr (level 2 suppresses it)
+	#  -Q  quit when done rather than dropping to a GUI
+	(
+		cd "$rundir" || exit 97
+		"$BIN" -x -c openttd.cfg -g -snull -mnull \
+			-vnull:ticks="$TICKS" -d script=4 -Q
+	) >"$log" 2>&1 &
+	local pid=$!
+
+	# Watchdog: kill on terminal DONE record, or on wall timeout.
+	local waited=0
+	while kill -0 "$pid" 2>/dev/null; do
+		if grep -q '\[TEST\] DONE ' "$log" 2>/dev/null; then
+			kill "$pid" 2>/dev/null
+			break
+		fi
+		if [ "$waited" -ge "$TIMEOUT" ]; then
+			kill -9 "$pid" 2>/dev/null
+			break
+		fi
+		sleep 1
+		waited=$((waited + 1))
+	done
+	wait "$pid" 2>/dev/null
+
+	# --- classify -------------------------------------------------------
+	local done_line
+	done_line="$(grep -o '\[TEST\] DONE [0-9]* [0-9]* [0-9]*' "$log" 2>/dev/null | tail -1)"
+	if [ -z "$done_line" ]; then
+		printf '%-28s %-7s %s\n' "$name" "ERROR" \
+			"no DONE record (crash/hang/timeout) — see $log"
+		overall=1
+		return
+	fi
+	# shellcheck disable=SC2206
+	local parts=($done_line)        # [TEST] DONE total passed failed
+	local total="${parts[2]}" passed="${parts[3]}" failed="${parts[4]}"
+	if [ "$failed" -eq 0 ] && [ "$total" -gt 0 ]; then
+		printf '%-28s %-7s %s\n' "$name" "PASS" "$passed/$total"
+		[ "$KEEP" = "1" ] || rm -rf "$rundir"
+	else
+		printf '%-28s %-7s %s\n' "$name" "FAIL" "$passed/$total passed; see $log"
+		grep -h '\[TEST\] FAIL ' "$log" 2>/dev/null | sed 's/^/    /'
+		overall=1
+	fi
+}
+
+for s in "${scenarios[@]}"; do
+	run_one "$s"
+done
+
+exit "$overall"
