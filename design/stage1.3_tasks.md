@@ -15,7 +15,7 @@
 > the altitude system that fully lands in 1.4.
 >
 > The voluntary Outpost demolition mechanic (backlog #57) lands here
-> too: 50% cash refund, Defense stockpile forfeit, GS-mediated under
+> too: 50% cash refund, Materiel stockpile forfeit, GS-mediated under
 > `GSCompanyMode`. Demolish-and-rebuild becomes the locked path for
 > altitude relocation.
 >
@@ -46,10 +46,10 @@
 >   `construction.terraform_per_64k_frames` tuned for ~12
 >   tiles/game-month regen)
 > - Voluntary Outpost demolition: GS-mediated Story Page tile-pick;
->   50% cash refund; Defense stockpile forfeit; no Offense salvage
+>   50% cash refund; Materiel stockpile forfeit; no Troops salvage
 >   (none stockpiled)
 >
-> Single company, Defense only (Offense in 1.4), no enemy (in 2.x).
+> Single company, Materiel only (Troops in 1.4), no enemy (in 2.x).
 
 ---
 
@@ -75,13 +75,13 @@
 
 ## Phase 1 — Outpost as player-fundable industry
 
-- [ ] In `outpost.nml`, add the NewGRF property that marks an
+- [ ] In `warworks.nml`, add the NewGRF property that marks an
       industry as fundable from the vanilla `Fund new industry`
       dialog. Confirm in-game that the Outpost now appears in the
       fund menu under the player's "Build industry" toolbar.
 - [ ] Wire the build cost via the appropriate NewGRF property
       (`fund_cost_multiplier` or equivalent). The current
-      `outpost.nml` sets this to `0` per the existing dev
+      `warworks.nml` sets this to `0` per the existing dev
       comment; this stage adds a two-mode knob:
       - **Production mode:** £100,000 (the v1 baseline cost).
       - **Testing mode:** £0 (used during 1.x feature work;
@@ -94,7 +94,7 @@
       gate can verify it (Stage 1.5 Phase 8).
 - [ ] Confirm the funded Outpost is **mechanically fully
       functional from placement**: claims its radius the
-      moment build animation completes, accepts Defense
+      moment build animation completes, accepts Materiel
       immediately, is a valid pressure target the next monthly
       tick (no warm-up, no special grace beyond the implicit
       "stockpile = 0 at spawn means radius = 0 until first
@@ -112,7 +112,7 @@ The Outpost must occupy a flat 3×3 footprint. Uneven ground
 refuses the fund. This is the precondition the player must satisfy
 with the terraform budget from Phase 3 before placing the Outpost.
 
-- [ ] In `outpost.nml`, implement `CBID_INDUSTRY_LOCATION_CHECK`
+- [ ] In `warworks.nml`, implement `CBID_INDUSTRY_LOCATION_CHECK`
       (the industry location-check callback) so that the Outpost
       refuses placement unless all nine tiles of the 3×3
       footprint are flat at the same height. Use
@@ -175,7 +175,7 @@ NewGRF must define a scaffolding sprite for those stages, then
 switch to the operational stockpile-state sprite (from Stage 1.1)
 once construction completes.
 
-- [ ] In `outpost.nml`, add a sprite-selection switch keyed on
+- [ ] In `warworks.nml`, add a sprite-selection switch keyed on
       the construction-stage NewGRF variable (commonly
       `construction_state` or var 0x40 — confirm exact ID in the
       industry-tile variable spec).
@@ -186,7 +186,7 @@ once construction completes.
 - [ ] Once the engine flips construction_state to "complete," the
       switch must fall through to the Stage 1.1 stockpile-state
       random_switch (full / half / low / critical) keyed on
-      Defense waiting cargo.
+      Materiel waiting cargo.
 - [ ] Confirm in-game: fund a new Outpost, watch the engine's
       built-in build animation cycle through scaffolding sprites,
       then transition cleanly to the full operational sprite the
@@ -223,9 +223,9 @@ mediates under `GSCompanyMode`.
      `GSCompany.ChangeBankBalance(owner, +refund, EXPENSES_OTHER,
      outpost_tile)`.
   7. GS demolishes the Outpost industry under
-     `GSCompanyMode(owner)`. The Defense stockpile is **forfeit**
+     `GSCompanyMode(owner)`. The Materiel stockpile is **forfeit**
      — no cargo refund, no cash-equivalent for stockpiled
-     Defense (this is the "no cargo-to-cash back-door" rule from
+     Materiel (this is the "no cargo-to-cash back-door" rule from
      §11).
   8. GS removes signs, drops the Outpost from tracking tables,
      fires a `GSNews.NT_GENERAL` confirming demolition with
@@ -251,7 +251,7 @@ tiles occupied by an industry). Confirm the workflow is feasible
 end-to-end with the mechanics now in place.
 
 - [ ] Sandbox playtest: place an Outpost on a low tile. Wait for
-      it to stockpile some Defense. Voluntarily demolish it
+      it to stockpile some Materiel. Voluntarily demolish it
       (Phase 5). Use the terraform budget (Phase 3) to raise the
       pad to a higher altitude. Re-fund the Outpost on the new
       pad.
@@ -260,9 +260,9 @@ end-to-end with the mechanics now in place.
   - The terraform budget has enough capacity to do a meaningful
     raise within one game month, but not enough to do a giant
     one — that's the intended dial.
-  - The new Outpost begins with zero Defense, zero radius, has
+  - The new Outpost begins with zero Materiel, zero radius, has
     to be re-supplied to claim any territory.
-  - Total strategic cost (cash, time, Defense forfeit, supply
+  - Total strategic cost (cash, time, Materiel forfeit, supply
     interruption) feels heavy enough that relocation is a real
     decision, not a casual move.
 - [ ] Record findings in `design/stage1.3_notes.md`. Tunings to
@@ -273,7 +273,7 @@ end-to-end with the mechanics now in place.
 
 - [ ] Full sandbox session: start from match start, use the
       vanilla fund flow to place 3–4 Outposts at chosen
-      locations, route Defense, observe behaviour.
+      locations, route Materiel, observe behaviour.
 - [ ] Specifically test:
   - Does £0 testing cost trivialise placement? (Yes — that's
     the point of testing mode. Verify the toggle works and that
@@ -303,7 +303,7 @@ end-to-end with the mechanics now in place.
 |---|---|
 | `design/concept.md` §11 | Outpost build cost, demolition triggers, terraform-engine-native, lifecycle |
 | `design/concept.compressed.md` | `outpost_build_cost`, `outpost_demolition_triggers`, `terraforming_engine_native`, `outpost_implementation` |
-| `design/stage1.2_tasks.md` | Defense cargo, continuous radius, altitude bonus |
+| `design/stage1.2_tasks.md` | Materiel cargo, continuous radius, altitude bonus |
 | `src/terraform_cmd.cpp` (~line 169) | `CmdTerraformLand` — engine's only terraform command; verify limit deduction |
 | `src/company_cmd.cpp` | `Company::terraform_limit` location |
 | `src/script/api/script_industry.hpp` | `BuildIndustry`, industry events |
@@ -315,13 +315,13 @@ end-to-end with the mechanics now in place.
 ## Out of scope for Stage 1.3
 
 - DROPPED: separate Construction Site industry entity
-- DROPPED: cargo-fund-to-completion gate (no trainload-of-Defense
+- DROPPED: cargo-fund-to-completion gate (no trainload-of-Materiel
   build cost)
 - DROPPED: GS conversion logic from ConstructionSite to Outpost
-- Offense cargo and offensive radius extension (Stage 1.4)
-- Altitude multipliers for Defense absorption and Offense pulse
+- Troops cargo and offensive radius extension (Stage 1.4)
+- Altitude multipliers for Materiel absorption and Troops pulse
   (Stage 1.4)
-- Real industry chain to PRODUCE Defense (Stage 1.5)
+- Real industry chain to PRODUCE Materiel (Stage 1.5)
 - Cross-company demolition (Stage 2.x — the territory-flip path
   uses the same `GSCompanyMode(victim)` impersonation pattern
   but with the victim's company instead of the demolisher's)
