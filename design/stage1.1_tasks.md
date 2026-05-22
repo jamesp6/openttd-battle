@@ -31,7 +31,7 @@
 - [ ] Stage 1 prototype builds and runs. The core loop has been
       playtested at least once. Findings (if any) are in
       `design/stage1_notes.md`.
-- [ ] Open `mod/newgrf/outpost.nml` from Stage 1. Confirm it
+- [ ] Open `mod/newgrf/warworks.nml` from Stage 1. Confirm it
       compiles cleanly with `nmlc`.
 - [ ] Pick a visual direction for the Outpost. Decide between:
       stylised fort, command bunker, sandbagged outpost, watchtower.
@@ -46,7 +46,7 @@
       hand-pixel, voxel-render via MagicaVoxel (see Military Items
       mod in references), or recolour of an existing FIRS/vanilla
       industry as placeholder-better-than-placeholder.
-- [ ] Replace the placeholder sprite reference in `outpost.nml`
+- [ ] Replace the placeholder sprite reference in `warworks.nml`
       with the new asset. Compile and verify in-game.
 - [ ] Confirm the Outpost still functions identically to Stage 1
       (cargo accepts, monthly consumption, depletion → demolition).
@@ -60,7 +60,7 @@ opening any window. Sprite variants are the main channel.
 - [ ] Author 3-4 sprite variants for the Outpost reflecting
       stockpile state: **full** (≥75% of cap), **half** (25-75%),
       **low** (5-25%), **critical** (<5%, about to deplete).
-- [ ] In `outpost.nml`, define a `random_switch` (or equivalent
+- [ ] In `warworks.nml`, define a `random_switch` (or equivalent
       variable lookup) that reads the industry's `waiting` field
       via the appropriate NewGRF variable (var 0x60 or similar,
       look up exact in `newgrf-specs.tt-wiki.net`). Map the
@@ -106,7 +106,7 @@ Stage 1 used GS-placed signs around the perimeter. Stage 1.1
 replaces them with custom NewGRF "border post" objects — looks
 better, integrates with the world properly.
 
-- [ ] In `outpost.nml`, define a new NewGRF object type
+- [ ] In `warworks.nml`, define a new NewGRF object type
       `BorderPost`. Single-tile, lightweight sprite (e.g., flag
       on a pole, sandbag stack, or fence segment) tinted with
       the owning company's colour via 2CC.
@@ -166,7 +166,7 @@ better, integrates with the world properly.
 
 ## Out of scope for Stage 1.1
 
-- Cargo split into Defense + Offense (Stage 1.2 / 1.4)
+- Cargo split into Materiel + Troops (Stage 1.2 / 1.4)
 - Stockpile cap as a real cap (Stage 1.2)
 - Dynamic radius (Stage 1.2)
 - Construction sites (Stage 1.3)
