@@ -49,10 +49,32 @@
 
 require("config.nut");
 
+// Optional per-match overlay (see testing/soak-rig.md §6).
+//
+// The soak rig writes a small overlay.nut into the GS dir before
+// launching openttd, containing assignments like
+//
+//     Config.radius_offense_k <- 0.20;
+//     Config.defense_cap_units <- 500;
+//
+// to override Config.x defaults for that single match. The file is
+// optional; if missing, require() throws and we silently continue
+// with the defaults.
+try { require("overlay.nut"); _overlay_loaded <- true; }
+catch (e) { _overlay_loaded <- false; }
+
 // --- helpers --------------------------------------------------------
 
 function _abs(v) { return v < 0 ? -v : v; }
 function _max(a, b) { return a > b ? a : b; }
+function _Join(arr, sep) {
+    local s = ""; local first = true;
+    foreach (e in arr) {
+        if (!first) s += sep;
+        s += e; first = false;
+    }
+    return s;
+}
 function _min(a, b) { return a < b ? a : b; }
 
 // Strip any leading SCC text-control codes from a string. SCC codes
@@ -159,6 +181,9 @@ class MainGS extends GSController {
     outpost_type     = -1;
     defense_cargo    = -1;
     offense_cargo    = -1;   // Troops (TRPS) cargo id
+
+    // Stage 1.5 Phase 5: one-shot corner starter setup guard.
+    postgen_done     = false;
 
     // Stage 1.4 Offense tracking.
     //   outpost_offense_component : industry_id -> int. The offensive
@@ -268,6 +293,26 @@ function MainGS::Start() {
                ", victory ratio=" + Config.victory_tile_ratio);
     GSLog.Info("============================================================");
 
+    // Effective-config dump (post-overlay). Scraped by the soak rig into
+    // match-summary.json so post-hoc analysis can correlate config→outcome.
+    // Line format MUST stay stable: `[overlay-effective] k=v k=v ...`.
+    local _eff = "";
+    foreach (k, v in Config) {
+        // Stringify deterministically. Lists become JSON-ish bracket form.
+        local sv;
+        if (typeof v == "array") {
+            local parts = []; foreach (e in v) parts.append(""+e);
+            sv = "[" + _Join(parts, ",") + "]";
+        } else if (typeof v == "string") {
+            sv = "\"" + v + "\"";
+        } else {
+            sv = "" + v;
+        }
+        if (_eff.len() > 0) _eff += " ";
+        _eff += k + "=" + sv;
+    }
+    GSLog.Info("[overlay-effective] loaded=" + _overlay_loaded + " " + _eff);
+
     if (this.outpost_signs              == null) this.outpost_signs              = {};
     if (this.outpost_labels             == null) this.outpost_labels             = {};
     if (this.outpost_label_signs        == null) this.outpost_label_signs        = {};
@@ -287,7 +332,7 @@ function MainGS::Start() {
     // that already has one — and the rejection happens before our
     // location_check callback can override it.
     this.EnableMultipleIndustryPerTown();
-    this.EnableRawIndustryConstruction();    // TEST — remove before ship
+    this.EnableRawIndustryConstruction();    // needed for GS raw-resource coverage (Phase 5)
 
     // Phase 3 — apply the engine terraform rate-limit once at match
     // start (idempotent; guarded by terraform_configured).
@@ -316,6 +361,10 @@ function MainGS::Start() {
                            " (label TRPS — Troops)");
             }
         }
+
+        // Stage 1.5 Phase 5: one-shot corner starter setup (runs once
+        // both mod cargoes are resolved).
+        this.RunPostGenSetup();
 
         this.MaybeProcessMonth();
         this.MaybeProcessWeek();
@@ -365,47 +414,38 @@ function MainGS::EnableMultipleIndustryPerTown() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// TEST / Phase 5 only — REMOVE BEFORE SHIPPING
+// Raw-industry construction setting (production — Phase 5 support).
 //
-// Forces the engine setting that controls whether players can fund
-// raw (primary) industries. Setting values:
-//   0 = no funding of raw industries (vanilla default)
-//   1 = "prospecting" — fund triggers a random nearby placement
-//   2 = "as other industries" — player picks the tile themselves
-// We want 2 so the [TEST] Materiel Cheat Plant can be placed exactly
-// where the playtest needs it.
-//
-// Paired with the [TEST] Materiel Cheat Plant block in outpost.nml.
-// Remove both when Stage 1.2 wraps.
+// The post-gen resource-coverage pass (EnsureResourceCoverage) funds
+// missing vanilla raw industries via GSIndustry.BuildIndustry on a
+// chosen tile. That requires the engine setting that allows raw
+// (primary) industries to be built at a picked location:
+//   0 = None        (no raw-industry construction)
+//   1 = As other industries (build at a chosen tile — what we need)
+//   2 = Prospecting (build triggers a RANDOM placement)
+// We force 1 so coverage industries land where the GS chooses, not
+// at a random prospect spot.
 // ════════════════════════════════════════════════════════════════
 function MainGS::EnableRawIndustryConstruction() {
     local key = "construction.raw_industry_construction";
     if (!GSGameSettings.IsValid(key)) {
-        GSLog.Warning("[setup-test] Game setting '" + key + "' not " +
-                      "recognised; player can't fund the [TEST] Materiel " +
-                      "Cheat Plant. Enable it manually from Advanced " +
-                      "Settings (set to 'as other industries').");
+        GSLog.Warning("[setup] Game setting '" + key + "' not recognised; " +
+                      "GS raw-resource coverage may fail to fund missing " +
+                      "industries. Set it to 'as other industries' manually.");
         return;
     }
-    // Value map (OpenTTD world_settings.ini, strval base = _NONE):
-    //   0 = None        (no raw-industry funding)
-    //   1 = As other industries (player picks the tile — "funding")
-    //   2 = Prospecting (funding triggers a RANDOM placement)
-    // We want 1 so the [TEST] Materiel Cheat Plant is placed exactly
-    // where the playtest needs it, not scattered randomly.
     local cur = GSGameSettings.GetValue(key);
-    GSLog.Info("[setup-test] Game setting '" + key + "' was " + cur);
+    GSLog.Info("[setup] Game setting '" + key + "' was " + cur);
     if (cur == 1) {
-        GSLog.Info("             Already 'as other industries' (funding) — no change.");
+        GSLog.Info("        Already 'as other industries' — no change.");
         return;
     }
     if (GSGameSettings.SetValue(key, 1)) {
-        GSLog.Info("             Forced to 1 ('as other industries' / funding) so");
-        GSLog.Info("             the [TEST] Materiel Cheat Plant is placed on the tile");
-        GSLog.Info("             the player picks, not a random prospect spot.");
+        GSLog.Info("        Forced to 1 ('as other industries') so the GS can " +
+                   "fund coverage industries at chosen tiles.");
     } else {
-        GSLog.Warning("             SetValue refused. Enable it manually from");
-        GSLog.Warning("             Advanced Settings (set to 'as other industries').");
+        GSLog.Warning("        SetValue refused. Set it manually from Advanced " +
+                      "Settings ('as other industries').");
     }
 }
 
@@ -612,6 +652,160 @@ function MainGS::FindOffenseCargo() {
         }
     }
     return -1;
+}
+
+// ════════════════════════════════════════════════════════════════
+// Stage 1.5 Phase 5 — post-gen starter setup (corner-anchored).
+//
+// Runs ONCE at match start (guarded by postgen_done). For each of the
+// four map corners — the company start positions — it guarantees raw-
+// resource coverage and pre-places one Munitions Works + one Barracks.
+// Anchored on corners because no company HQ exists yet at match start
+// (§11 "HQ in their corner" → the corner is the anchor).
+//
+// NOTE: GS-side code is validated on the remote build, not locally
+// (the .nut files are tarred, not compiled by nmlc).
+// ════════════════════════════════════════════════════════════════
+function MainGS::CargoIdByLabel(label) {
+    foreach (cid, _ in GSCargoList()) {
+        if (GSCargo.GetCargoLabel(cid) == label) return cid;
+    }
+    return -1;
+}
+
+// First buildable industry type whose produced-cargo set contains
+// cargo_id. Used to resolve both the mod industries (Munitions Works
+// produces MATE, Barracks produces TRPS) and the vanilla raw producers
+// by the cargo they yield — no fragile name matching.
+function MainGS::FindIndustryTypeProducing(cargo_id) {
+    if (cargo_id == -1) return -1;
+    foreach (type_id, _ in GSIndustryTypeList()) {
+        if (!GSIndustryType.CanBuildIndustry(type_id)) continue;
+        local produced = GSIndustryType.GetProducedCargo(type_id);
+        if (produced.HasItem(cargo_id)) return type_id;
+    }
+    return -1;
+}
+
+// True if some industry producing cargo_id already sits within
+// `radius` Chebyshev tiles of `anchor`.
+function MainGS::HasProducerNear(cargo_id, anchor, radius) {
+    if (cargo_id == -1) return false;
+    local producers = GSIndustryList_CargoProducing(cargo_id);
+    foreach (iid, _ in producers) {
+        local loc = GSIndustry.GetLocation(iid);
+        if (loc != GSMap.TILE_INVALID &&
+            GSMap.DistanceMax(loc, anchor) <= radius) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Try to build `type_id` on a tile near `anchor`, scanning outward in
+// an expanding square. Returns the industry's tile on success, or
+// GSMap.TILE_INVALID. BuildIndustry validates the tile itself, so we
+// just probe candidates until one takes.
+function MainGS::BuildIndustryNear(type_id, anchor, max_ring) {
+    if (type_id == -1) return GSMap.TILE_INVALID;
+    local ax = GSMap.GetTileX(anchor);
+    local ay = GSMap.GetTileY(anchor);
+    for (local r = 0; r <= max_ring; r++) {
+        for (local dx = -r; dx <= r; dx++) {
+            for (local dy = -r; dy <= r; dy++) {
+                // Only the perimeter of ring r (interior already tried).
+                local adx = (dx < 0) ? -dx : dx;
+                local ady = (dy < 0) ? -dy : dy;
+                if (r > 0 && adx != r && ady != r) continue;
+                local x = ax + dx;
+                local y = ay + dy;
+                local tile = GSMap.GetTileIndex(x, y);
+                if (!GSMap.IsValidTile(tile)) continue;
+                if (GSIndustryType.BuildIndustry(type_id, tile)) {
+                    return tile;
+                }
+            }
+        }
+    }
+    return GSMap.TILE_INVALID;
+}
+
+// Ensure every Munitions Works raw input has a producer within
+// resource_radius of `anchor`; fund the missing ones.
+function MainGS::EnsureResourceCoverage(anchor) {
+    local radius = Config.resource_radius;
+    foreach (label in Config.munitions_raw_labels) {
+        local cid = this.CargoIdByLabel(label);
+        if (cid == -1) {
+            GSLog.Warning("[postgen] Cargo label '" + label +
+                          "' not active; skipping coverage.");
+            continue;
+        }
+        if (this.HasProducerNear(cid, anchor, radius)) continue;
+        local type_id = this.FindIndustryTypeProducing(cid);
+        if (type_id == -1) {
+            GSLog.Warning("[postgen] No buildable industry type produces '" +
+                          label + "'; cannot guarantee coverage.");
+            continue;
+        }
+        local tile = this.BuildIndustryNear(type_id, anchor, radius);
+        if (tile != GSMap.TILE_INVALID) {
+            GSLog.Info("[postgen] Funded producer of '" + label +
+                       "' at tile " + tile);
+        } else {
+            GSLog.Warning("[postgen] Failed to fund a producer of '" +
+                          label + "' within " + radius + " tiles of corner.");
+        }
+    }
+}
+
+// Place one Munitions Works + one Barracks near `anchor`.
+function MainGS::PlaceStarterFacilities(anchor) {
+    local mw_type = this.FindIndustryTypeProducing(this.defense_cargo); // MATE
+    local bk_type = this.FindIndustryTypeProducing(this.offense_cargo); // TRPS
+    local mw = this.BuildIndustryNear(mw_type, anchor, 30);
+    if (mw != GSMap.TILE_INVALID) {
+        GSLog.Info("[postgen] Munitions Works placed at tile " + mw);
+    } else {
+        GSLog.Warning("[postgen] Could not place a Munitions Works near corner.");
+    }
+    local bk = this.BuildIndustryNear(bk_type, anchor, 30);
+    if (bk != GSMap.TILE_INVALID) {
+        GSLog.Info("[postgen] Barracks placed at tile " + bk);
+    } else {
+        GSLog.Warning("[postgen] Could not place a Barracks near corner.");
+    }
+}
+
+// The four map-corner anchors (inset by starter_corner_margin).
+function MainGS::CornerAnchors() {
+    local m  = Config.starter_corner_margin;
+    local mx = GSMap.GetMapSizeX() - 1 - m;
+    local my = GSMap.GetMapSizeY() - 1 - m;
+    return [
+        GSMap.GetTileIndex(m,  m),
+        GSMap.GetTileIndex(mx, m),
+        GSMap.GetTileIndex(m,  my),
+        GSMap.GetTileIndex(mx, my),
+    ];
+}
+
+// One-shot match-start setup. Idempotent via postgen_done.
+function MainGS::RunPostGenSetup() {
+    if (this.postgen_done) return;
+    // Need both mod cargoes resolved so the facility types can be found.
+    if (this.defense_cargo == -1 || this.offense_cargo == -1) return;
+
+    GSLog.Info("[postgen] Running corner starter setup (radius=" +
+               Config.resource_radius + ", margin=" +
+               Config.starter_corner_margin + ").");
+    foreach (anchor in this.CornerAnchors()) {
+        GSLog.Info("[postgen] Corner anchor tile " + anchor);
+        this.EnsureResourceCoverage(anchor);
+        this.PlaceStarterFacilities(anchor);
+    }
+    this.postgen_done = true;
+    GSLog.Info("[postgen] Corner starter setup complete.");
 }
 
 // Integer square root (deterministic; avoids float sqrt and any
@@ -1667,6 +1861,7 @@ function MainGS::Save() {
         has_prev_marked_for_demolition = this.has_prev_marked_for_demolition,
         victory_achieved               = this.victory_achieved,
         terraform_configured           = this.terraform_configured,
+        postgen_done                   = this.postgen_done,
         prev_marked_for_demolition     = {},
         outpost_signs                  = {},
         outpost_labels                 = {},
@@ -1755,6 +1950,7 @@ function MainGS::Load(version, data) {
     this.has_prev_marked_for_demolition = false;
     this.victory_achieved               = false;
     this.terraform_configured           = false;
+    this.postgen_done                   = false;
     this.prev_marked_for_demolition     = {};
     this.outpost_signs                  = {};
     this.outpost_labels                 = {};
@@ -1782,6 +1978,7 @@ function MainGS::Load(version, data) {
     }
     if ("victory_achieved" in data) this.victory_achieved = data.victory_achieved;
     if ("terraform_configured" in data) this.terraform_configured = data.terraform_configured;
+    if ("postgen_done" in data) this.postgen_done = data.postgen_done;
     if ("prev_marked_for_demolition" in data &&
         typeof data.prev_marked_for_demolition == "table") {
         foreach (k, _ in data.prev_marked_for_demolition) {

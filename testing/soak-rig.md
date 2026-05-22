@@ -31,6 +31,7 @@ in the homelab memory tree.
 | "Did anything regress?" — passive overnight check | Nightly | Auto-fires at 22:00 CEST. No action needed. Wake up to a backlog with bugs (or no new bugs). |
 | "I just committed changes to the GS or NewGRF and want to soak them" | Ad-hoc batch | Direct, named, with an objective |
 | "I want to know what happens after this specific mid-game state" | Savegame replay batch | Reproducible starting point |
+| "Compare N rule variants from same starting conditions" | Config matrix batch (§6) | Per-match Config overlay; results land in `soak_balance` for SQL |
 | "Manually drive one game to investigate" | `ottd-run` on the VM | Interactive, not part of the soak |
 
 ---
@@ -148,7 +149,7 @@ the backlog.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--runs N` | required | match count |
+| `--runs N` | required | match count (PER-cell when `--config-matrix` is set; total otherwise) |
 | `--months M` | 18 | game-months per match (target; openttd may overshoot slightly because we round up to whole years) |
 | `--ai NAME` | `AAAHogEx` | AI to spawn at game start |
 | `--objective "..."` | "" | free-text; injected into the judge prompt so it biases toward your concern |
@@ -157,6 +158,9 @@ the backlog.
 | `--no-fast-forward` | off | turn off `fast_forward 1` (slower, more representative timing) |
 | `--savegame NAME` | — | replay from this installed save; see §4 |
 | `--start-ai-on-load` | off | when replaying a save, *also* spawn `--ai` (default: don't) |
+| `--config '{...}'` | — | inline JSON Config overlay (see §6) |
+| `--config-file FILE` | — | path to a JSON file with same shape as `--config` |
+| `--config-matrix FILE` | — | path to JSON list of cells; round-robin across matches (see §6) |
 
 ---
 
@@ -288,7 +292,161 @@ Reject false positives with `./scripts/backlog reject <id> --notes "..."`.
 
 ---
 
-## 6. Reading match artefacts
+## 6. Tuning seam — per-match Config overlay (2026-05-22)
+
+The GS exposes 17 numeric/string/list tunables in `mod/gs/config.nut`
+(starter cash, radii, k/coef formulas, victory ratio, defense cap,
+grace, mode flags, …). The soak rig can override any subset on a
+per-match basis without rebuilding the engine or the NewGRF.
+
+### Mechanism
+
+1. `ottd-soak-batch submit ... --config '{"radius_offense_k":0.2}'`
+   writes an inline JSON overlay into the batch spec.
+2. Just before each match, soak.py serialises the overlay map to
+   Squirrel literal form and writes
+   `~ottdsoak/.openttd/game/warworks/overlay.nut`, e.g.
+
+   ```squirrel
+   // Auto-generated per-match overlay. Do not edit by hand.
+   Config.radius_offense_k <- 0.2;
+   Config.defense_cap_units <- 500;
+   ```
+
+3. `mod/gs/main.nut` does `try { require("overlay.nut"); } catch (e) {}`
+   right after `require("config.nut")`. Overlay assignments mutate
+   `Config` in place.
+4. `MainGS::Start()` emits a single line scraped by the rig:
+
+   ```
+   [script:4] [overlay-effective] loaded=true grace_months=6 radius_offense_k=0.2 ...
+   ```
+
+5. soak.py reads that back into `match-summary.json` under
+   `effective_config`, and inserts a row into the `soak_balance` Postgres
+   table (one row per match — all configs + outcomes for later analysis).
+
+The `loaded=true|false` field tells you whether the overlay actually
+applied (false = `require("overlay.nut")` threw — but the rig always
+stages at least a no-op file, so false in practice = bug in the rig).
+
+### Inline single-config override
+
+Useful when you want every match in a batch to run with the same
+non-default Config:
+
+```bash
+sudo ottd-soak-batch submit \
+    --runs 5 --months 18 --name hot-economy \
+    --config '{"starter_cash_bonus": 50000000, "radius_offense_k": 0.15}' \
+    --objective "is starter cash + offense-k change still playable at 18mo?"
+```
+
+### Config matrix (A/B/C/...)
+
+Submit one batch that exercises N different overlays on the same
+starting conditions. With `--config-matrix`, `--runs` becomes
+**per-cell**; total matches = `runs * len(matrix)`. Cells cycle
+round-robin so they interleave (not "all 5 baseline first then all 5
+aggressive") — that means a partial-completion still has each cell
+represented.
+
+```bash
+cat > /tmp/balance.json <<'JSON'
+[
+  {"name": "baseline",      "radius_offense_k": 0.10, "defense_cap_units": 1000},
+  {"name": "aggressive-2x", "radius_offense_k": 0.20, "defense_cap_units":  500},
+  {"name": "defender-tight","radius_offense_k": 0.05, "defense_cap_units": 2000}
+]
+JSON
+sudo ottd-soak-batch submit \
+    --runs 5 --months 30 --name stage2-balance \
+    --config-matrix /tmp/balance.json \
+    --savegame stage2-cliff \
+    --objective "find which cell keeps matches between 18 and 28 months without snowball"
+```
+
+Total = 15 matches. Cells cycle: baseline → aggressive → defender →
+baseline → ... so a partial run still has each cell evenly represented.
+
+### Combine with savegame replay
+
+`--savegame` and `--config-matrix` compose: same starting state,
+different mechanics per cell. **Caveat**: the savegame's *baked-in* GS
+takes precedence — if the .sav was made when no GS was running, the
+matrix cell GS won't activate. Save FROM the rig (each match writes
+`/opt/ottd-soak/.openttd/save/soak-<seed>.sav` automatically) or via
+the GUI mode with the warworks GS already running, then `save-put`
+that fresh save.
+
+### Analysis (the `soak_balance` table)
+
+```sql
+-- per-cell tier breakdown for a batch
+SELECT cell_name, triage_tier, count(*)
+FROM soak_balance
+WHERE batch_id = '20260522T134250Z-stage2-balance'
+GROUP BY cell_name, triage_tier
+ORDER BY cell_name, triage_tier;
+
+-- mean match length per cell
+SELECT cell_name,
+       avg(months_completed) AS mean_months,
+       avg(duration_s)       AS mean_wall_s,
+       count(*)              AS n
+FROM soak_balance
+WHERE batch_id = '20260522T134250Z-stage2-balance'
+GROUP BY cell_name;
+
+-- which configs produced the most stable runs (no hard fails)?
+SELECT config_hash, overlay, count(*) AS n, sum(case when triage_tier='HARD_FAIL' then 1 else 0 end) AS hard
+FROM soak_balance
+WHERE inserted_at > now() - interval '7 days'
+GROUP BY config_hash, overlay
+ORDER BY hard ASC, n DESC;
+```
+
+`config_hash` is a 16-char SHA-1 prefix of the canonicalised overlay
+JSON, so identical overlays across batches share a hash and can be
+aggregated.
+
+Connection from any homelab host:
+
+```bash
+PGPASSWORD=$(cat ~/.openttd_battle_db_password) \
+    psql -h 192.168.178.101 -U openttd_battle_user -d openttd_battle
+```
+
+(On docker-host the file lives at `~james/.openttd_battle_db_password`.)
+
+### What can NOT be overlayed
+
+Stuff in `mod/newgrf/warworks.nml` is compile-time and the overlay
+cannot reach it:
+- `produce_256_ticks` (cargo consumption rate)
+- `prob_in_game`, `prob_map_gen`
+- `life_type`
+- `fund_cost_multiplier`
+- cargo accept slot widths
+
+Combat-balance constants like drain rates and pressure projection
+multipliers belong in `mod/gs/config.nut` precisely so the overlay can
+hit them. If a tuning experiment needs to vary a NewGRF property, move
+the math into the GS first (see `mod/gs/main.nut` — the GS already
+handles cargo math via cargo waiting reads).
+
+### Auto-tuner (stage 2, not built yet)
+
+The `soak_balance` table is the data substrate for a future Bayesian
+optimiser. Sketch: Windmill script reads recent batch outcomes, scores
+each `config_hash` against an objective function (e.g. "match length
+between 25 and 35 months, neither side wins >60%"), proposes a new
+matrix, submits the batch, repeats. Out of scope for v1; the schema is
+in place so it's a clean add later.
+
+---
+
+## 7. Reading match artefacts
 
 Every match writes a self-contained dir under
 `/opt/ottd-soak/runs/<utc-ts>/`. The two files there are:
@@ -320,7 +478,7 @@ scp james@192.168.178.22:/opt/ottd-soak/.openttd/save/soak-<seed>.sav .
 
 ---
 
-## 7. Tuning knobs
+## 8. Tuning knobs
 
 These are environment overrides. Set in
 `/etc/systemd/system/ottd-soak.service.d/*.conf` (nightly) or pass via
@@ -352,7 +510,7 @@ sudo systemctl start ottd-soak.service
 
 ---
 
-## 8. When something is wrong
+## 9. When something is wrong
 
 | Symptom | Where to look |
 |---|---|
@@ -365,7 +523,7 @@ sudo systemctl start ottd-soak.service
 
 ---
 
-## 9. What the rig does NOT do
+## 10. What the rig does NOT do
 
 So you don't waste effort asking it to:
 
@@ -386,7 +544,7 @@ So you don't waste effort asking it to:
 
 ---
 
-## 10. Cookbook — three concrete starts
+## 11. Cookbook — three concrete starts
 
 ### A. "Did anything regress since my last commit?"
 

@@ -2,7 +2,7 @@
  * info.nut — Game Script descriptor for the Battle mod companion GS.
  *
  * Stage 1: minimal skeleton that, on game start, scans for Outpost
- * industries created by outpost.grf and draws a 41x41 sign perimeter
+ * industries created by warworks.grf and draws a 41x41 sign perimeter
  * around each one as a placeholder territory visualisation.
  */
 

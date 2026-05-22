@@ -48,7 +48,7 @@
 >
 > **Allowed on the Mac:** editing source, `git`, `./scripts/backlog`,
 > reading docs, running the (tiny, fast) NML compile if you ever want to
-> sanity-check a `.nml` change without a full build — `nmlc mod/newgrf/outpost.nml`
+> sanity-check a `.nml` change without a full build — `nmlc mod/newgrf/warworks.nml`
 > from `/opt/openttd/src/mod/newgrf` on the VM is still the canonical path.
 >
 > **Forbidden on the Mac:** `cmake`, `make`, `ninja`, openttd's own build
@@ -492,11 +492,19 @@ curl -s http://192.168.178.71:4007/admin/backends | jq '.[] | {name,tier,current
 
 A headless test environment at `192.168.178.22` (pve3 / VMID 111) runs
 this fork through batteries of AI-vs-AI matches and files anomalies as
-`bug` items in the project backlog. Three modes:
+`bug` items in the project backlog. Four modes:
 
-- **Nightly soak** — auto-fires at 22:00 CEST, up to 60 matches.
+- **Nightly soak** — Windmill `f/homelab_ops/ottd_soak_nightly`, fires
+  22:00 Europe/Berlin daily. Rebuilds binary, recompiles NewGRF,
+  redeploys GS, runs up to 60 matches, escalates on failure.
 - **Ad-hoc batches** — `ottd-soak-batch submit --runs N --objective "..."`.
 - **Savegame replay** — `save-put` a `.sav`, then `submit --savegame NAME`.
+- **Config overlay / matrix** — `--config '{...}'` or `--config-matrix
+  file.json` to override any of the ~17 `mod/gs/config.nut` tunables
+  on a per-match basis. Per-match `match-summary.json` records the
+  effective config; results land in `soak_balance` Postgres for
+  SQL-driven A/B analysis. **This is the seam for combat-mechanic
+  tuning.** See `testing/soak-rig.md` §6.
 
 Skill: `.claude/skills/soak-rig/SKILL.md` (auto-loaded when relevant).
 Operator guide: `testing/soak-rig.md`.
@@ -507,9 +515,14 @@ Rules of thumb:
   the LLM judge.
 - For replay batches, the objective should reference the specific state
   in the save (e.g. "from this mid-stage-2 layout, look for X").
+- For matrix batches, give cells descriptive `name` fields — they're
+  the SQL `GROUP BY` key in `soak_balance`.
 - Items filed by the rig carry `source = ottd-soak/<run-ts>`. Triage
   with the normal `./scripts/backlog` workflow; reject false positives
   rather than leaving them in `proposed`.
+- Combat-balance constants belong in `mod/gs/config.nut`, not in
+  `mod/newgrf/warworks.nml`. The overlay cannot reach NewGRF
+  compile-time properties.
 
 ---
 
