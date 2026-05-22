@@ -1,21 +1,21 @@
-# Stage 1.4 — Offense mechanic + altitude multipliers
+# Stage 1.4 — Troops mechanic + altitude multipliers
 
-> Add **Offense** as a second front-line cargo. Outposts accept both
-> Defense and Offense. Offense is consumed each month (excess wasted)
+> Add **Troops** as a second front-line cargo. Outposts accept both
+> Materiel and Troops. Troops is consumed each month (excess wasted)
 > and extends the Outpost's territory radius via the sqrt-curve
-> formula from §11. Land the two altitude multipliers — Defense
-> absorption ×(1 + 0.05 × altitude_level) and Offense pulse
+> formula from §11. Land the two altitude multipliers — Materiel
+> absorption ×(1 + 0.05 × altitude_level) and Troops pulse
 > ×(1 + 0.10 × altitude_level) — alongside, both gated on
 > stockpile > 0. Update the industry-window display to show the
 > full radius formula including the altitude term wired in 1.2.
 >
 > **No enemy exists yet at this stage** — pressure projection (the
-> Offense → enemy Defense draining) is Stage 2.x work. At Stage 1.4
-> the player can still see Offense's effect because it extends their
+> Troops → enemy Materiel draining) is Stage 2.x work. At Stage 1.4
+> the player can still see Troops's effect because it extends their
 > own Outpost's radius, letting them "deploy forward" into neutral
 > territory. The two multipliers land here as live functions but stay
-> dormant until S2 wires the inputs (pressure for the Defense
-> multiplier, enemy-targeted pulses for the Offense multiplier).
+> dormant until S2 wires the inputs (pressure for the Materiel
+> multiplier, enemy-targeted pulses for the Troops multiplier).
 >
 > **Read first:**
 > - `CLAUDE.md` §13, §14
@@ -29,19 +29,19 @@
 > - `design/stage1.3_notes.md`
 >
 > **Stage 1.4 scope:**
-> - Define Offense cargo in NewGRF
-> - Outpost accepts both Defense and Offense
-> - Production callback drains Offense to 0 at month-end (excess
+> - Define Troops cargo in NewGRF
+> - Outpost accepts both Materiel and Troops
+> - Production callback drains Troops to 0 at month-end (excess
 >   wasted)
-> - GS reads month's Offense delivery and computes
+> - GS reads month's Troops delivery and computes
 >   `offensive_component = k × sqrt(delivered)`
 > - Altitude radius-bonus term from 1.2 stays in (no change needed);
 >   the full radius formula is now
 >   `defensive_component + offensive_component + (altitude_level if stockpile > 0 else 0)`
-> - Defense absorption multiplier `1 + 0.05 × altitude_level` —
+> - Materiel absorption multiplier `1 + 0.05 × altitude_level` —
 >   stockpile-gated; lands as live code, applied dormant (no
 >   pressure inputs until S2)
-> - Offense pulse multiplier `1 + 0.10 × altitude_level` —
+> - Troops pulse multiplier `1 + 0.10 × altitude_level` —
 >   stockpile-gated; lands as live code, applied dormant (no
 >   enemy targeting until S2)
 > - Industry window shows defensive component, offensive component,
@@ -68,33 +68,33 @@
       from the `defensive_component` plateau which scales linearly
       0→20 across stockpile 0→P×cap.
 
-## Phase 1 — Offense cargo definition
+## Phase 1 — Troops cargo definition
 
-- [ ] In `outpost.nml`, define a new cargo `OFFENSE`. Distinct
-      colour from Defense (recommend a yellow / orange). Same
-      class decisions as Defense.
-- [ ] Add OFFENSE to the Outpost's accepted-cargo list. Compile
+- [ ] In `warworks.nml`, define a new cargo `TRPS`. Distinct
+      colour from Materiel (recommend a yellow / orange). Same
+      class decisions as Materiel.
+- [ ] Add TRPS to the Outpost's accepted-cargo list. Compile
       and verify Outposts now accept both cargoes.
-- [ ] Provide a placeholder Offense source (same pragmatism as
-      Stage 1.2 used for Defense — recolour a vanilla industry or
-      use a refit hack). Real Offense Factory chain lands in
+- [ ] Provide a placeholder Troops source (same pragmatism as
+      Stage 1.2 used for Materiel — recolour a vanilla industry or
+      use a refit hack). Real Troops source (Barracks) lands in
       Stage 1.5.
 
-## Phase 2 — End-of-month draining (Offense)
+## Phase 2 — End-of-month draining (Troops)
 
-The rule: whatever Offense was delivered during month N is
+The rule: whatever Troops was delivered during month N is
 consumed at month-end. Excess is wasted (nothing carries over).
 
-- [ ] In `outpost.nml`, set the production callback's
-      `subtract_input[OFFENSE]` to equal the current `waiting`
-      for OFFENSE — i.e. drain to zero each monthly tick. Verify
-      in-game that after a monthly tick the Offense stockpile
+- [ ] In `warworks.nml`, set the production callback's
+      `subtract_input[TRPS]` to equal the current `waiting`
+      for TRPS — i.e. drain to zero each monthly tick. Verify
+      in-game that after a monthly tick the Troops stockpile
       shows zero regardless of how much was delivered.
 - [ ] In `mod/gs/main.nut`, BEFORE the drain fires, read the
-      month's Offense via `GetStockpiledCargo(industry, OFFENSE)`.
+      month's Troops via `GetStockpiledCargo(industry, TRPS)`.
       Cache this per-Outpost as `last_month_offense`. This is the
       value the radius formula will use NEXT month.
-- [ ] Confirm the cap-less Offense behaviour from §11
+- [ ] Confirm the cap-less Troops behaviour from §11
       (`cargoes.offense.per_outpost_monthly_cap: NONE`): no
       maximum monthly delivery, no clamp, no waste-at-cap
       mid-month. The drain fires once at month-end and resets to
@@ -102,27 +102,27 @@ consumed at month-end. Excess is wasted (nothing carries over).
 
 ## Phase 3 — Offensive component of radius
 
-- [ ] Add knob `radius_offense_k` in the GS, default 1.0.
+- [ ] Add knob `radius_offense_k` in the GS, default 0.1 (current tuning; explicit playtest knob — important lever but must not be overpowered).
 - [ ] In the monthly radius recomputation, extend the formula
       from Stage 1.2's `defensive_component + altitude_term`:
   - `defensive_component = 20 × min(1, stockpile_defense / (P × cap))` (from 1.2)
   - `offensive_component = floor(k × sqrt(last_month_offense))`
   - `altitude_term = altitude_level if stockpile_defense > 0 else 0` (from 1.2)
   - `radius = defensive_component + offensive_component + altitude_term`
-- [ ] Apply the timing rule: Offense delivered in month N affects
-      radius in month N+1. Defense affects radius immediately
+- [ ] Apply the timing rule: Troops delivered in month N affects
+      radius in month N+1. Materiel affects radius immediately
       (already the case from Stage 1.2). Altitude bonus refreshes
       monthly from current stockpile state (gated on
       stockpile > 0; from 1.2).
-- [ ] Test by delivering varying amounts of Offense to a single
+- [ ] Test by delivering varying amounts of Troops to a single
       Outpost over several months. Confirm the radius grows the
       month AFTER the delivery.
 
 ## Phase 4 — Altitude multipliers (dormant code)
 
 Both multipliers land here as live GS functions. They are applied
-to game state that arrives in Stage 2.x (Defense absorption
-against pressure; Offense pulse magnitude against enemy targets).
+to game state that arrives in Stage 2.x (Materiel absorption
+against pressure; Troops pulse magnitude against enemy targets).
 At Stage 1.4 the inputs are zero — no pressure, no enemy pulse —
 so the multipliers compute correctly but multiply zero. Implement
 them now so 1.4 freezes the formulas; S2 wires the inputs.
@@ -137,7 +137,7 @@ them now so 1.4 freezes the formulas; S2 wires the inputs.
         knob, default 0.05.
 - [ ] Add helper `OffensePulseMultiplier(outpost)`:
       - If `stockpile_defense <= 0`: return 1.0 (no bonus — the
-        gate is Defense stockpile, not Offense delivery, per §11
+        gate is Materiel stockpile, not Troops delivery, per §11
         `alive_threshold`).
       - Else: return `1.0 + 0.10 × altitude_level`.
       - Example: altitude 5 stocked → 1.5.
@@ -146,8 +146,8 @@ them now so 1.4 freezes the formulas; S2 wires the inputs.
         knob, default 0.10.
 - [ ] Annotate both helpers with comments noting that they are
       called dormant in 1.4 — the inputs they scale are zero in
-      single-player. Stage 2.x will plug pressure into Defense
-      absorption and enemy-targeted pulse magnitude into Offense
+      single-player. Stage 2.x will plug pressure into Materiel
+      absorption and enemy-targeted pulse magnitude into Troops
       pulse, at which point these helpers light up.
 - [ ] No new in-game test for Phase 4 beyond verifying the
       helpers return correct values from a throwaway test fixture
@@ -163,19 +163,19 @@ multiplier values (even though they're dormant — they're useful
 diagnostic clarity for the player on hilltop Outposts).
 
 - [ ] Update `CBID_INDUSTRY_WINDOW_MORE_TEXT` to show:
-      - Defense stockpile: X / Y (Z%)
-      - Defense radius component: D tiles
-      - Offense delivered this month: O units
-      - Predicted Offense radius next month: floor(k × sqrt(O)) tiles
+      - Materiel stockpile: X / Y (Z%)
+      - Materiel radius component: D tiles
+      - Troops delivered this month: O units
+      - Predicted Troops radius next month: floor(k × sqrt(O)) tiles
       - Altitude: A (footprint corner height H)
       - Altitude radius bonus: +A tiles (active iff stockpile > 0)
       - Total predicted radius next month: D + floor(k × sqrt(O)) + A
       - Current radius (effective this month): the value
         computed from this month's defensive component + LAST
         month's offensive component + altitude term
-      - Defense absorption multiplier: 1 + 0.05 × A
+      - Materiel absorption multiplier: 1 + 0.05 × A
         = M_def (dormant until S2)
-      - Offense pulse multiplier: 1 + 0.10 × A = M_off
+      - Troops pulse multiplier: 1 + 0.10 × A = M_off
         (dormant until S2)
 - [ ] At minimum, the player must be able to read:
       - what they delivered this month,
@@ -187,28 +187,28 @@ diagnostic clarity for the player on hilltop Outposts).
 
 ## Phase 6 — Playtest the curve
 
-- [ ] Sandbox: starter Outpost with full Defense at altitude 0.
-      Deliver different amounts of Offense over a few months.
+- [ ] Sandbox: starter Outpost with full Materiel at altitude 0.
+      Deliver different amounts of Troops over a few months.
       Watch the radius grow per the sqrt curve.
 - [ ] Specifically check:
-  - Does k=1.0 feel right? At 100 Offense → +10 tiles. At 400 →
-    +20. At 900 → +30. Does the curve reward investment
+  - Does k=0.1 feel right? At 100 Troops → +1 tile. At 400 →
+    +2. At 900 → +3, 2500 → +5. Does the curve reward investment
     proportionally to player effort?
   - Is the one-month delay readable? Players who deliver
-    Offense expecting immediate effect will be confused. Watch
+    Troops expecting immediate effect will be confused. Watch
     the UX.
-  - Test the edge: deliver 0 Offense for a month. Radius drops
+  - Test the edge: deliver 0 Troops for a month. Radius drops
     back to the defensive component + altitude term only. Is
     that visible enough as feedback?
 - [ ] Re-test the altitude radius bonus from 1.2 now that
-      Offense is in the mix:
+      Troops is in the mix:
   - Build a high-altitude Outpost (post-Stage-1.3 the player
     can terraform to height 5+ and fund there). Confirm
     `radius = defensive + offensive + altitude` when stocked.
-  - Drain Defense to zero. Confirm `radius = offensive` only
+  - Drain Materiel to zero. Confirm `radius = offensive` only
     (the altitude term drops out per the stockpile gate, even
     though the Outpost building remains).
-  - Re-deliver one unit of Defense. Confirm the altitude term
+  - Re-deliver one unit of Materiel. Confirm the altitude term
     re-appears immediately on the next monthly tick (the
     `alive_threshold` cliff at stockpile > 0).
 - [ ] Note findings in `design/stage1.4_notes.md`.
@@ -230,9 +230,9 @@ diagnostic clarity for the player on hilltop Outposts).
 
 | Doc / file | Why |
 |---|---|
-| `design/concept.md` §11 | Radius formula (with altitude), Offense semantics, altitude multipliers |
+| `design/concept.md` §11 | Radius formula (with altitude), Troops semantics, altitude multipliers |
 | `design/concept.compressed.md` | `cargoes.offense`, `offensive_component`, `altitude_bonus` keys |
-| `design/stage1.2_tasks.md` | Defense component + altitude radius-bonus prototype |
+| `design/stage1.2_tasks.md` | Materiel component + altitude radius-bonus prototype |
 | `design/stage1.3_tasks.md` | Vanilla fund flow, flat-3×3 slope check (precondition for altitude play) |
 | `src/newgrf_industries.cpp` | Production callback per-cargo `subtract_input` |
 | `src/script/api/script_industry.hpp` | Cargo getters |
@@ -240,11 +240,11 @@ diagnostic clarity for the player on hilltop Outposts).
 
 ## Out of scope for Stage 1.4
 
-- Offense → enemy Defense pressure projection (Stage 2.x — wires
-  the Defense absorption multiplier from Phase 4)
-- Enemy-targeted pulse magnitude (Stage 2.x — wires the Offense
+- Troops → enemy Materiel pressure projection (Stage 2.x — wires
+  the Materiel absorption multiplier from Phase 4)
+- Enemy-targeted pulse magnitude (Stage 2.x — wires the Troops
   pulse multiplier from Phase 4)
 - Targeting modes (Stage 2.3)
 - Sign labels with targeting display (Stage 2.3)
-- Real Offense Factory chain (Stage 1.5)
+- Real Troops production chain — Barracks (Stage 1.5)
 - Anything that depends on a second company (Stage 2.x)
