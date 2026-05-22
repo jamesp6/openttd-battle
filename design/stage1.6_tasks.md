@@ -59,7 +59,7 @@
 
 ## Phase 1 — HQ Construction Site NewGRF object
 
-- [ ] In `outpost.nml` (or a new `hq_relocation.nml` file if the
+- [ ] In `warworks.nml` (or a new `hq_relocation.nml` file if the
       spec grows), define a new NewGRF object type
       `HQConstructionSite`:
       - Footprint matches the vanilla HQ (4×4 in OpenTTD; verify).
