@@ -1,15 +1,16 @@
 ##grflangid 0x01
 ##plural 0
 
-STR_GRF_NAME            :Battle mod — Outpost (Stage 1.4)
-STR_GRF_DESC            :Stage 1.4 Outpost industry. Player-fundable on a flat 3×3 pad; accepts Materiel (Defense) and Troops (Offense); continuous radius derived from stockpile, monthly Troops delivery and altitude. Companion Game Script required.
+STR_GRF_NAME            :Battle mod — Warworks (Stage 1.5)
+STR_GRF_DESC            :Stage 1.5 military production chain. Outpost (player-fundable territory anchor); Munitions Works (vanilla inputs → Materiel); Barracks (Materiel + Civilians → Troops). Civilians = relabelled Passengers. Companion Game Script required.
 STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
 
 STR_IND_OUTPOST         :Outpost
 STR_STATION_OUTPOST     :{STRING} Outpost
 
-STR_IND_MIL_SUPPLY_PLANT :Munitions Factory
+STR_IND_MIL_SUPPLY_PLANT :Munitions Works
 STR_STATION_MIL_SUPPLY  :{STRING} Munitions Works
+STR_MUNI_MORE_TEXT      :{BLACK}Converts inputs to Materiel on delivery:{}    Steel: x{COMMA}{}    Goods, Gold: x{COMMA}{}    Coal, Oil, Iron Ore, Grain, Livestock, Wood: x{COMMA}
 
 STR_IND_TEST_MATE_PLANT :[TEST] Materiel Cheat Plant
 STR_STATION_TEST_MATE   :{STRING} TEST Cheat Plant
@@ -17,11 +18,28 @@ STR_STATION_TEST_MATE   :{STRING} TEST Cheat Plant
 STR_IND_TEST_TRPS_PLANT :[TEST] Troops Cheat Plant
 STR_STATION_TEST_TRPS   :{STRING} TEST Troops Plant
 
+STR_IND_TEST_COAL_SRC   :[TEST] Coal Source
+STR_STATION_TEST_COAL_SRC :{STRING} TEST Coal Source
+
+STR_IND_TEST_SUPPLY_SRC :[TEST] Supply Source
+STR_STATION_TEST_SUPPLY_SRC :{STRING} TEST Supply Source
+
+STR_IND_BARRACKS        :Barracks
+STR_STATION_BARRACKS    :{STRING} Barracks
+STR_BARRACKS_MORE_TEXT  :{BLACK}Materiel in store: {COMMA} / 1000{}Civilians convert to Troops on arrival, up to the Materiel in store.{}Surplus Civilians are lost.
+
 STR_CARGO_NAME_MATE     :Materiel
 STR_CARGO_UNIT_MATE     :{COMMA}{NBSP}ton{P "" s} of materiel
 STR_CARGO_ABBR_MATE     :Mat
 STR_CARGO_UNITS_MATE    :{COMMA}{NBSP}ton{P "" s} of materiel{SILVER}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}
 STR_CARGO_ITEMS_MATE    :{COMMA}{NBSP}ton{P "" s} of materiel{SILVER}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}
+
+STR_CARGO_NAME_CIV      :Civilians
+STR_CARGO_UNIT_CIV      :{COMMA}{NBSP}{P civilian civilians}
+STR_CARGO_ABBR_CIV      :Civ
+
+STR_CARGO_NAME_GOLD     :Gold
+STR_CARGO_ABBR_GOLD     :Au
 
 STR_CARGO_NAME_TRPS     :Troops
 STR_CARGO_UNIT_TRPS     :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment

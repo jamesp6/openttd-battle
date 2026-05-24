@@ -5,8 +5,8 @@
  * recommended setup for testing), the changes apply next launch.
  *
  * If running from a tar, rebuild and reinstall first:
- *     cd mod/gs && tar -cf ../build/outpost_gs.tar *.nut
- *     cp mod/build/outpost_gs.tar ~/Documents/OpenTTD/game/
+ *     cd mod/gs && tar -cf ../build/warworks_gs.tar *.nut
+ *     cp mod/build/warworks_gs.tar ~/Documents/OpenTTD/game/
  *
  * OpenTTD must be fully restarted to pick up changes. New values
  * apply at the next new game.
@@ -14,9 +14,9 @@
  * --- What is tunable here ---
  * Anything in this table is runtime / GS-controlled. Values that
  * live in the NewGRF (compile-time) are noted below for reference
- * but cannot be edited here — see mod/newgrf/outpost.nml.
+ * but cannot be edited here — see mod/newgrf/warworks.nml.
  *
- * --- What lives in outpost.nml (recompile-only) ---
+ * --- What lives in warworks.nml (recompile-only) ---
  *   fund_cost_multiplier  : Outpost fund price. Currently 0 (free).
  *   substitute            : Industry visual template (Factory).
  *   life_type             : IND_LIFE_TYPE_PROCESSING (no auto-close).
@@ -37,6 +37,32 @@ Config <- {
     // supply chains under continuous radius eat budget faster than
     // the Stage 1.0/1.1 fixed-radius prototype.
     starter_cash_bonus = 100000000,
+
+    // ---------------------------------------------------------------
+    // Post-gen starter setup (Stage 1.5 Phase 5)
+    // ---------------------------------------------------------------
+    //
+    // At match start the GS runs a one-shot pass at each of the four
+    // map corners (where companies begin) and:
+    //   1. guarantees raw-resource coverage — at least one producer of
+    //      each of the six Munitions Works inputs (Coal, Oil, Iron Ore,
+    //      Grain, Livestock, Wood) within resource_radius tiles of the
+    //      corner, funding missing vanilla industries via
+    //      GSIndustryType.BuildIndustry;
+    //   2. pre-places one Munitions Works and one Barracks near the
+    //      corner so each company has a working chain end-point.
+    //
+    // Anchored on map corners rather than the HQ because no HQ exists
+    // at match start (concept §11 "HQ in their corner" — the corner is
+    // the anchor).
+    resource_radius       = 40,   // Chebyshev tiles from the corner (40-tile square)
+    // Player-funded Munitions Works / Barracks cost (the GS-placed corner
+    // starters are free). Charged GS-side on industry open.
+    facility_build_cost   = 500000,
+    starter_corner_margin = 24,   // corner anchor inset from map edges
+    // Vanilla cargo labels the Munitions Works consumes and the GS
+    // guarantees coverage for. Wood = vanilla "Lumber"/timber.
+    munitions_raw_labels  = ["COAL", "OIL_", "IORE", "GRAI", "LVST", "WOOD"],
 
     // ---------------------------------------------------------------
     // Outpost build cost (Stage 1.3)
@@ -122,7 +148,7 @@ Config <- {
     // garrison) — same gate as the altitude bonus.
     //
     // NOTE: this k is duplicated as a sqrt-free threshold ladder in
-    // mod/newgrf/outpost.nml (sw_outpost_more_text). Change both.
+    // mod/newgrf/warworks.nml (sw_outpost_more_text). Change both.
     radius_offense_k = 0.1,
 
     // Altitude multiplier coefficients (Stage 1.4 Phase 4). Both
@@ -171,7 +197,7 @@ Config <- {
     // enforcement runs (no demolition, no depletion checks). Lets the
     // player set up an Outpost and supply line without being killed
     // by the rules before they understand them.
-    grace_months = 6,
+    grace_months = 9,
 
     // ---------------------------------------------------------------
     // Victory

@@ -1,6 +1,8 @@
 /*
- * outpost.nml — Outpost industry.
+ * warworks.nml — Battle mod NewGRF content pack: cargoes, the Outpost
+ * industry, the military supply chain (Stage 1.5), and rolling stock.
  *
+ * --- Outpost industry ---
  * Stage 1.1 (Phase 1 — 3×3 expansion):
  *   - 3×3 footprint: tower in the centre tile, 8 perimeter "supply"
  *     tiles around it.
@@ -28,8 +30,16 @@ grf {
     name:                   string(STR_GRF_NAME);
     desc:                   string(STR_GRF_DESC);
     url:                    string(STR_GRF_URL);
-    version:                7;
+    version:                8;
     min_compatible_version: 7;
+
+    /* NOTE: conversion ratios are NOT NewGRF parameters. NML def_value
+     * only seeds the GUI; a GRF loaded without explicit config reads its
+     * parameters as 0 at runtime, which silently zeroed all production.
+     * The §11 ratios are locked, so they are hardcoded in the produce
+     * callbacks (Munitions Works raw 1 / Goods+Gold 2 / Steel 4;
+     * Barracks 1). Revisit only if runtime-tunable ratios are needed
+     * (would require reading params with a 0-guard / fallback). */
 }
 
 /* Cargo table.
@@ -43,7 +53,46 @@ grf {
  * OpenTTD assigns the real global cargo id at runtime based on the
  * full set of active cargos. */
 cargotable {
-    MATE, TRPS
+    /* Mod cargoes + relabelled Passengers. */
+    MATE, TRPS, PASS,
+    /* Vanilla Munitions Works inputs (temperate labels). Listed so
+     * incoming_cargo_waiting(<label>) resolves in the production
+     * callback. They map to the base set's cargoes by label. */
+    COAL, OIL_, IORE, GRAI, LVST, WOOD, GOOD, STEL, VALU
+}
+
+/* ── Cargo: Civilians (relabelled Passengers) ──────────────────
+ *
+ * §11 lock: the Barracks consumes "Civilians" — the vanilla
+ * Passengers cargo (label PASS, bitnum 0) renamed. We override ONLY
+ * the display strings; class, refit, payment curve, weight, sprite
+ * and town production are left to the base set so towns still produce
+ * it and vanilla passenger coaches still carry it. No new cargo class.
+ */
+item (FEAT_CARGOS, civ, 0) {
+    property {
+        number:             0;            /* passengers bitnum + slot 0 = relabel in place */
+        cargo_label:        "PASS";
+        type_name:          string(STR_CARGO_NAME_CIV);
+        unit_name:          string(STR_CARGO_UNIT_CIV);
+        type_abbreviation:  string(STR_CARGO_ABBR_CIV);
+    }
+}
+
+/* ── Cargo: Gold (relabelled Valuables) ────────────────────────
+ *
+ * The §11 chain treats "Gold" as a goods-tier (×2) Munitions Works
+ * input. It is the vanilla Valuables cargo (label VALU, bitnum 10,
+ * temperate slot 10) renamed — display name only, like Civilians.
+ * Class / payment / unit ("bags") left to the base set.
+ */
+item (FEAT_CARGOS, gold, 10) {
+    property {
+        number:             10;           /* valuables bitnum + temperate slot 10 = relabel in place */
+        cargo_label:        "VALU";
+        type_name:          string(STR_CARGO_NAME_GOLD);
+        type_abbreviation:  string(STR_CARGO_ABBR_GOLD);
+    }
 }
 
 /* ── Cargo: Military Supplies (MATE) ───────────────────────────
@@ -60,9 +109,9 @@ cargotable {
  * Numeric tunables (weight, price_factor, penalty curves) cribbed
  * from vanilla Goods — close enough for Stage 1.2 playtest.
  */
-item (FEAT_CARGOS, mate, 0) {
+item (FEAT_CARGOS, mate, 12) {
     property {
-        number:                     31;      /* unused vanilla slot */
+        number:                     31;      /* unused vanilla bitnum; slot 12 = free (temperate uses 0-11) */
         type_name:                  string(STR_CARGO_NAME_MATE);
         unit_name:                  string(STR_CARGO_UNIT_MATE);
         type_abbreviation:          string(STR_CARGO_ABBR_MATE);
@@ -110,9 +159,9 @@ item (FEAT_CARGOS, mate, 0) {
  * for the station / payment lists. Reuses the vanilla passenger
  * cargo icon as a placeholder.
  */
-item (FEAT_CARGOS, trps, 1) {
+item (FEAT_CARGOS, trps, 13) {
     property {
-        number:                     32;      /* unused vanilla slot */
+        number:                     30;      /* free bitnum (<=31); slot 13 = free */
         type_name:                  string(STR_CARGO_NAME_TRPS);
         unit_name:                  string(STR_CARGO_UNIT_TRPS);
         type_abbreviation:          string(STR_CARGO_ABBR_TRPS);
@@ -170,6 +219,10 @@ spriteset (spr_hut_full, "sprites/outpost.png") {
 }
 spriteset (spr_hut_empty, "sprites/outpost.png") {
     [188, 41, 57, 38, -28, -7, WHITE]
+}
+/* Mirrored closed-door hut (Barracks far row, Stage 1.5). */
+spriteset (spr_hut_full_mirror, "sprites/outpost.png") {
+    [249, 41, 57, 38, -28, -7, WHITE]
 }
 
 /* ── Tower (centre tile) ──────────────────────────────────────
@@ -807,38 +860,101 @@ item (FEAT_INDUSTRIES, outpost) {
     }
 }
 
-/* ── Military Supplies Plant ───────────────────────────────────
+/* ── Munitions Works ───────────────────────────────────────────
  *
- * Stage 1.2 placeholder source of Military Supplies (MATE). Produces
- * from nothing — no input cargos. Stage 1.5 will replace this with a
- * proper production chain (Iron Ore + Coal → Steel → Military
- * Supplies, or similar).
- *
- * Spawn rules:
- *   - prob_map_gen = 8: lands on the map at world-gen, roughly one
- *     per generic Factory's footprint. The GS additionally guarantees
- *     one plant near the player's HQ at company-creation time so a
- *     supply source is always within rail-build range.
- *   - prob_in_game = 4: appears via the random-funding ticker too.
- *   - fund_cost_multiplier = 100: roughly the same fund cost as a
- *     vanilla Factory; cheap enough that the player can hand-place
- *     extras during Stage 1.2 playtest.
- *
- * Output rate: produce_256_ticks fires ~8 times per game month. We
- * emit 8 MATE per fire, so roughly 64 MATE per month per plant —
- * enough to keep one Outpost just above its monthly absorption with
- * a single dedicated train, multiple Outposts requiring multiple
- * plants or longer trains. Tune in Phase 5 playtest.
+ * §11 Materiel production chain. Converts eight vanilla input cargoes
+ * directly into Materiel (MATE) — see the per-delivery production
+ * callback below. Hand-placed only (prob_map_gen = 0): the GS
+ * pre-places one near each HQ and players fund extras. The internal
+ * NML id stays `military_supplies_plant` (its Stage 1.2 origin) to
+ * avoid a savegame-affecting industry-id churn; the displayed name is
+ * "Munitions Works".
  */
 
-produce (produce_mil_supply,
-    [],
-    [MATE: 8;],
+/* Munitions Works production — §11 LOCKED.
+ *
+ * Immediate, per-delivery, stateless conversion. The
+ * produce_cargo_arrival callback fires on every cargo delivery; this
+ * block consumes ALL currently-waiting input of each accepted cargo
+ * and adds the converted Materiel to the output stockpile:
+ *
+ *   Raw   (Coal, Oil, Iron Ore, Grain, Livestock, Wood) → ×param_ratio_raw
+ *   Goods                                                → ×param_ratio_goods
+ *   Steel                                                → ×param_ratio_steel
+ *
+ * Ratios are NewGRF parameters (defaults 1 / 2 / 4). No time-window,
+ * no batching: clearing waiting input on every arrival makes the
+ * conversion effectively per-delivery.
+ */
+produce (produce_munitions,
+    [
+        COAL: incoming_cargo_waiting("COAL");
+        OIL_: incoming_cargo_waiting("OIL_");
+        IORE: incoming_cargo_waiting("IORE");
+        GRAI: incoming_cargo_waiting("GRAI");
+        LVST: incoming_cargo_waiting("LVST");
+        WOOD: incoming_cargo_waiting("WOOD");
+        GOOD: incoming_cargo_waiting("GOOD");
+        STEL: incoming_cargo_waiting("STEL");
+        VALU: incoming_cargo_waiting("VALU");
+    ],
+    [
+        /* Ratios are hardcoded (raw 1 / Goods+Gold 2 / Steel 4). They were
+         * NewGRF parameters, but def_value only applies in the GUI — a GRF
+         * loaded without explicit config reads parameters as 0, which
+         * silently zeroed all conversion. Locked values, so hardcode. */
+        MATE: (incoming_cargo_waiting("COAL") + incoming_cargo_waiting("OIL_")
+             + incoming_cargo_waiting("IORE") + incoming_cargo_waiting("GRAI")
+             + incoming_cargo_waiting("LVST") + incoming_cargo_waiting("WOOD")) * 1
+             + (incoming_cargo_waiting("GOOD") + incoming_cargo_waiting("VALU")) * 2
+             + incoming_cargo_waiting("STEL") * 4;
+    ],
     0
 )
 
 switch (FEAT_INDUSTRIES, SELF, mil_supply_location_ok, 1) {
     return CB_RESULT_LOCATION_ALLOW;
+}
+
+/* Industry-window text: conversion ratios per input group. Reads the
+ * three ratio parameters into the engine more-text register stack
+ * (0x100+), consumed by the {COMMA} args in STR_MUNI_MORE_TEXT. */
+switch (FEAT_INDUSTRIES, SELF, sw_muni_more_text,
+    [
+        STORE_TEMP(4, 0x100),   /* Steel ratio */
+        STORE_TEMP(2, 0x101),   /* Goods + Gold ratio */
+        STORE_TEMP(1, 0x102),   /* raw ratio */
+    ]) {
+    return string(STR_MUNI_MORE_TEXT);
+}
+
+/* Munitions Works tile — accepts ALL eight inputs. Station acceptance
+ * is derived from the industry's TILES, so the bare substitute Factory
+ * tiles (which accept only grain/livestock/steel) were the reason
+ * deliveries of coal/oil/etc. were rejected. This custom tile fixes
+ * that; placeholder crates visual (real art = Stage 5). */
+spritelayout sl_muniworks {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_crates;
+        xoffset: 2;  yoffset: 2;  zoffset: 0;
+        xextent: 12; yextent: 12; zextent: 16;
+    }
+}
+item (FEAT_INDUSTRYTILES, muniworks_tile) {
+    property {
+        substitute:      0x07;
+        accepted_cargos: [[COAL, 8], [OIL_, 8], [IORE, 8], [GRAI, 8],
+                          [LVST, 8], [WOOD, 8], [GOOD, 8], [STEL, 8],
+                          [VALU, 8]];
+    }
+    graphics { default: sl_muniworks; }
+}
+tilelayout muniworks_layout {
+    0, 0: muniworks_tile;
+    1, 0: muniworks_tile;
+    0, 1: muniworks_tile;
+    1, 1: muniworks_tile;
 }
 
 item (FEAT_INDUSTRIES, military_supplies_plant) {
@@ -847,15 +963,32 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
         name:                 string(STR_IND_MIL_SUPPLY_PLANT);
         nearby_station_name:  string(STR_STATION_MIL_SUPPLY);
 
+        /* Accept the eight vanilla inputs; produce Materiel. Base
+         * produce rate 0 — the per-delivery callback supplies the
+         * actual output. */
         cargo_types: [
-            produce_cargo("MATE", 8),
+            accept_cargo("COAL"),
+            accept_cargo("OIL_"),
+            accept_cargo("IORE"),
+            accept_cargo("GRAI"),
+            accept_cargo("LVST"),
+            accept_cargo("WOOD"),
+            accept_cargo("GOOD"),
+            accept_cargo("STEL"),
+            accept_cargo("VALU"),
+            produce_cargo("MATE", 0),
         ];
+
+        layouts: [muniworks_layout];
 
         life_type:            IND_LIFE_TYPE_PROCESSING;
 
-        prob_in_game:         4;
-        prob_map_gen:         8;
-        fund_cost_multiplier: 100;
+        /* Hand-placed only: never spawns at world-gen (§11). The GS
+         * pre-places one near each HQ; players fund extras. */
+        prob_in_game:         1;
+        prob_map_gen:         0;
+        fund_cost_multiplier: 0;      /* free at dialog; GS charges £500k for
+                                         player-funded ones (starter is free) */
 
         map_colour:           88;     /* olive-khaki, matches MATE */
 
@@ -863,10 +996,12 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
     }
 
     graphics {
-        produce_256_ticks: produce_mil_supply;
-        location_check:    mil_supply_location_ok;
+        produce_cargo_arrival: produce_munitions;
+        location_check:        mil_supply_location_ok;
+        extra_text_industry:   sw_muni_more_text;
     }
 }
+
 
 /* ════════════════════════════════════════════════════════════════
  * TEST INDUSTRY — REMOVE BEFORE SHIPPING
@@ -985,10 +1120,266 @@ item (FEAT_INDUSTRIES, test_trps_cheat_plant) {
         location_check:    test_trps_plant_location_ok;
     }
 }
+
+/* [TEST] Coal Source — used by the s1.5_conversion_coal scripted test
+ * to feed a known input into a Munitions Works without standing up a
+ * vanilla Coal Mine (which has terrain/placement constraints). Place-
+ * anywhere (location ALLOW), EXTRACTIVE, outputs COAL. Remove with the
+ * rest of the test harness (backlog #64). */
+produce (produce_test_coal_src,
+    [],
+    [COAL: 255;],
+    0
+)
+
+switch (FEAT_INDUSTRIES, SELF, test_coal_src_location_ok, 1) {
+    return CB_RESULT_LOCATION_ALLOW;
+}
+
+item (FEAT_INDUSTRIES, test_coal_source) {
+    property {
+        substitute:           INDUSTRYTYPE_STEEL_MILL;
+        name:                 string(STR_IND_TEST_COAL_SRC);
+        nearby_station_name:  string(STR_STATION_TEST_COAL_SRC);
+
+        cargo_types: [
+            produce_cargo("COAL", 255),
+        ];
+
+        life_type:            IND_LIFE_TYPE_EXTRACTIVE;
+
+        prob_in_game:         1;
+        prob_map_gen:         0;
+        fund_cost_multiplier: 0;
+
+        map_colour:           1;      /* dark — test article */
+
+        conflicting_ind_types: [];
+    }
+
+    graphics {
+        produce_256_ticks: produce_test_coal_src;
+        location_check:    test_coal_src_location_ok;
+    }
+}
+
+/* [TEST] Supply Source — feeds the s1.5_barracks scripted test. Produces
+ * BOTH Materiel and Civilians from one industry so a single train (one
+ * Materiel wagon + one passenger coach) can deliver both inputs to a
+ * Barracks. Materiel-heavy so the Barracks stockpile climbs to its 1000
+ * cap (storage test) while Civilians drive conversion (Troops test).
+ * Place-anywhere, EXTRACTIVE. Remove with the test harness (backlog #64). */
+produce (produce_test_supply_src,
+    [],
+    [MATE: 255; PASS: 5;],   /* Materiel-heavy: the reserve outpaces the
+                                trickle of Civilians and climbs to the cap. */
+    0
+)
+
+switch (FEAT_INDUSTRIES, SELF, test_supply_src_location_ok, 1) {
+    return CB_RESULT_LOCATION_ALLOW;
+}
+
+item (FEAT_INDUSTRIES, test_supply_source) {
+    property {
+        substitute:           INDUSTRYTYPE_STEEL_MILL;
+        name:                 string(STR_IND_TEST_SUPPLY_SRC);
+        nearby_station_name:  string(STR_STATION_TEST_SUPPLY_SRC);
+
+        cargo_types: [
+            produce_cargo("MATE", 255),
+            produce_cargo("PASS", 5),
+        ];
+
+        life_type:            IND_LIFE_TYPE_EXTRACTIVE;
+
+        prob_in_game:         1;
+        prob_map_gen:         0;
+        fund_cost_multiplier: 0;
+
+        map_colour:           1;      /* dark — test article */
+
+        conflicting_ind_types: [];
+    }
+
+    graphics {
+        produce_256_ticks: produce_test_supply_src;
+        location_check:    test_supply_src_location_ok;
+    }
+}
 /* ════════════════════════════════════════════════════════════════
  * END TEST INDUSTRY
  * ════════════════════════════════════════════════════════════════
  */
+
+
+/* ════════════════════════════════════════════════════════════════
+ * BARRACKS — Troops production chain (§11 LOCKED)
+ *
+ * Accepts Materiel (MATE) + Civilians (PASS, relabelled Passengers),
+ * both required, and produces Troops (TRPS). 3×4 footprint: two rows
+ * of four closed-door Nissen huts (reused from the Outpost) facing a
+ * central green-grass parade ground. The far row uses the mirrored
+ * hut sprite so both rows' doors face the parade.
+ *
+ *   row y=0 : 4 huts  (spr_hut_full)
+ *   row y=1 : 4 grass parade tiles
+ *   row y=2 : 4 huts  (spr_hut_full_mirror)
+ *
+ * Hand-placed only (prob_map_gen = 0). Production is per-delivery and
+ * gated on BOTH inputs (min of the two waiting stockpiles), so no
+ * Materiel → no Troops and no Civilians → no Troops.
+ * ════════════════════════════════════════════════════════════════
+ */
+
+/* Grass parade ground (no building). 3981 = SPR_FLAT_GRASS_TILE. */
+spritelayout sl_barracks_parade {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+}
+spritelayout sl_barracks_hut_a {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_hut_full_mirror;
+        xoffset: 1;  yoffset: 1;  zoffset: 0;
+        xextent: 14; yextent: 14; zextent: 24;
+    }
+}
+spritelayout sl_barracks_hut_b {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_hut_full_mirror;
+        xoffset: 1;  yoffset: 1;  zoffset: 0;
+        xextent: 14; yextent: 14; zextent: 24;
+    }
+}
+
+item (FEAT_INDUSTRYTILES, barracks_hut_a) {
+    property {
+        substitute:      0x07;
+        accepted_cargos: [[MATE, 8], [PASS, 8]];
+    }
+    graphics { default: sl_barracks_hut_a; }
+}
+item (FEAT_INDUSTRYTILES, barracks_hut_b) {
+    property {
+        substitute:      0x07;
+        accepted_cargos: [[MATE, 8], [PASS, 8]];
+    }
+    graphics { default: sl_barracks_hut_b; }
+}
+item (FEAT_INDUSTRYTILES, barracks_parade) {
+    property {
+        substitute:      0x07;
+        accepted_cargos: [[MATE, 8], [PASS, 8]];
+    }
+    graphics { default: sl_barracks_parade; }
+}
+
+tilelayout barracks_layout {
+    0, 0: barracks_hut_a;
+    1, 0: barracks_hut_a;
+    2, 0: barracks_hut_a;
+    3, 0: barracks_hut_a;
+    0, 1: barracks_parade;
+    1, 1: barracks_parade;
+    2, 1: barracks_parade;
+    3, 1: barracks_parade;
+    0, 2: barracks_hut_b;
+    1, 2: barracks_hut_b;
+    2, 2: barracks_hut_b;
+    3, 2: barracks_hut_b;
+}
+
+/* Barracks conversion (§11 — Materiel-reserve model):
+ *   - Materiel STOCKPILES here, capped at 1000. It persists in the input
+ *     waiting buffer between deliveries; Materiel delivered beyond the cap
+ *     is wasted on arrival.
+ *   - Civilians are NEVER stockpiled. On each delivery every Civilian is
+ *     consumed; each one matched against 1 stockpiled Materiel makes 1
+ *     Troop. Civilians beyond the available Materiel are wasted.
+ * Fires on every cargo arrival (produce_cargo_arrival). icw("MATE") is the
+ * live stockpile; icw("PASS") is the Civilians that just arrived.
+ *   troops   = min(stock, civilians)
+ *   overflow = max(0, stock - troops - 1000)         (excess above the cap)
+ *   drain MATE = troops + overflow ; drain PASS = all ; produce TRPS = troops
+ */
+/* Snapshot the inputs ONCE (M = Materiel reserve incl. this delivery, C =
+ * Civilians) before any drain, so the subtract/produce expressions all see
+ * the same pre-drain values. Inlining repeated incoming_cargo_waiting reads
+ * across the subtract terms zeroed the reserve (evaluation-order artefact).
+ *   troops   = min(M, C)
+ *   overflow = max(0, M - troops - 1000)
+ *   drain MATE = troops + overflow ; drain PASS = C ; produce TRPS = troops
+ */
+/* Materiel is held as the reserve in the accepted-waiting buffer, capped at
+ * 1000 (overflow drained on arrival — the proven Outpost mechanism). Troops
+ * produced each delivery = min(reserve, Civilians just delivered); surplus
+ * Civilians are wasted.
+ *
+ * KNOWN LIMITATION: this version does NOT deplete the Materiel reserve per
+ * Troop. Adding a matched-drain term (subtract min(M,C) from Materiel)
+ * causes the engine to discard the un-matched incoming Materiel instead of
+ * retaining it as reserve — so the reserve never accumulates. True
+ * "1 Civilian consumes 1 Materiel" needs the reserve tracked in a persistent
+ * register (manual STORE_PERM/LOAD_PERM), not the accepted-waiting buffer.
+ * Tracked as a follow-up; see design/concept.md §11 Barracks. */
+produce (produce_barracks,
+    [
+        MATE: max(0, incoming_cargo_waiting("MATE") - 1000);   // cap reserve at 1000
+        PASS: incoming_cargo_waiting("PASS");                  // Civilians never stockpile
+    ],
+    [
+        TRPS: min(incoming_cargo_waiting("MATE"), incoming_cargo_waiting("PASS"));
+    ],
+    0
+)
+
+/* Industry-window text: live Materiel stockpile + the conversion rule. */
+switch (FEAT_INDUSTRIES, SELF, sw_barracks_more_text,
+    [
+        STORE_TEMP(incoming_cargo_waiting("MATE"), 0x100),
+    ]) {
+    return string(STR_BARRACKS_MORE_TEXT);
+}
+
+switch (FEAT_INDUSTRIES, SELF, barracks_location_ok, 1) {
+    return CB_RESULT_LOCATION_ALLOW;
+}
+
+item (FEAT_INDUSTRIES, barracks) {
+    property {
+        substitute:           INDUSTRYTYPE_TEMPERATE_FACTORY;
+        name:                 string(STR_IND_BARRACKS);
+        nearby_station_name:  string(STR_STATION_BARRACKS);
+
+        cargo_types: [
+            accept_cargo("MATE"),
+            accept_cargo("PASS"),
+            produce_cargo("TRPS", 0),
+        ];
+
+        layouts: [barracks_layout];
+
+        life_type:            IND_LIFE_TYPE_PROCESSING;
+
+        /* Hand-placed only (§11): GS pre-places one per HQ; players
+         * fund extras. Never spawns at world-gen. */
+        prob_in_game:         1;
+        prob_map_gen:         0;
+        fund_cost_multiplier: 0;      /* free at dialog; GS charges £500k for
+                                         player-funded ones (starter is free) */
+
+        map_colour:           89;     /* green, distinct from MATE 88 */
+
+        conflicting_ind_types: [];
+    }
+
+    graphics {
+        produce_cargo_arrival: produce_barracks;
+        location_check:        barracks_location_ok;
+        extra_text_industry:   sw_barracks_more_text;
+    }
+}
 
 /* ── Steel Wagon refit: also accept Military Supplies ──────────
  *

@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Tiny CLI for the openttd-battle backlog service.
+
+Hits the internal JSON API at https://cam-backlog.camjam.org/api/. The
+service is LAN-restricted via Caddy's `internal` snippet, and /api/* and
+/healthz bypass Authentik so scripts work without SSO.
+
+Use this instead of writing raw SQL or poking the web UI from a script.
+
+Subcommands:
+  add        create a new backlog item
+  list       list / filter items
+  show ID    print full item + checklists + recent runs
+  update ID  change fields
+  complete ID
+  reject ID
+  reopen ID
+
+  checklists ID                       list checklists for an item
+  checklist-add ID --name N [--desc D] add a checklist to an item
+  checklist-show CLID                  show checklist + steps
+  step-add CLID --description ...      add a step
+  step-rm STEPID
+  run-start CLID                       create + open a fresh test run
+  run-show RUNID                       show run + step status
+  step-update RUNID STEPID --status pass|fail|skip|pending [--actual ...]
+  run-complete RUNID --result pass|fail|partial|aborted [--notes ...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import urllib.error
+import urllib.request
+
+BASE = "https://cam-backlog.camjam.org/api"
+
+
+def call(method: str, path: str, payload: dict | None = None):
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            body = r.read().decode()
+            return json.loads(body) if body else None
+    except urllib.error.HTTPError as e:
+        sys.stderr.write(f"HTTP {e.code}: {e.read().decode()[:400]}\n")
+        sys.exit(2)
+
+
+# ---------- formatters ----------
+def fmt_item_row(it):
+    return (f"#{it['id']:>4}  {it['priority']:<8}  {it['status']:<12}  "
+            f"{it['category']:<12}  {it['title']}")
+
+
+def print_item_long(it):
+    for k in ("id", "title", "category", "priority", "status",
+              "created_by", "source", "created_at", "updated_at",
+              "completed_at", "test_checklist_id"):
+        v = it.get(k)
+        if v is not None:
+            print(f"{k:>16}: {v}")
+    if it.get("description"):
+        print("\n--- description ---\n" + it["description"])
+    if it.get("notes"):
+        print("\n--- notes ---\n" + it["notes"])
+
+
+# ---------- handlers ----------
+def cmd_add(a):
+    payload = {
+        "title": a.title,
+        "category": a.category,
+        "priority": a.priority,
+        "description": a.description or "",
+        "notes": a.notes or "",
+        "created_by": a.created_by,
+        "source": a.source,
+    }
+    r = call("POST", "/items", payload)
+    print(r["id"])
+
+
+def cmd_list(a):
+    q = []
+    if a.status:   q.append("status=" + a.status)
+    if a.category: q.append("category=" + a.category)
+    qs = ("?" + "&".join(q)) if q else ""
+    rows = call("GET", "/items" + qs) or []
+    if a.search:
+        s = a.search.lower()
+        rows = [r for r in rows if s in (r.get("title") or "").lower()
+                or s in (r.get("description") or "").lower()
+                or s in (r.get("notes") or "").lower()]
+    if not a.all:
+        rows = [r for r in rows if r["status"] not in ("completed", "rejected")]
+    for r in rows:
+        print(fmt_item_row(r))
+
+
+def cmd_show(a):
+    it = call("GET", f"/items/{a.id}")
+    print_item_long(it)
+    cls = call("GET", f"/api/items/{a.id}/checklists".replace("/api", "")) if False else \
+          call("GET", f"/items/{a.id}/checklists")
+    if cls:
+        print("\n--- checklists ---")
+        for c in cls:
+            print(f"  cl#{c['id']}  {c['name']}  {c.get('description') or ''}")
+
+
+def _patch(item_id, fields: dict):
+    fields = {k: v for k, v in fields.items() if v is not None}
+    if not fields:
+        return None
+    return call("PATCH", f"/items/{item_id}", fields)
+
+
+def cmd_update(a):
+    _patch(a.id, {
+        "title": a.title, "description": a.description, "category": a.category,
+        "priority": a.priority, "status": a.status, "notes": a.notes,
+    })
+    print("ok")
+
+
+def cmd_complete(a):
+    fields = {"status": "completed"}
+    if a.notes: fields["notes"] = a.notes
+    _patch(a.id, fields); print("ok")
+
+
+def cmd_reject(a):
+    fields = {"status": "rejected"}
+    if a.notes: fields["notes"] = a.notes
+    _patch(a.id, fields); print("ok")
+
+
+def cmd_reopen(a):
+    _patch(a.id, {"status": "proposed"}); print("ok")
+
+
+# ---------- checklists ----------
+def cmd_checklists(a):
+    for c in call("GET", f"/items/{a.id}/checklists") or []:
+        print(f"cl#{c['id']:>4}  {c['name']}  {c.get('description') or ''}")
+
+
+def cmd_checklist_add(a):
+    r = call("POST", f"/items/{a.id}/checklists",
+             {"name": a.name, "description": a.description or ""})
+    print(r["id"])
+
+
+def cmd_checklist_show(a):
+    c = call("GET", f"/checklists/{a.id}")
+    print(f"cl#{c['id']}  {c['name']}  ({c.get('description') or ''})")
+    for s in c.get("steps", []):
+        print(f"  {s['step_order']:>3}. {s['description']}"
+              + (f"   [exp: {s['expected']}]" if s.get('expected') else ""))
+
+
+def cmd_step_add(a):
+    r = call("POST", f"/checklists/{a.id}/steps",
+             {"description": a.description, "expected": a.expected or ""})
+    print(r["id"])
+
+
+def cmd_step_rm(a):
+    call("DELETE", f"/checklists/{a.cl_id}/steps/{a.step_id}")
+    print("ok")
+
+
+def cmd_run_start(a):
+    r = call("POST", f"/checklists/{a.id}/start", {"tester": a.tester or ""})
+    print(r["id"])
+
+
+def cmd_run_show(a):
+    r = call("GET", f"/runs/{a.id}")
+    print(f"run#{r['id']}  cl#{r['checklist_id']} ({r['checklist_name']})  "
+          f"backlog#{r['backlog_id']}  result={r.get('result') or 'in_progress'}  "
+          f"tester={r.get('tester') or '-'}")
+    print("  ord  step_id  status   description")
+    for s in r.get("steps", []):
+        print(f"  {s['step_order']:>3}  {s['step_id']:>7}  {s['status']:<7}  {s['description']}"
+              + (f"   actual: {s['actual']}" if s.get('actual') else ""))
+
+
+def cmd_step_update(a):
+    fields = {"status": a.status}
+    if a.actual: fields["actual"] = a.actual
+    call("PATCH", f"/runs/{a.run_id}/steps/{a.step_id}", fields)
+    print("ok")
+
+
+def cmd_run_complete(a):
+    call("POST", f"/runs/{a.id}/complete",
+         {"result": a.result, "notes": a.notes or "", "tester": a.tester or ""})
+    print("ok")
+
+
+def cmd_bug_new(a):
+    r = call("POST", "/bugs/from-step", {
+        "title": a.title, "description": a.description or "",
+        "priority": a.priority,
+        "step_id": a.step_id, "run_id": a.run_id, "checklist_id": a.checklist_id,
+        "notes": a.notes or "", "created_by": "cli",
+    })
+    print(r["bug"]["id"])
+
+
+def cmd_bug_recur(a):
+    call("POST", "/bug-encounters", {
+        "bug_id": a.bug_id,
+        "step_id": a.step_id, "run_id": a.run_id, "checklist_id": a.checklist_id,
+        "notes": a.notes or "",
+    })
+    print("ok")
+
+
+def cmd_bug_encounters(a):
+    rows = call("GET", f"/bugs/{a.id}/encounters") or []
+    for e in rows:
+        print(f"{e['created_at'][:16]}  {e['kind']:<10}  "
+              f"run={e.get('run_id') or '-'} step={e.get('step_id') or '-'}  "
+              f"{e.get('notes') or ''}")
+
+
+def cmd_work_on(a):
+    """Start an Omnara session for this backlog item, print the URL."""
+    r = call("POST", f"/items/{a.id}/omnara-session", {})
+    print(r["url"])
+    if a.show_prompt:
+        print("---prompt---")
+        print(r["prompt"])
+    if a.open:
+        import webbrowser
+        webbrowser.open(r["url"])
+
+
+# ---------- parser ----------
+def main():
+    p = argparse.ArgumentParser(prog="backlog")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("add"); s.set_defaults(fn=cmd_add)
+    s.add_argument("--title", required=True)
+    s.add_argument("--category", default="enhancement", choices=["enhancement", "idea", "bug", "testing"])
+    s.add_argument("--priority", default="normal", choices=["critical", "high", "normal", "low"])
+    s.add_argument("--description", "-d", default="")
+    s.add_argument("--notes", default="")
+    s.add_argument("--created-by", default="cli")
+    s.add_argument("--source", default="cli")
+
+    s = sub.add_parser("list"); s.set_defaults(fn=cmd_list)
+    s.add_argument("--status")
+    s.add_argument("--category")
+    s.add_argument("--search")
+    s.add_argument("--all", action="store_true", help="include completed/rejected")
+
+    s = sub.add_parser("show"); s.set_defaults(fn=cmd_show)
+    s.add_argument("id", type=int)
+
+    s = sub.add_parser("update"); s.set_defaults(fn=cmd_update)
+    s.add_argument("id", type=int)
+    s.add_argument("--title")
+    s.add_argument("--description")
+    s.add_argument("--category", choices=["enhancement", "idea", "bug", "testing"])
+    s.add_argument("--priority", choices=["critical", "high", "normal", "low"])
+    s.add_argument("--status", choices=["proposed", "in_progress", "blocked", "completed", "rejected"])
+    s.add_argument("--notes")
+
+    for name, fn in (("complete", cmd_complete), ("reject", cmd_reject), ("reopen", cmd_reopen)):
+        s = sub.add_parser(name); s.set_defaults(fn=fn)
+        s.add_argument("id", type=int); s.add_argument("--notes")
+
+    s = sub.add_parser("checklists"); s.set_defaults(fn=cmd_checklists)
+    s.add_argument("id", type=int, help="backlog item id")
+
+    s = sub.add_parser("checklist-add"); s.set_defaults(fn=cmd_checklist_add)
+    s.add_argument("id", type=int, help="backlog item id")
+    s.add_argument("--name", required=True)
+    s.add_argument("--description", default="")
+
+    s = sub.add_parser("checklist-show"); s.set_defaults(fn=cmd_checklist_show)
+    s.add_argument("id", type=int, help="checklist id")
+
+    s = sub.add_parser("step-add"); s.set_defaults(fn=cmd_step_add)
+    s.add_argument("id", type=int, help="checklist id")
+    s.add_argument("--description", required=True)
+    s.add_argument("--expected", default="")
+
+    s = sub.add_parser("step-rm"); s.set_defaults(fn=cmd_step_rm)
+    s.add_argument("cl_id", type=int); s.add_argument("step_id", type=int)
+
+    s = sub.add_parser("run-start"); s.set_defaults(fn=cmd_run_start)
+    s.add_argument("id", type=int, help="checklist id")
+    s.add_argument("--tester", default="")
+
+    s = sub.add_parser("run-show"); s.set_defaults(fn=cmd_run_show)
+    s.add_argument("id", type=int, help="run id")
+
+    s = sub.add_parser("step-update"); s.set_defaults(fn=cmd_step_update)
+    s.add_argument("run_id", type=int); s.add_argument("step_id", type=int)
+    s.add_argument("--status", required=True, choices=["pending", "pass", "fail", "skip"])
+    s.add_argument("--actual", default="")
+
+    s = sub.add_parser("run-complete"); s.set_defaults(fn=cmd_run_complete)
+    s.add_argument("id", type=int, help="run id")
+    s.add_argument("--result", required=True, choices=["pass", "fail", "partial", "aborted"])
+    s.add_argument("--notes", default=""); s.add_argument("--tester", default="")
+
+    s = sub.add_parser("bug-new", help="create bug item linked to a test step/run")
+    s.set_defaults(fn=cmd_bug_new)
+    s.add_argument("--title", required=True)
+    s.add_argument("--description", default="")
+    s.add_argument("--priority", default="normal", choices=["critical", "high", "normal", "low"])
+    s.add_argument("--step-id", type=int, dest="step_id")
+    s.add_argument("--run-id", type=int, dest="run_id")
+    s.add_argument("--checklist-id", type=int, dest="checklist_id")
+    s.add_argument("--notes", default="")
+
+    s = sub.add_parser("bug-recur", help="log recurrence of an existing bug on a step")
+    s.set_defaults(fn=cmd_bug_recur)
+    s.add_argument("--bug-id", required=True, type=int, dest="bug_id")
+    s.add_argument("--step-id", type=int, dest="step_id")
+    s.add_argument("--run-id", type=int, dest="run_id")
+    s.add_argument("--checklist-id", type=int, dest="checklist_id")
+    s.add_argument("--notes", default="")
+
+    s = sub.add_parser("bug-encounters"); s.set_defaults(fn=cmd_bug_encounters)
+    s.add_argument("id", type=int, help="bug id")
+
+    s = sub.add_parser("work-on", help="create Omnara session pre-loaded with this item's context")
+    s.set_defaults(fn=cmd_work_on)
+    s.add_argument("id", type=int, help="backlog item id")
+    s.add_argument("--open", action="store_true", help="open the session URL in a browser")
+    s.add_argument("--show-prompt", action="store_true", help="print the prompt sent to Omnara")
+
+    args = p.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

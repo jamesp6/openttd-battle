@@ -11,7 +11,7 @@ Run from anywhere:
     python3 mod/newgrf/sprites/build_sprites.py
 
 Outputs (under mod/newgrf/sprites/):
-    outpost.png   — sprite sheet referenced by outpost.nml
+    outpost.png   — sprite sheet referenced by warworks.nml
 
 Design reference: design/art_notes.md
 """
@@ -634,6 +634,17 @@ def make_hut_full_sprite() -> Image.Image:
         SOURCE_DIR / "supply_yard.png", (83, 20, 140, 75)))
 
 
+def make_hut_full_mirror_sprite() -> Image.Image:
+    """
+    D-full mirrored — the closed-door Nissen hut flipped left-right so
+    its door faces the opposite direction. Used by the Barracks for the
+    far row of huts, so both rows' doors face the central parade ground
+    (Stage 1.5 §11 Barracks layout). No new external source — a flip of
+    make_hut_full_sprite().
+    """
+    return make_hut_full_sprite().transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+
+
 def make_hut_empty_sprite() -> Image.Image:
     """
     D-empty — same hut as `make_hut_full_sprite` but with the
@@ -756,6 +767,8 @@ def main() -> None:
         # represents the tile footprint — anchor flush with tile south.
         ("spr_hut_full",    make_hut_full_sprite(),                   30),
         ("spr_hut_empty",   make_hut_empty_sprite(),                  30),
+        # Mirrored closed-door hut for the Barracks far row (Stage 1.5).
+        ("spr_hut_full_mirror", make_hut_full_mirror_sprite(),        30),
     ]
     sheet, metadata = pack_sprite_sheet(sprites, palette)
 
@@ -765,7 +778,7 @@ def main() -> None:
           f"({sheet.width}×{sheet.height})")
 
     # Print the NML spriteset declarations so they can be pasted
-    # straight into outpost.nml after any sprite resize.
+    # straight into warworks.nml after any sprite resize.
     print("\nNML spriteset declarations:")
     for name, (x, y, w, h, dx, dy) in metadata.items():
         print(f'  spriteset (' + name + ', "sprites/outpost.png") {{')

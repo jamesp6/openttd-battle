@@ -11,4 +11,5 @@ docs/source/*
 /mod/newgrf/sprites/__pycache__/
 /.claude/
 /.refs/
+/.cache/
 testing/.runs/

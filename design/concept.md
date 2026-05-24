@@ -621,7 +621,37 @@ solid. No investment here until everything underneath works.
     cargo is named **Civilians** (the vanilla Passengers cargo,
     relabelled). Civilians delivered out of towns carry the moral
     weight; towns become a war resource gating offensive capability.
-    Conversion ratio TBD (see Open Questions).
+  - **Conversion model LOCKED (2026-05-23) — Materiel reserve:**
+    - The Barracks holds a **Materiel stockpile, capped at 1000.**
+      Delivered Materiel accumulates into it; Materiel delivered over
+      the cap is **wasted** on arrival.
+    - **Civilians are never stockpiled.** On each Civilian delivery,
+      every Civilian is consumed; each one is matched against 1
+      stored Materiel to make **1 Troop** (1 Civilian + 1 Materiel →
+      1 Troop). Civilians beyond the available Materiel are **wasted.**
+    - So Troops per delivery = `min(Civilians delivered, Materiel in
+      store)`, draining that much Materiel. Materiel is the reserve
+      you build up; Civilian throughput draws it down. Sending
+      Civilians before stocking Materiel wastes them.
+    - **IMPLEMENTATION STATUS (2026-05-23):** the reserve + cap (1000)
+      and `Troops = min(stored, delivered)` gating WORK and are
+      scripted-tested (`s1.5_barracks`). The **per-Troop Materiel
+      consumption is NOT yet implemented** — adding a matched-drain
+      term to the NewGRF production callback makes the engine discard
+      un-matched incoming Materiel instead of retaining it as reserve,
+      so the reserve never builds. True consumption needs the reserve
+      tracked in a persistent NewGRF register (`STORE_PERM`/`LOAD_PERM`)
+      rather than the accepted-cargo buffer. Until then Materiel acts
+      as a stocked *gate* (must be present to convert) that depletes
+      only via the 1000 overflow, not per Troop. Tracked in backlog.
+    - Rationale: 1:1 with both stockpiled was unsatisfying; making
+      Materiel a capped reserve and Civilians instant-throughput
+      creates a real "stock the reserve, then pulse Civilians"
+      decision, and sharpens the Materiel fork (Outpost defence vs
+      Barracks reserve).
+    - Implemented in the NewGRF production callback (per-delivery,
+      `warworks.nml` `produce_barracks`); the Barracks window shows
+      "Materiel in store: X / 1000".
   - Two separate chains — Munitions Works → Materiel, Barracks →
     Troops — so there is no single intermediate cargo to split.
     Player builds and feeds both; Materiel forks between
@@ -834,18 +864,17 @@ solid. No investment here until everything underneath works.
     If playtest reveals starter-altitude variance is wildly
     snowballing, revisit (option: equalise across companies via a
     GS levelling pass).
-  - **Processing-facility placement — hybrid (UPDATED for the
-    Munitions Works lock):** each company starts with **one Munitions
-    Works and one Barracks pre-placed near the HQ** by the Game
-    Script. Exact position is loose — the GS may drop them on any
-    convenient nearby legal tile, not a fixed offset. These give the
-    player a working chain end-point from minute one. **Additional
-    Munitions Works / Barracks can be funded by the player** at chosen
-    locations via vanilla industry funding. Expansion still requires a
-    real placement decision; the opening doesn't. The old §7 "four
-    Level 1 processors (food processor, refinery, factory, munitions)"
-    pre-placement is **removed** — the Munitions Works converts vanilla
-    inputs directly, so there are no intermediate processors.
+  - **Processing-facility placement — player-funded (UPDATED
+    2026-05-24):** the GS does **NOT** pre-place Munitions Works or
+    Barracks. Players fund them via the vanilla industry dialog. The
+    **first** Munitions Works and the **first** Barracks a company funds
+    are **free**; every subsequent one costs **£500,000** (charged
+    GS-side on industry open; the NewGRF dialog cost is 0). Earlier
+    corner pre-placement of these facilities was removed — it was
+    unreliable and the free-first/£500k model gives the player the
+    opening for free while pricing expansion. The old §7 "four Level 1
+    processors" pre-placement is also gone (Munitions Works converts
+    vanilla inputs directly; no intermediate processors).
   - **New-GRF industries are hand-placed only (LOCKED).** The Munitions
     Works, Barracks, and Outpost are NewGRF-defined industries; their
     world-gen spawn probability is **zero**. They appear ONLY where the
@@ -1009,33 +1038,55 @@ solid. No investment here until everything underneath works.
     conqueror can occupy but not exploit.
   - Building over scorched land is unblocked once vehicles eventually
     clear (rare; mostly cosmetic).
-- **HQ relocation:**
-  - 18-month relocation window. Impractical mid-battle by design.
-  - During the window the player has TWO sites: the real (old) HQ
-    plus a construction site that looks identical with a "new/old"
-    label. Engine-wise the construction site is a custom NewGRF
-    object, not a second real HQ — keeps vanilla HQ machinery and
-    save format untouched.
-  - At 18 months the construction object is removed and the real HQ
-    teleports to the new tile via a single command.
-  - No money cost. Strategic cost is the time + doubled vulnerable
-    surface.
-  - **Placement initiation:** player opens a Story Page button
-    (`SPET_BUTTON_TILE`), then tile-selects the target. The Game
-    Script receives the chosen tile via
-    `ScriptEventStoryPageTileSelect` and validates it BEFORE
-    spawning the construction site.
-  - **Placement constraint (hard-refused at click time):** the
-    target tile must be in own territory OR neutral territory.
-    Placement on enemy territory is refused with a feedback message.
-    No post-hoc demolition needed for this case — the GS rejects
-    the placement up front.
+- **HQ relocation (LOCKED — native button trigger, no Story Page):**
+  - **18-month relocation window.** Impractical mid-battle by design.
+  - **Trigger: the vanilla company-window "Relocate HQ" button**
+    (`WID_C_RELOCATE_HQ`), not a Story Page. Player clicks it and
+    tile-picks the target — this is the engine's native HQ tile-pick
+    UI. No `SPET_BUTTON_TILE` / Story Page machinery needed.
+  - **GS drives the rest via `ScriptCompany.BuildCompanyHQ` /
+    `GetCompanyHQ`.** Engine constraints + pure-script flow:
+    - GS polls `GetCompanyHQ()` (daily) to detect that the player
+      relocated the HQ to tile T.
+    - GS immediately **snaps the real HQ back** to its old tile via
+      `BuildCompanyHQ(old_tile)`. Player sees at most a one-tick
+      flicker. The engine's relocate fee is the relocation cost
+      (replaces the old "no money cost" rule — fee is whatever
+      vanilla charges; treat as a knob/accepted).
+    - GS validates T: must be **own or neutral** territory. Enemy
+      territory → reject, no construction site spawned, feedback
+      message. (Hard-refused, same intent as before, now post-hoc
+      on the snap-back rather than at click.)
+    - On valid T, GS spawns a **construction-site NewGRF object** at
+      T (looks identical to HQ, "new/old" label) and starts the
+      18-month timer. Object is a plain object, not a second real
+      HQ — vanilla HQ machinery + save format untouched.
+    - At 18 months: GS removes the construction object and calls
+      `BuildCompanyHQ(T)` — the real HQ moves to T.
+  - **Why snap-back works:** `BuildCompanyHQ` lets the GS move the
+    HQ freely, so the native instant-relocate is intercepted and
+    re-shaped into the slow 18-month mechanic without a Story Page
+    and without an engine patch.
+  - **Two sites during the window:** real (old) HQ + construction
+    object at T. Doubled vulnerable surface is the strategic cost
+    alongside the 18-month time.
+  - **Countdown signs.** During the window the GS places a sign on
+    **each** site, distinct text:
+    - Old (real) HQ: **"Closes in X days"**.
+    - New (construction) site: **"Opens in X days"**.
+    Company-owned so colour auto-follows. GS updates X on its daily
+    poll; removes both signs when the timer completes (HQ moves) or
+    when a site is overrun. Lets all players read the relocation
+    clock off the map.
   - **Loss trigger during the 18 months:** either site falling into
-    **enemy territory** at any point ends the game (HQ-engulfed win
-    condition fires on whichever site the enemy first reaches).
-    Falling into neutral territory does NOT end the game; the site
-    simply persists until built, or until enemy advance reaches it.
+    **enemy territory** ends the game (HQ-engulfed win fires on
+    whichever site the enemy first reaches). Neutral does not end
+    the game; the site persists until built or overrun.
   - No cancellation, no refund. Relocation is a real commitment.
+  - **Blocking unauthorized moves uses the same snap-back.** Any HQ
+    relocation the GS has not sanctioned (no active valid window) is
+    reverted by `BuildCompanyHQ(old_tile)` on the next poll. The
+    relocate fee the player paid is the deterrent.
 - **Supply-shortfall behaviour — continuous, no cliff event.** The
   monthly cliff rule is **dropped**. Stockpile and radius evolve
   continuously per their formulas: incoming Troops pressure drains

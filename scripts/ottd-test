@@ -79,6 +79,37 @@ run_one() {
 		cp "$REPO/mod/gs/config.nut" "$gsdir/config.nut"
 	fi
 
+	# Scenarios marked `@requires-grf` need the Warworks NewGRF loaded so
+	# its industries/cargoes exist in-game (placement tests). Stage the
+	# built grf into ./newgrf/ (a cwd search path) and enable it in the
+	# cfg. Built grf lives in mod/build (Mac) or mod/newgrf (VM nmlc).
+	local newgrf_line=""
+	if grep -q '@requires-grf' "$scenario_file" 2>/dev/null; then
+		local grf=""
+		for cand in "$REPO/mod/build/warworks.grf" "$REPO/mod/newgrf/warworks.grf"; do
+			[ -f "$cand" ] && { grf="$cand"; break; }
+		done
+		if [ -n "$grf" ]; then
+			mkdir -p "$rundir/newgrf"
+			cp "$grf" "$rundir/newgrf/warworks.grf"
+			newgrf_line="warworks.grf ="
+		else
+			echo "WARN: $name needs warworks.grf but none found — build it first" >&2
+		fi
+	fi
+
+	# Scenarios marked `@requires-company` need a company to exist (rail /
+	# stations / vehicles are company-owned; a deity GS cannot build them).
+	# Stage the idle AI and a game-start console script that runs `start_ai`,
+	# so a company is created at new-game time. The GS then puppets it via
+	# GSCompanyMode. (game_start.scr is exec'd by OnStartGame, openttd.cpp.)
+	if grep -q '@requires-company' "$scenario_file" 2>/dev/null; then
+		mkdir -p "$rundir/ai/idle-ai" "$rundir/scripts"
+		cp "$RUNNER_DIR/idle-ai/info.nut" "$rundir/ai/idle-ai/info.nut"
+		cp "$RUNNER_DIR/idle-ai/main.nut" "$rundir/ai/idle-ai/main.nut"
+		echo "start_ai IdleTestAI" > "$rundir/scripts/game_start.scr"
+	fi
+
 	# Minimal deterministic config. Working dir is an openttd search
 	# path, so ./game/scripted-test/ is discovered (same trick the
 	# upstream regression suite uses with ./ai/).
@@ -92,6 +123,7 @@ run_one() {
 
 		[game_creation]
 		town_name = english
+		landscape = temperate
 		map_x = 8
 		map_y = 8
 
@@ -101,6 +133,11 @@ run_one() {
 		[game_scripts]
 		ScriptedTestRunner =
 	CFG
+
+	# Append the NewGRF section only when a grf was staged.
+	if [ -n "$newgrf_line" ]; then
+		printf '\n[newgrf]\n%s\n' "$newgrf_line" >> "$rundir/openttd.cfg"
+	fi
 
 	# Headless launch, mirroring cmake/scripts/Regression.cmake:
 	#  -x  don't write the cfg back

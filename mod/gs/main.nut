@@ -185,6 +185,13 @@ class MainGS extends GSController {
     // Stage 1.5 Phase 5: one-shot corner starter setup guard.
     postgen_done     = false;
 
+    // Per-company facility counts ("<company>:M" / ":B") — the first
+    // Munitions Works / Barracks a company funds is free; the rest cost £500k.
+    facility_count   = null;
+
+    // Stage 1.5: GSGoal id showing % territory owned (-1 = not created).
+    territory_goal   = -1;
+
     // Stage 1.4 Offense tracking.
     //   outpost_offense_component : industry_id -> int. The offensive
     //     radius component derived from LAST month's Troops delivery,
@@ -323,6 +330,7 @@ function MainGS::Start() {
     if (this.pending_removal            == null) this.pending_removal            = {};
     if (this.last_known_company_colour  == null) this.last_known_company_colour  = {};
     if (this.prev_marked_for_demolition == null) this.prev_marked_for_demolition = {};
+    if (this.facility_count             == null) this.facility_count             = {};
     if (this.outpost_offense_component  == null) this.outpost_offense_component  = {};
     if (this.outpost_troops_last_month  == null) this.outpost_troops_last_month  = {};
 
@@ -333,6 +341,8 @@ function MainGS::Start() {
     // location_check callback can override it.
     this.EnableMultipleIndustryPerTown();
     this.EnableRawIndustryConstruction();    // needed for GS raw-resource coverage (Phase 5)
+    this.DisableBreakdowns();                // vehicles never break down (playtest feel)
+    this.EnableFoundTown();                  // GS founds a town in each corner
 
     // Phase 3 — apply the engine terraform rate-limit once at match
     // start (idempotent; guarded by terraform_configured).
@@ -410,6 +420,44 @@ function MainGS::EnableMultipleIndustryPerTown() {
     } else {
         GSLog.Warning("        SetValue refused. Player may need to enable " +
                       "the setting manually in Advanced Settings.");
+    }
+}
+
+// Turn off vehicle breakdowns (playtest feel — supply lines shouldn't
+// stall on random breakdowns).
+function MainGS::DisableBreakdowns() {
+    local key = "difficulty.vehicle_breakdowns";
+    if (!GSGameSettings.IsValid(key)) {
+        GSLog.Warning("[setup] Game setting '" + key + "' not recognised.");
+        return;
+    }
+    if (GSGameSettings.GetValue(key) == 0) {
+        GSLog.Info("[setup] vehicle_breakdowns already 0 (none).");
+        return;
+    }
+    if (GSGameSettings.SetValue(key, 0)) {
+        GSLog.Info("[setup] vehicle_breakdowns forced to 0 (none).");
+    } else {
+        GSLog.Warning("[setup] Could not disable vehicle_breakdowns.");
+    }
+}
+
+// Allow the GS to found towns (needed for FoundCornerTown). 2 = allowed
+// with custom layout.
+function MainGS::EnableFoundTown() {
+    local key = "economy.found_town";
+    if (!GSGameSettings.IsValid(key)) {
+        GSLog.Warning("[setup] Game setting '" + key + "' not recognised.");
+        return;
+    }
+    if (GSGameSettings.GetValue(key) >= 1) {
+        GSLog.Info("[setup] found_town already enabled.");
+        return;
+    }
+    if (GSGameSettings.SetValue(key, 2)) {
+        GSLog.Info("[setup] found_town enabled (2 = custom layout).");
+    } else {
+        GSLog.Warning("[setup] Could not enable found_town.");
     }
 }
 
@@ -513,7 +561,33 @@ function MainGS::HandleIndustryOpen(industry_id) {
         this.outpost_type = this.FindOutpostType();
     }
     if (!GSIndustry.IsValidIndustry(industry_id)) return;
-    if (GSIndustry.GetIndustryType(industry_id) != this.outpost_type) return;
+
+    // Munitions Works / Barracks: the FIRST of each type a company funds is
+    // free; every subsequent one costs facility_build_cost. (Nothing is
+    // pre-placed at corners anymore — players fund all of them.)
+    local itype = GSIndustry.GetIndustryType(industry_id);
+    local mw_type = this.FindIndustryTypeByName("Munitions Works");
+    local bk_type = this.FindIndustryTypeByName("Barracks");
+    if (itype == mw_type || itype == bk_type) {
+        if (this.facility_count == null) this.facility_count = {};
+        local label = (itype == mw_type) ? "Munitions Works" : "Barracks";
+        local key   = this.human_company + ":" + (itype == mw_type ? "M" : "B");
+        local n = (key in this.facility_count) ? this.facility_count[key] : 0;
+        this.facility_count[key] <- n + 1;
+        local tile = GSIndustry.GetLocation(industry_id);
+        if (n == 0) {
+            GSLog.Info("[event] First " + label + " #" + industry_id +
+                       " — free.");
+        } else if (this.human_company != -1 && Config.facility_build_cost > 0) {
+            GSCompany.ChangeBankBalance(this.human_company,
+                -Config.facility_build_cost, GSCompany.EXPENSES_CONSTRUCTION, tile);
+            GSLog.Info("[event] " + label + " #" + industry_id + " (#" + (n + 1) +
+                       " for company) — charged £" + Config.facility_build_cost);
+        }
+        return;   // facilities handled; not an Outpost
+    }
+
+    if (itype != this.outpost_type) return;
 
     local owner = this.OutpostOwner(industry_id);
     if (owner == -1) return;
@@ -681,8 +755,23 @@ function MainGS::FindIndustryTypeProducing(cargo_id) {
     if (cargo_id == -1) return -1;
     foreach (type_id, _ in GSIndustryTypeList()) {
         if (!GSIndustryType.CanBuildIndustry(type_id)) continue;
+        // Never pick a [TEST] source (they also produce these cargoes) — we
+        // want the real vanilla raw producer (Coal Mine, Oil Wells, etc.).
+        local nm = GSIndustryType.GetName(type_id);
+        if (nm != null && nm.len() >= 6 && nm.slice(0, 6) == "[TEST]") continue;
         local produced = GSIndustryType.GetProducedCargo(type_id);
         if (produced.HasItem(cargo_id)) return type_id;
+    }
+    return -1;
+}
+
+// Resolve an industry type by its exact display name. Used for the mod
+// facilities so we pick the REAL "Munitions Works" / "Barracks" and not
+// the [TEST] cheat plants, which also produce MATE/TRPS and would win a
+// produced-cargo lookup.
+function MainGS::FindIndustryTypeByName(want) {
+    foreach (type_id, _ in GSIndustryTypeList()) {
+        if (GSIndustryType.GetName(type_id) == want) return type_id;
     }
     return -1;
 }
@@ -730,51 +819,117 @@ function MainGS::BuildIndustryNear(type_id, anchor, max_ring) {
     return GSMap.TILE_INVALID;
 }
 
-// Ensure every Munitions Works raw input has a producer within
-// resource_radius of `anchor`; fund the missing ones.
+// Ensure every Munitions Works raw input has a producer within the
+// resource_radius square of `anchor`; fund the missing ones by scanning
+// the whole square outward from the anchor (deterministic + reliable).
+// Returns the number of the six raws covered.
 function MainGS::EnsureResourceCoverage(anchor) {
     local radius = Config.resource_radius;
+    local covered = 0;
     foreach (label in Config.munitions_raw_labels) {
         local cid = this.CargoIdByLabel(label);
         if (cid == -1) {
-            GSLog.Warning("[postgen] Cargo label '" + label +
-                          "' not active; skipping coverage.");
+            GSLog.Warning("[postgen]   " + label + ": cargo not active");
             continue;
         }
-        if (this.HasProducerNear(cid, anchor, radius)) continue;
+        if (this.HasProducerNear(cid, anchor, radius)) {
+            covered++;
+            GSLog.Info("[postgen]   " + label + ": already covered");
+            continue;
+        }
         local type_id = this.FindIndustryTypeProducing(cid);
         if (type_id == -1) {
-            GSLog.Warning("[postgen] No buildable industry type produces '" +
-                          label + "'; cannot guarantee coverage.");
+            GSLog.Warning("[postgen]   " + label + ": no buildable producer type");
             continue;
         }
-        local tile = this.BuildIndustryNear(type_id, anchor, radius);
+        GSLog.Info("[postgen]   " + label + ": placing type " + type_id +
+                   " (" + GSIndustryType.GetName(type_id) + ")");
+        // Up to FOUR placement attempts, then give up. Each attempt scans
+        // the whole radius square (attempt 1 from the anchor — the reliable
+        // path; 2-4 retry from random points in case the first failed).
+        local tile = GSMap.TILE_INVALID;
+        for (local n = 1; n <= 4 && tile == GSMap.TILE_INVALID; n++) {
+            local target = (n == 1) ? anchor
+                                    : this.NearestLand(this.RandomTileNear(anchor, radius), 8);
+            tile = this.BuildIndustryNear(type_id, target, radius);
+            GSLog.Info("[postgen]     attempt " + n + "/4 @ " + target + " -> " +
+                       (tile != GSMap.TILE_INVALID ? ("placed " + tile) : "fail"));
+        }
         if (tile != GSMap.TILE_INVALID) {
-            GSLog.Info("[postgen] Funded producer of '" + label +
-                       "' at tile " + tile);
+            covered++;
         } else {
-            GSLog.Warning("[postgen] Failed to fund a producer of '" +
-                          label + "' within " + radius + " tiles of corner.");
+            GSLog.Warning("[postgen]   " + label + ": gave up after 4 attempts");
         }
     }
+    return covered;
 }
 
-// Place one Munitions Works + one Barracks near `anchor`.
-function MainGS::PlaceStarterFacilities(anchor) {
-    local mw_type = this.FindIndustryTypeProducing(this.defense_cargo); // MATE
-    local bk_type = this.FindIndustryTypeProducing(this.offense_cargo); // TRPS
-    local mw = this.BuildIndustryNear(mw_type, anchor, 30);
-    if (mw != GSMap.TILE_INVALID) {
-        GSLog.Info("[postgen] Munitions Works placed at tile " + mw);
-    } else {
-        GSLog.Warning("[postgen] Could not place a Munitions Works near corner.");
+// Found a town near the corner anchor so each start area has a Civilian
+// (Passenger) source for the Barracks. Tries the anchor then a few nearby
+// land tiles. Needs economy.found_town enabled (done in setup).
+function MainGS::FoundCornerTown(anchor) {
+    local radius = Config.resource_radius;
+    // If a town already sits close to this corner, it's covered — don't
+    // try to cram another one next to it (the engine would refuse anyway).
+    foreach (tid, _ in GSTownList()) {
+        if (GSMap.DistanceMax(GSTown.GetLocation(tid), anchor) <= 20) {
+            GSLog.Info("[postgen] Corner already has a town near tile " + anchor);
+            return true;
+        }
     }
-    local bk = this.BuildIndustryNear(bk_type, anchor, 30);
-    if (bk != GSMap.TILE_INVALID) {
-        GSLog.Info("[postgen] Barracks placed at tile " + bk);
-    } else {
-        GSLog.Warning("[postgen] Could not place a Barracks near corner.");
+    // Otherwise scan the whole corner square outward and found at the first
+    // tile the engine accepts (mandatory: keep trying across the square).
+    local ax = GSMap.GetTileX(anchor), ay = GSMap.GetTileY(anchor);
+    for (local r = 0; r <= radius; r++) {
+        for (local dx = -r; dx <= r; dx++) {
+            for (local dy = -r; dy <= r; dy++) {
+                local adx = (dx < 0) ? -dx : dx;
+                local ady = (dy < 0) ? -dy : dy;
+                if (r > 0 && adx != r && ady != r) continue;   // ring perimeter
+                local t = GSMap.GetTileIndex(ax + dx, ay + dy);
+                if (!GSMap.IsValidTile(t) || !GSTile.IsBuildable(t)) continue;
+                if (GSTown.FoundTown(t, GSTown.TOWN_SIZE_SMALL, false,
+                                     GSTown.ROAD_LAYOUT_ORIGINAL, null)) {
+                    GSLog.Info("[postgen] Founded corner town at tile " + t);
+                    return true;
+                }
+            }
+        }
     }
+    GSLog.Warning("[postgen] Could NOT found a town anywhere in the corner square " + anchor);
+    return false;
+}
+
+// A random tile within +/- spread of `anchor` (used to scatter the
+// guaranteed raws across the corner area rather than clustering them).
+function MainGS::RandomTileNear(anchor, spread) {
+    if (spread < 1) spread = 1;
+    local ax = GSMap.GetTileX(anchor) + GSBase.RandRange(2 * spread + 1) - spread;
+    local ay = GSMap.GetTileY(anchor) + GSBase.RandRange(2 * spread + 1) - spread;
+    local t = GSMap.GetTileIndex(ax, ay);
+    return GSMap.IsValidTile(t) ? t : anchor;
+}
+
+// Nearest buildable LAND tile to `tile`, scanning outward in expanding
+// rings up to max_r. Corners can fall on water; this slides the anchor
+// onto land so coverage industries + facilities have somewhere to go.
+// (The GS runs post-gen and cannot remove sea, so it adapts instead.)
+function MainGS::NearestLand(tile, max_r) {
+    if (GSTile.IsBuildable(tile)) return tile;
+    local ax = GSMap.GetTileX(tile);
+    local ay = GSMap.GetTileY(tile);
+    for (local r = 1; r <= max_r; r++) {
+        for (local dx = -r; dx <= r; dx++) {
+            for (local dy = -r; dy <= r; dy++) {
+                local adx = (dx < 0) ? -dx : dx;
+                local ady = (dy < 0) ? -dy : dy;
+                if (adx != r && ady != r) continue;       // ring perimeter only
+                local t = GSMap.GetTileIndex(ax + dx, ay + dy);
+                if (GSMap.IsValidTile(t) && GSTile.IsBuildable(t)) return t;
+            }
+        }
+    }
+    return tile;   // give up — caller's build attempts will just fail/log
 }
 
 // The four map-corner anchors (inset by starter_corner_margin).
@@ -796,16 +951,24 @@ function MainGS::RunPostGenSetup() {
     // Need both mod cargoes resolved so the facility types can be found.
     if (this.defense_cargo == -1 || this.offense_cargo == -1) return;
 
-    GSLog.Info("[postgen] Running corner starter setup (radius=" +
+    local total_raws = Config.munitions_raw_labels.len();
+    GSLog.Info("[postgen] Running corner setup (radius=" +
                Config.resource_radius + ", margin=" +
-               Config.starter_corner_margin + ").");
-    foreach (anchor in this.CornerAnchors()) {
-        GSLog.Info("[postgen] Corner anchor tile " + anchor);
-        this.EnsureResourceCoverage(anchor);
-        this.PlaceStarterFacilities(anchor);
+               Config.starter_corner_margin + "). Munitions Works + Barracks " +
+               "are NOT pre-placed — players fund them.");
+    local corner = 0;
+    foreach (raw_anchor in this.CornerAnchors()) {
+        corner++;
+        // Slide onto land if the corner itself is water.
+        local anchor = this.NearestLand(raw_anchor, Config.resource_radius);
+        local town_ok = this.FoundCornerTown(anchor);
+        local covered = this.EnsureResourceCoverage(anchor);
+        GSLog.Info("[postgen] Corner " + corner + "/4 @ tile " + anchor +
+                   " (from " + raw_anchor + "): raws " + covered + "/" + total_raws +
+                   ", town=" + (town_ok ? "yes" : "NO"));
     }
     this.postgen_done = true;
-    GSLog.Info("[postgen] Corner starter setup complete.");
+    GSLog.Info("[postgen] Corner setup complete (4 corners processed).");
 }
 
 // Integer square root (deterministic; avoids float sqrt and any
@@ -1661,6 +1824,21 @@ function MainGS::LogOutpostInventory(outposts, in_grace) {
     }
 }
 
+// Show the player's territory coverage in the Goals window, refreshed
+// each monthly victory check. Creates the goal once, then updates text.
+function MainGS::UpdateTerritoryGoal(pct, tgt_pct) {
+    local txt = "Territory owned: " + pct + "%  (win at " + tgt_pct + "%)";
+    if (this.territory_goal == null || this.territory_goal == -1 ||
+        !GSGoal.IsValidGoal(this.territory_goal)) {
+        local company = (this.human_company == -1)
+            ? GSCompany.COMPANY_INVALID : this.human_company;
+        this.territory_goal = GSGoal.New(company, txt, GSGoal.GT_NONE, 0);
+        if (this.territory_goal == null) this.territory_goal = -1;
+    } else {
+        GSGoal.SetText(this.territory_goal, txt);
+    }
+}
+
 function MainGS::CheckVictory(claim) {
     local map_x = GSMap.GetMapSizeX();
     local map_y = GSMap.GetMapSizeY();
@@ -1672,6 +1850,8 @@ function MainGS::CheckVictory(claim) {
     local target  = Config.victory_tile_ratio;
     local pct     = (ratio * 100.0).tointeger();
     local tgt_pct = (target * 100.0).tointeger();
+
+    this.UpdateTerritoryGoal(pct, tgt_pct);
 
     GSLog.Info("");
     GSLog.Info("[victory] Map coverage check:");
@@ -1862,6 +2042,7 @@ function MainGS::Save() {
         victory_achieved               = this.victory_achieved,
         terraform_configured           = this.terraform_configured,
         postgen_done                   = this.postgen_done,
+        territory_goal                 = this.territory_goal,
         prev_marked_for_demolition     = {},
         outpost_signs                  = {},
         outpost_labels                 = {},
@@ -1951,6 +2132,7 @@ function MainGS::Load(version, data) {
     this.victory_achieved               = false;
     this.terraform_configured           = false;
     this.postgen_done                   = false;
+    this.territory_goal                 = -1;
     this.prev_marked_for_demolition     = {};
     this.outpost_signs                  = {};
     this.outpost_labels                 = {};
@@ -1979,6 +2161,7 @@ function MainGS::Load(version, data) {
     if ("victory_achieved" in data) this.victory_achieved = data.victory_achieved;
     if ("terraform_configured" in data) this.terraform_configured = data.terraform_configured;
     if ("postgen_done" in data) this.postgen_done = data.postgen_done;
+    if ("territory_goal" in data) this.territory_goal = data.territory_goal;
     if ("prev_marked_for_demolition" in data &&
         typeof data.prev_marked_for_demolition == "table") {
         foreach (k, _ in data.prev_marked_for_demolition) {

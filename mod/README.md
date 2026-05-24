@@ -8,10 +8,10 @@ Squirrel/NML companion pieces.
 
 ```
 mod/
-├── newgrf/   NML source for the Outpost NewGRF (outpost.nml + sprites).
-│             Compiled with `nmlc` into build/outpost.grf.
+├── newgrf/   NML source for the Warworks NewGRF (warworks.nml + sprites).
+│             Compiled with `nmlc` into build/warworks.grf.
 ├── gs/       Squirrel source for the Game Script (info.nut, main.nut, …).
-│             Tarred into build/outpost_gs.tar.
+│             Tarred into build/warworks_gs.tar.
 └── build/    Generated artifacts (.grf, .tar). Gitignored.
 ```
 
@@ -25,17 +25,17 @@ mod/
 
 ```bash
 # NewGRF
-cd mod/newgrf && nmlc -o ../build/outpost.grf outpost.nml
+cd mod/newgrf && nmlc -o ../build/warworks.grf warworks.nml
 
 # Game Script
-cd mod/gs && tar -cf ../build/outpost_gs.tar .
+cd mod/gs && tar -cf ../build/warworks_gs.tar .
 ```
 
 ## Install (local OpenTTD content dirs)
 
 ```bash
-cp mod/build/outpost.grf       ~/Documents/OpenTTD/newgrf/
-cp mod/build/outpost_gs.tar    ~/Documents/OpenTTD/game/
+cp mod/build/warworks.grf       ~/Documents/OpenTTD/newgrf/
+cp mod/build/warworks_gs.tar    ~/Documents/OpenTTD/game/
 ```
 
 Then enable the NewGRF and select the Game Script in OpenTTD's settings
