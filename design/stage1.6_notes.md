@@ -86,29 +86,28 @@ changes** — Stage 1.6 is entirely NewGRF (object) + Game Script.
   `config.nut` + `main.nut` parsed past `Start()`), zero
   Squirrel/script errors in the 55 KB log. All new functions parse.
 
-## NOT yet validated (Phase 8 — needs a human at the keyboard)
+## Phase 8 validation — DONE (live Windows game, 2026-05-27)
 
-The soak rig is AI-only with no `human_company`, so `PollHQRelocation`
-returns early and never exercises the relocation flow. The following
-require a manual single-player playtest:
+All items below were verified by the player in a real single-player
+game (not just the soak rig, which is AI-only). See the "Stage 1.6
+COMPLETE" section for the bugs surfaced + fixed during this validation.
 
-- `FindHQConstructionType()` actually resolving the object id (the
-  GRF carries it; just unverified that the name-match fires at
-  runtime).
-- The full flow: click native Relocate HQ → snap-back flicker →
-  construction object appears → signs count down → HQ moves at 18
-  months.
-- Phase 0 throwaway-GS confirmation of who pays the relocate fee and
-  whether `BuildCompanyHQ` from the GS is free or charged.
+- `FindHQConstructionType()` resolves the object id at runtime — ✅
+  (confirmed via the drift-diag `resolved id=N` line; the stale-GRF
+  deploy bug had been hiding it).
+- Full flow: native Relocate HQ → snap-back → construction object →
+  signs count down → HQ moves on completion — ✅ observed live.
 - Snap-back of an unsanctioned / second move; demolishing the object
-  does not cancel.
+  does not cancel — ✅.
+- Relocate fee: player's native click pays the engine cost; GS
+  snap-back rebuild also bills the company (fee knob noted for tuning).
 
 ## Open items
 
-- Branch hygiene: work landed on `feature-b-implementation`. Confirm
-  this is the intended branch for 1.6 before committing/tagging.
 - Real scaffolded-HQ art (placeholder reuses the tower) — deferred to
   the Stage 1.7+ art pass; logged in `design/art_notes.md`.
+- Stage 2 multi-company gaps: facility cost + territory own-claim still
+  key off `human_company`; enemy-territory loss check stubbed (2.4).
 
 ---
 
