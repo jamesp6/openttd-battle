@@ -4,8 +4,8 @@
 # No waiting/polling: it just syncs current state and runs.
 #
 # Glob-driven so renames / new files are picked up automatically:
-#   mod\build\*.grf  -> Documents\OpenTTD\newgrf\
-#   mod\build\*.tar  -> Documents\OpenTTD\game\
+#   mod\newgrf\*.grf -> Documents\OpenTTD\newgrf\
+#   mod\gs\*.nut     -> Documents\OpenTTD\game\warworks-gs\  (mirrored)
 #   ai\<each-folder> -> Documents\OpenTTD\ai\<each-folder>   (mirrored)
 #
 # Usage:
@@ -24,7 +24,10 @@ $OpenTTDExe = "C:\Program Files\OpenTTD\openttd.exe"
 
 $ErrorActionPreference = "Stop"
 
-$buildSrc = Join-Path $ShareRoot "mod\build"
+# GRF source: the committed compiled .grf lives in mod\newgrf (built on the
+# VM by nmlc, then committed so it rides the Mac->NAS sync). It is NOT in
+# mod\build — that dir is the CMake C++ build output and is sync-excluded.
+$grfSrc   = Join-Path $ShareRoot "mod\newgrf"
 $gsSrc    = Join-Path $ShareRoot "mod\gs"        # loose .nut Game Script source
 $aiSrc    = Join-Path $ShareRoot "ai"
 $grfDir   = Join-Path $UserDir "newgrf"
@@ -36,7 +39,7 @@ $aiDstDir = Join-Path $UserDir "ai"
 if (-not (Test-Path $ShareRoot)) {
     Write-Error "Cannot reach the Unraid share: $ShareRoot`nIs the network up / mapped?"
 }
-if (-not (Test-Path $buildSrc)) { Write-Error "Missing on share: $buildSrc" }
+if (-not (Test-Path $grfSrc)) { Write-Error "Missing on share: $grfSrc" }
 
 Write-Host "OpenTTD user dir: $UserDir"
 Write-Host ""
@@ -79,7 +82,7 @@ if (-not $removedAny) { Write-Host "Cleanup: no legacy files present." }
 Write-Host ""
 
 Write-Host "Syncing NewGRF (*.grf) -> $grfDir"
-$grfs = Get-ChildItem $buildSrc -Filter *.grf -File -ErrorAction SilentlyContinue
+$grfs = Get-ChildItem $grfSrc -Filter *.grf -File -ErrorAction SilentlyContinue
 if (-not $grfs) { Write-Host "  (none found)" }
 foreach ($f in $grfs) { Sync-File $f.FullName (Join-Path $grfDir $f.Name) }
 

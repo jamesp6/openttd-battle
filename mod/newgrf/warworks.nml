@@ -987,8 +987,14 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
          * pre-places one near each HQ; players fund extras. */
         prob_in_game:         1;
         prob_map_gen:         0;
-        fund_cost_multiplier: 0;      /* free at dialog; GS charges £500k for
-                                         player-funded ones (starter is free) */
+        fund_cost_multiplier: 171;    /* Stage 1.6: dialog + shift-click show
+                                         the real cost (~£500,976 at game start;
+                                         runtime _price[BuildIndustry]=750,000,
+                                         (750000*171)>>8). The engine charges
+                                         this on build; the GS then trues-up to
+                                         exactly Config.facility_build_cost and
+                                         refunds the first of each type (concept
+                                         §11 "first free"). */
 
         map_colour:           88;     /* olive-khaki, matches MATE */
 
@@ -1062,7 +1068,7 @@ item (FEAT_INDUSTRIES, test_mate_cheat_plant) {
          * (graphics are independent of life_type). */
         life_type:            IND_LIFE_TYPE_EXTRACTIVE;
 
-        prob_in_game:         1;
+        prob_in_game:         0;   /* Stage 1.6: dev cheat plant — never spawn in-game */
         prob_map_gen:         0;
         fund_cost_multiplier: 0;
 
@@ -1106,7 +1112,7 @@ item (FEAT_INDUSTRIES, test_trps_cheat_plant) {
 
         life_type:            IND_LIFE_TYPE_EXTRACTIVE;
 
-        prob_in_game:         1;
+        prob_in_game:         0;   /* Stage 1.6: dev cheat plant — never spawn in-game */
         prob_map_gen:         0;
         fund_cost_multiplier: 0;
 
@@ -1148,7 +1154,7 @@ item (FEAT_INDUSTRIES, test_coal_source) {
 
         life_type:            IND_LIFE_TYPE_EXTRACTIVE;
 
-        prob_in_game:         1;
+        prob_in_game:         0;   /* Stage 1.6: dev cheat plant — never spawn in-game */
         prob_map_gen:         0;
         fund_cost_multiplier: 0;
 
@@ -1193,7 +1199,7 @@ item (FEAT_INDUSTRIES, test_supply_source) {
 
         life_type:            IND_LIFE_TYPE_EXTRACTIVE;
 
-        prob_in_game:         1;
+        prob_in_game:         0;   /* Stage 1.6: dev cheat plant — never spawn in-game */
         prob_map_gen:         0;
         fund_cost_multiplier: 0;
 
@@ -1366,8 +1372,14 @@ item (FEAT_INDUSTRIES, barracks) {
          * fund extras. Never spawns at world-gen. */
         prob_in_game:         1;
         prob_map_gen:         0;
-        fund_cost_multiplier: 0;      /* free at dialog; GS charges £500k for
-                                         player-funded ones (starter is free) */
+        fund_cost_multiplier: 171;    /* Stage 1.6: dialog + shift-click show
+                                         the real cost (~£500,976 at game start;
+                                         runtime _price[BuildIndustry]=750,000,
+                                         (750000*171)>>8). The engine charges
+                                         this on build; the GS then trues-up to
+                                         exactly Config.facility_build_cost and
+                                         refunds the first of each type (concept
+                                         §11 "first free"). */
 
         map_colour:           89;     /* green, distinct from MATE 88 */
 
@@ -1378,6 +1390,59 @@ item (FEAT_INDUSTRIES, barracks) {
         produce_cargo_arrival: produce_barracks;
         location_check:        barracks_location_ok;
         extra_text_industry:   sw_barracks_more_text;
+    }
+}
+
+/* ──────────────────────────────────────────────────────────────
+ * Stage 1.6 — HQ Construction Site (FEAT_OBJECTS)
+ *
+ * A GS-placed 2×2 object marking the destination tile of an
+ * in-progress company HQ relocation (18-month window). The GS spawns
+ * it on relocation start and clears it on completion; the real HQ
+ * then moves onto the same tile.
+ *
+ * Company livery: OBJ_FLAG_2CC makes the engine recolour the object
+ * to the owning company's colours (the GS builds it under company
+ * impersonation, so the owner is the relocating company). The reused
+ * guard-tower roof already sits in the company-colour palette range,
+ * so it tints automatically.
+ *
+ * NOT marked OBJ_FLAG_IRREMOVABLE on purpose: that flag blocks the
+ * owning company — and therefore the GS impersonating it — from
+ * clearing the object (engine: object_cmd.cpp ClearTile_Object, the
+ * CannotRemove branch refuses everyone but magic-bulldozer), which
+ * would make Phase 5 completion-removal impossible. Concept §11's
+ * "no cancellation" is instead enforced by the GS snap-back: if the
+ * player demolishes the site mid-window, the daily poll re-places it
+ * (same mechanism that reverts an unsanctioned HQ move).
+ *
+ * Placeholder art: reuses the Outpost guard-tower sprite on each
+ * tile. A dedicated scaffolded-HQ sprite is a later art pass — see
+ * design/art_notes.md.
+ * ────────────────────────────────────────────────────────────── */
+spritelayout sl_hq_construction {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:   spr_tower;
+        xoffset:  2;  yoffset: 2;  zoffset: 0;
+        xextent:  12; yextent: 12; zextent: 56;
+    }
+}
+
+item (FEAT_OBJECTS, hq_construction_site, 0) {
+    property {
+        class:                 "WWHQ";
+        classname:             string(STR_OBJCLASS_HQ_RELOC);
+        name:                  string(STR_OBJ_HQ_CONSTRUCTION_SITE);
+        climates_available:    ALL_CLIMATES;
+        size:                  [2, 2];
+        build_cost_multiplier: 0;
+        object_flags:          bitmask(OBJ_FLAG_2CC);
+        height:                8;
+        num_views:             1;
+    }
+    graphics {
+        default: sl_hq_construction;
     }
 }
 

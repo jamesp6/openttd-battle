@@ -59,7 +59,11 @@ Config <- {
     // Player-funded Munitions Works / Barracks cost (the GS-placed corner
     // starters are free). Charged GS-side on industry open.
     facility_build_cost   = 500000,
-    starter_corner_margin = 24,   // corner anchor inset from map edges
+    // Corner anchor inset from the map edge, in tiles. 0 = the literal
+    // map-corner tile (0,0) etc.; NearestLand then slides off the void/
+    // water rim to the closest land by that corner. Raise to pull the
+    // start zones further inland.
+    starter_corner_margin = 0,
     // Vanilla cargo labels the Munitions Works consumes and the GS
     // guarantees coverage for. Wood = vanilla "Lumber"/timber.
     munitions_raw_labels  = ["COAL", "OIL_", "IORE", "GRAI", "LVST", "WOOD"],
@@ -209,6 +213,26 @@ Config <- {
     // essentially "dominate half the map". Stage 2+ replaces this
     // with a competitive condition.
     victory_tile_ratio = 0.5,
+
+    // ---------------------------------------------------------------
+    // HQ relocation (Stage 1.6)
+    // ---------------------------------------------------------------
+    //
+    // Concept §11 "HQ relocation (LOCKED — native button trigger,
+    // snap-back)". The player triggers a relocation with the vanilla
+    // company-window "Relocate HQ" button. The GS detects it on the
+    // daily poll, snaps the real HQ back to its old tile, spawns the
+    // HQConstructionSite NewGRF object at the chosen target, and runs
+    // this countdown. At the end the real HQ moves to the target.
+    //
+    //   hq_relocation_months : length of the construction window, in
+    //                          in-game months. Concept §11 baseline =
+    //                          18 (~54 real minutes at default speed).
+    //                          The countdown is date-based (target =
+    //                          start date + this many months) so
+    //                          calendar-length variance does not drift
+    //                          the timer.
+    hq_relocation_months = 18,
 
     // ---------------------------------------------------------------
     // Logging

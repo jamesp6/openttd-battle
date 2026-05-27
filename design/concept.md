@@ -1352,6 +1352,15 @@ mechanics; this list grows as decisions land.
   priority.
 - (more sprite needs to be added as design lands)
 
+### Tooling / sync reference
+
+- **Windows sync script** (for the playtest/Windows box that runs the
+  built game): `\\192.168.178.101\documents\code\openttd-battle\scripts\windows`
+  — the Unraid `documents` SMB share, under
+  `code/openttd-battle/scripts/windows`. Mirror of the Mac→Unraid
+  one-way sync (CLAUDE.md §12). Use to pull mod files onto the
+  Windows playtest machine.
+
 ## 13. Parked ideas (future exploration, not in scope yet)
 
 - **Schwere Gustav — rail-mounted superweapon.** The historical

@@ -19,16 +19,16 @@
 > "Opens/Closes in X days" signs count down, then (after 18 in-game
 > months) watch the real HQ move to the new tile.
 >
-> **HQ-outside-territory loss (active at 1.6, solo-testable):** the
-> company is shut down if EITHER HQ site (the real HQ, and during a
-> relocation window the construction site) sits outside the company's
-> own territory. Checked **monthly, after the territory recompute**.
-> Because the HQ has no inherent territory radius (§11 — all player
-> territory comes from supplied Outposts), this is testable
-> single-player with no enemy: let an Outpost shrink/starve until its
-> radius no longer covers the HQ, and the company should be shut down.
-> The Stage 2.4 "enemy engulfment" trigger is a stricter special case
-> of the same check and still wires up later.
+> **HQ-in-enemy-territory loss (DECIDED 2026-05-24 — enemy only):**
+> the company is shut down if EITHER HQ site (the real HQ, and during
+> a relocation window the construction site) falls into **enemy**
+> territory. An HQ on the company's own claim OR on neutral land is
+> safe — this matches §11 "players build freely on neutral". The
+> check runs **monthly, after the territory recompute**, so it reads
+> fresh borders. At Stage 1.6 there is no enemy, so the enemy-test
+> stub always returns false and the loss is not solo-testable; the
+> cadence + hook are built now and Stage 2.4 connects the real enemy
+> check + loss path.
 >
 > **Read first:**
 > - `CLAUDE.md` §13, §14
@@ -55,14 +55,12 @@
 > - Snap-back also blocks unsanctioned moves (no active valid
 >   window → revert on next poll)
 > - Monthly check, run after the territory recompute: if either HQ
->   site is outside the company's own territory, shut the company
->   down (active and solo-testable at 1.6)
-> - Stub for the stricter "site in enemy territory = loss" special
->   case (no enemy at Stage 1.6 — log and document where it plugs in)
+>   site falls into ENEMY territory, shut the company down. Enemy-test
+>   is a stub returning false at 1.6 (no enemy); own + neutral land
+>   are always safe. Build the cadence + hook; Stage 2.4 connects it.
 >
-> Single company. No enemy. The HQ-outside-own-territory loss is live
-> and testable now; the enemy-engulfment special case wires up in
-> Stage 2.4.
+> Single company. No enemy. The HQ-in-enemy-territory loss hook is
+> built but inert (stub) at 1.6; it goes live in Stage 2.4.
 >
 > **Note on construction-site pattern:** the HQ-relocation
 > construction site is its own thing — a custom NewGRF *object*
@@ -103,14 +101,24 @@
 - [ ] In `warworks.nml` (or a new `hq_relocation.nml` file if the
       spec grows), define a new NewGRF object type
       `HQConstructionSite`:
-      - Footprint matches the vanilla HQ (4×4 in OpenTTD; verify).
+      - Footprint matches the vanilla HQ — **2×2** in OpenTTD
+        (verified: `src/object_cmd.cpp` indexes `_object_hq` by
+        `TileY<<1 | TileX`, a 2×2 grid). NOT 4×4.
       - Sprite: visually similar to a player HQ with an
         unfinished / scaffolded overlay, or a clear "WIP" cue.
         Instantly recognisable as "an HQ being built here."
       - 2CC tinted with owning company colour so both HQ sites
-        share the same livery.
-      - Cannot be removed by player demolish (locked until
-        completion or loss).
+        share the same livery (`OBJ_FLAG_2CC`; GS builds it under
+        company impersonation so the owner is the relocating company).
+      - **Deliberately REMOVABLE** (no `OBJ_FLAG_IRREMOVABLE`).
+        IMPLEMENTATION FINDING: that flag blocks the owning company —
+        and therefore the GS impersonating it — from clearing the
+        object (`src/object_cmd.cpp` `ClearTile_Object`, the
+        `CannotRemove` branch refuses everyone but magic-bulldozer),
+        which would make Phase 5 completion-removal impossible. The
+        "player cannot cancel" requirement is met instead by the GS
+        making the **countdown authoritative** (timer lives in the GS,
+        not the object) — see Phase 7.
 - [ ] Compile and verify the object can be placed via GS test
       script.
 
@@ -200,47 +208,50 @@ no `SPET_BUTTON_TILE`. The GS only watches the result.
 - [ ] Test: trigger a relocation, advance 18 in-game months, watch
       the completion.
 
-## Phase 6 — HQ-outside-territory loss condition
+## Phase 6 — HQ-in-enemy-territory loss hook (stub at 1.6)
 
-The rule: a company is shut down if EITHER HQ site lies outside the
-company's own territory. The two sites are the real HQ at all times,
-plus — during an active relocation window — the construction site at
-`target_tile`. The HQ has no inherent territory radius (§11), so its
-coverage comes entirely from supplied Outposts; an Outpost that
-shrinks or starves can leave an HQ stranded. This is fully testable
-single-player at Stage 1.6 (no enemy required).
+The rule (DECIDED — enemy only): a company is shut down if EITHER HQ
+site falls into **enemy** territory. The two sites are the real HQ at
+all times, plus — during an active relocation window — the
+construction site at `target_tile`. An HQ on the company's own claim
+OR on neutral land is safe (§11 "build freely on neutral"). At
+Stage 1.6 there is no enemy, so this is not solo-testable; build the
+cadence + hook and leave the enemy test stubbed.
 
 - [ ] Run this check **monthly**, ordered to fire **after** the
-      territory recompute for the tick (so it reads fresh borders,
-      not last month's). Confirm the recompute cadence + ordering
-      against the Stage 1.5 territory pass and document it in
-      `design/stage1.6_notes.md`.
+      territory recompute (after `BuildClaimMatrix` / `ApplyBoundary`
+      in `MaybeProcessMonth`) so it reads fresh borders. Document the
+      ordering in `design/stage1.6_notes.md`.
 - [ ] For each company, gather the HQ sites to test:
-      `old_hq_tile` / current real HQ always; `target_tile` only
-      while a relocation window is active.
-- [ ] Check each against ownership:
-      `if (!TileInOwnTerritory(company, site)) {
+      current real HQ always; `target_tile` only while a relocation
+      window is active.
+- [ ] Check each site:
+      `if (TileInEnemyTerritory(company, site)) {
               TriggerCompanyLoss(company);
        }`
-- [ ] `TileInOwnTerritory(company, tile)` reads the Stage 1.5
-      territory data. Implement it for real at 1.6 (the data exists
-      single-player). The stricter Stage 2.4 "enemy engulfment" case
-      is a specialisation of the negation — note in
-      `design/stage1.6_notes.md` where the enemy-territory branch
-      plugs in.
-- [ ] `TriggerCompanyLoss(company)` shuts the company down. At
-      Stage 1.6 wire it to whatever single-player loss/end path is
-      available (or, if none exists yet, log + end the match) and
-      document the seam so Stage 2.4 can route it to the proper
-      bankruptcy / surrender path.
+- [ ] `TileInEnemyTerritory(company, tile)` is a **stub returning
+      false** at Stage 1.6 (no enemy claim matrix exists yet). Own +
+      neutral tiles are never "enemy", so the stub is correct, not a
+      placeholder lie. Document in `design/stage1.6_notes.md` that
+      Stage 2.4 implements it against the per-company enemy claim
+      matrices.
+- [ ] `TriggerCompanyLoss(company)` is also a stub at Stage 1.6 —
+      log to console and continue. Document the seam so Stage 2.4 can
+      route it to the bankruptcy / surrender path.
 
 ## Phase 7 — Cancellation policy (re-confirm)
 
 §11 says no cancellation, no refund. Re-confirm by code:
 
-- [ ] Player demolish on the construction site must be rejected by
-      the `HQConstructionSite`'s non-removable flag (set in
-      Phase 1).
+- [ ] Cancellation is impossible because the **countdown is
+      GS-authoritative**, not tied to the object (Phase 1 finding: a
+      non-removable flag would also block the GS's own completion
+      removal, and there is no GS API to detect/re-place the object
+      per-tile). If the player demolishes the cosmetic construction
+      object mid-window, the timer keeps running and the relocation
+      completes on schedule; the two signs carry the clock meanwhile.
+      Net effect matches §11 "no cancellation" — demolishing the site
+      buys the player nothing.
 - [ ] No "cancel relocation" mechanism. A player who clicks the
       native Relocate HQ button again mid-window is just attempting
       another move — the snap-back reverts it, the existing window
@@ -271,12 +282,10 @@ single-player at Stage 1.6 (no enemy required).
   - Try an **unsanctioned** move: relocate with no valid window
     expectation (e.g. to an illegal tile). Confirm snap-back
     reverts it and the fee was charged.
-  - **HQ-outside-territory loss:** starve/shrink an Outpost until
-    its radius no longer covers the HQ tile. On the next monthly
-    pass (after territory recompute) confirm the company is shut
-    down. Repeat with a relocation in flight, starving the area
-    around `target_tile`, to confirm the construction site also
-    triggers the loss.
+  - **HQ-in-enemy-territory loss:** not solo-testable at 1.6 (no
+    enemy). Just confirm the monthly hook runs after the territory
+    recompute and the stub returns false (HQ on own/neutral land is
+    never flagged). Real test deferred to Stage 2.4.
 - [ ] Write findings to `design/stage1.6_notes.md`.
 
 ## Phase 9 — Hand-off prep
@@ -302,10 +311,8 @@ single-player at Stage 1.6 (no enemy required).
 ## Out of scope for Stage 1.6
 
 - Enemy-territory engulfment trigger firing for real (Stage 2.4) —
-  the generic HQ-outside-own-territory loss IS in scope at 1.6; only
-  the stricter enemy-specialisation defers
-- Full bankruptcy / surrender routing (Stage 2.4) — at 1.6
-  `TriggerCompanyLoss` uses the available single-player loss/end path
+  the monthly hook + cadence are built at 1.6 but the enemy test and
+  `TriggerCompanyLoss` are stubs; both go live in Stage 2.4
 - HQ relocation in matches with more than one company — the rule
   is the same but the test surface needs the multiplayer
   infrastructure

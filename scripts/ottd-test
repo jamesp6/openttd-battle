@@ -28,6 +28,7 @@ RUNNER_DIR="$SCEN_DIR/_runner"
 BIN="${OTTD_BIN:-$REPO/build/openttd}"
 TICKS="${OTTD_TICKS:-20000}"
 TIMEOUT="${OTTD_TIMEOUT:-120}"
+MAP="${OTTD_MAP:-8}"   # log2(map edge); 8=256x256 (default), 7=128x128, 9=512x512
 KEEP="${OTTD_KEEP:-0}"
 RUNS_ROOT="$REPO/testing/.runs"
 
@@ -103,11 +104,19 @@ run_one() {
 	# Stage the idle AI and a game-start console script that runs `start_ai`,
 	# so a company is created at new-game time. The GS then puppets it via
 	# GSCompanyMode. (game_start.scr is exec'd by OnStartGame, openttd.cpp.)
+	# `@requires-company` → 1 idle-AI company. `@requires-company:N` → N
+	# companies (multi-company tests). Multiple start_ai lines each spawn a
+	# fresh AI company.
 	if grep -q '@requires-company' "$scenario_file" 2>/dev/null; then
+		n_ai="$(grep -oE '@requires-company:[0-9]+' "$scenario_file" | head -1 | grep -oE '[0-9]+$')"
+		[ -z "$n_ai" ] && n_ai=1
 		mkdir -p "$rundir/ai/idle-ai" "$rundir/scripts"
 		cp "$RUNNER_DIR/idle-ai/info.nut" "$rundir/ai/idle-ai/info.nut"
 		cp "$RUNNER_DIR/idle-ai/main.nut" "$rundir/ai/idle-ai/main.nut"
-		echo "start_ai IdleTestAI" > "$rundir/scripts/game_start.scr"
+		: > "$rundir/scripts/game_start.scr"
+		for _i in $(seq 1 "$n_ai"); do
+			echo "start_ai IdleTestAI" >> "$rundir/scripts/game_start.scr"
+		done
 	fi
 
 	# Minimal deterministic config. Working dir is an openttd search
@@ -124,8 +133,8 @@ run_one() {
 		[game_creation]
 		town_name = english
 		landscape = temperate
-		map_x = 8
-		map_y = 8
+		map_x = $MAP
+		map_y = $MAP
 
 		[ai_players]
 		none =

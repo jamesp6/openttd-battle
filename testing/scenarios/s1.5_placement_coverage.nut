@@ -30,6 +30,59 @@ function _industry_type_near(type_id, tile, radius) {
 	return false;
 }
 
+// The four TRUE map corners (tile edges, not the inset starter anchors).
+// Coverage is asserted relative to these, so the test measures what the
+// player actually sees ("a producer within N tiles of the corner"), not
+// distance from the slid NearestLand anchor the setup happened to use.
+function _map_corners() {
+	local mx = GSMap.GetMapSizeX() - 1;
+	local my = GSMap.GetMapSizeY() - 1;
+	return [
+		GSMap.GetTileIndex(0,  0),
+		GSMap.GetTileIndex(mx, 0),
+		GSMap.GetTileIndex(0,  my),
+		GSMap.GetTileIndex(mx, my),
+	];
+}
+
+// Offset of `tile` relative to its nearest map corner. Returns a table
+// { corner, dx, dy, dist } where dx/dy are signed so POSITIVE points into
+// the map interior, and dist is the Chebyshev distance from that corner.
+function _rel_to_nearest_corner(tile) {
+	local tx = GSMap.GetTileX(tile), ty = GSMap.GetTileY(tile);
+	local mx = GSMap.GetMapSizeX() - 1, my = GSMap.GetMapSizeY() - 1;
+	local corners = [[0, 0], [mx, 0], [0, my], [mx, my]];
+	local best = 0, bestd = -1;
+	for (local i = 0; i < 4; i++) {
+		local dx = tx - corners[i][0], dy = ty - corners[i][1];
+		local adx = (dx < 0) ? -dx : dx, ady = (dy < 0) ? -dy : dy;
+		local d = (adx > ady) ? adx : ady;
+		if (bestd < 0 || d < bestd) { bestd = d; best = i; }
+	}
+	local cx = corners[best][0], cy = corners[best][1];
+	return {
+		corner = best,
+		dx     = (cx == 0) ? (tx - cx) : (cx - tx),
+		dy     = (cy == 0) ? (ty - cy) : (cy - ty),
+		dist   = bestd,
+	};
+}
+
+// Nearest producer of `cargo_id` to `corner`, or null if none exists.
+// Returns { iid, loc, dist }.
+function _nearest_producer(cargo_id, corner) {
+	if (cargo_id == -1) return null;
+	local best = -1, bestd = -1;
+	foreach (iid, _ in GSIndustryList_CargoProducing(cargo_id)) {
+		local loc = GSIndustry.GetLocation(iid);
+		if (loc == GSMap.TILE_INVALID) continue;
+		local d = GSMap.DistanceMax(loc, corner);
+		if (bestd < 0 || d < bestd) { bestd = d; best = iid; }
+	}
+	if (best == -1) return null;
+	return { iid = best, loc = GSIndustry.GetLocation(best), dist = bestd };
+}
+
 function RunTests(t) {
 	local gs = MainGS();
 
@@ -48,17 +101,31 @@ function RunTests(t) {
 
 	// Munitions Works + Barracks are NOT pre-placed anymore (players fund
 	// them); only raw coverage + a town are guaranteed per corner.
+	// Measure coverage relative to the TRUE map corner, not the slid
+	// NearestLand anchor the setup used. The nearest producer's position is
+	// reported as a signed (dx,dy) offset from that corner (positive =
+	// inward) plus its Chebyshev distance, so a coverage gap shows exactly
+	// how far out of the radius the closest producer actually sits.
 	local raws_ok = true, towns_ok = true;
 	local missing = "";
-	foreach (idx, raw_anchor in gs.CornerAnchors()) {
-		local a = gs.NearestLand(raw_anchor, radius);
+	foreach (idx, corner in _map_corners()) {
 		foreach (label in Config.munitions_raw_labels) {
 			local cid = gs.CargoIdByLabel(label);
-			if (!gs.HasProducerNear(cid, a, radius)) {
-				raws_ok = false; missing += "corner" + idx + ":" + label + " ";
+			local np  = _nearest_producer(cid, corner);
+			if (np == null || np.dist > radius) {
+				raws_ok = false;
+				local where;
+				if (np == null) {
+					where = "(no producer on map)";
+				} else {
+					local rel = _rel_to_nearest_corner(np.loc);
+					where = "(nearest dist=" + np.dist + " rel(+" + rel.dx +
+					        ",+" + rel.dy + ")->corner" + rel.corner + ")";
+				}
+				missing += "corner" + idx + ":" + label + where + " ";
 			}
 		}
-		if (!_town_near(a, radius)) towns_ok = false;
+		if (!_town_near(corner, radius)) towns_ok = false;
 	}
 	GSLog.Info("[cov] missing raws: [" + missing + "]");
 

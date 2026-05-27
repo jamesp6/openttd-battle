@@ -1,12 +1,16 @@
 ##grflangid 0x01
 ##plural 0
 
-STR_GRF_NAME            :Battle mod — Warworks (Stage 1.5)
-STR_GRF_DESC            :Stage 1.5 military production chain. Outpost (player-fundable territory anchor); Munitions Works (vanilla inputs → Materiel); Barracks (Materiel + Civilians → Troops). Civilians = relabelled Passengers. Companion Game Script required.
+STR_GRF_NAME            :Battle mod — Warworks (Stage 1.6)
+STR_GRF_DESC            :Stage 1.6 military production chain + HQ relocation. Outpost (player-fundable territory anchor); Munitions Works (vanilla inputs → Materiel); Barracks (Materiel + Civilians → Troops); HQ Construction Site (relocation marker). Civilians = relabelled Passengers. Companion Game Script required.
 STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
 
 STR_IND_OUTPOST         :Outpost
 STR_STATION_OUTPOST     :{STRING} Outpost
+
+# Stage 1.6 — HQ relocation construction site (FEAT_OBJECTS)
+STR_OBJCLASS_HQ_RELOC        :HQ relocation
+STR_OBJ_HQ_CONSTRUCTION_SITE :HQ Construction Site
 
 STR_IND_MIL_SUPPLY_PLANT :Munitions Works
 STR_STATION_MIL_SUPPLY  :{STRING} Munitions Works

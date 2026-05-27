@@ -205,9 +205,12 @@ class MainGS extends GSController {
     outpost_troops_last_month      = null;
 
     // Company / founding tracking
-    human_company    = -1;
-    founding_date    = -1;
+    human_company    = -1;     // FIRST company; drives Stage-1 single-company features
+    founding_date    = -1;     // founding date of human_company (legacy)
     bonus_pending    = true;
+    // Per-company founding dates (company_id -> date) for ALL companies.
+    // Drives the multi-company HQ-relocation poll + per-company grace.
+    company_founding = null;
 
     // Monthly tick boundary
     last_processed_month = -1;
@@ -275,6 +278,25 @@ class MainGS extends GSController {
     // Victory state (one-shot; set true once threshold reached)
     victory_achieved               = false;
 
+    // --- Stage 1.6 — HQ relocation -----------------------------------
+    //
+    //   hqcs_object_type : resolved FEAT_OBJECTS type id for the
+    //                      HQ Construction Site (-1 until GRF loaded).
+    //   hq_current_tile  : company_id -> last SANCTIONED HQ tile. Kept
+    //                      in sync by every GS-initiated HQ move so the
+    //                      daily poll only reacts to player relocations.
+    //   hq_relocation    : company_id -> { target_tile, old_hq_tile,
+    //                      target_date, opens_sign, closes_sign } for
+    //                      the one outstanding relocation window.
+    hqcs_object_type               = -1;
+    hq_current_tile                = null;
+    hq_relocation                  = null;
+    // Last monthly territory claim matrix (tile -> true), the union of all
+    // stocked Outposts' claimed tiles. Used by the HQ-relocation territory
+    // rule: after the founding grace, the HQ may only relocate into own
+    // territory. Recomputed each ProcessMonthEnd; not persisted.
+    claim_matrix                   = null;
+
     // --- Stage 1.3 ---------------------------------------------------
 
     // Terraform rate-limit applied once at match start (Phase 3).
@@ -333,6 +355,10 @@ function MainGS::Start() {
     if (this.facility_count             == null) this.facility_count             = {};
     if (this.outpost_offense_component  == null) this.outpost_offense_component  = {};
     if (this.outpost_troops_last_month  == null) this.outpost_troops_last_month  = {};
+    if (this.hq_current_tile            == null) this.hq_current_tile            = {};
+    if (this.hq_relocation              == null) this.hq_relocation              = {};
+    if (this.claim_matrix               == null) this.claim_matrix               = {};
+    if (this.company_founding           == null) this.company_founding           = {};
 
     // Force the game setting that allows multiple industries of the
     // same type per town. Without this, OpenTTD's
@@ -349,38 +375,52 @@ function MainGS::Start() {
     this.ConfigureTerraformBudget();
 
     while (true) {
-        this.DrainEvents();
-
-        if (this.outpost_type == -1) {
-            this.outpost_type = this.FindOutpostType();
-            if (this.outpost_type != -1) {
-                GSLog.Info("Outpost industry type id = " + this.outpost_type);
-            }
-        }
-        if (this.defense_cargo == -1) {
-            this.defense_cargo = this.FindDefenseCargo();
-            if (this.defense_cargo != -1) {
-                GSLog.Info("Defense cargo id = " + this.defense_cargo +
-                           " (label MATE — Materiel)");
-            }
-        }
-        if (this.offense_cargo == -1) {
-            this.offense_cargo = this.FindOffenseCargo();
-            if (this.offense_cargo != -1) {
-                GSLog.Info("Offense cargo id = " + this.offense_cargo +
-                           " (label TRPS — Troops)");
-            }
-        }
-
-        // Stage 1.5 Phase 5: one-shot corner starter setup (runs once
-        // both mod cargoes are resolved).
-        this.RunPostGenSetup();
-
-        this.MaybeProcessMonth();
-        this.MaybeProcessWeek();
-
+        this.Tick();
         GSController.Sleep(74);   // ~1 game day
     }
+}
+
+// One iteration of the main loop. Factored out of Start() so scripted
+// tests can drive the EXACT per-tick logic the live game runs (company
+// registration, type resolution, post-gen, monthly/weekly work, and the
+// HQ-relocation poll) instead of hand-calling individual methods.
+function MainGS::Tick() {
+    this.DrainEvents();
+
+    // Register all companies. Companies created before this GS starts
+    // (the SP human company; the initial MP companies) never deliver
+    // ET_COMPANY_NEW, and MP companies can join mid-game, so scan every
+    // iteration (cheap, idempotent) in addition to the event path.
+    this.ScanForCompanies();
+
+    if (this.outpost_type == -1) {
+        this.outpost_type = this.FindOutpostType();
+        if (this.outpost_type != -1) {
+            GSLog.Info("Outpost industry type id = " + this.outpost_type);
+        }
+    }
+    if (this.defense_cargo == -1) {
+        this.defense_cargo = this.FindDefenseCargo();
+        if (this.defense_cargo != -1) {
+            GSLog.Info("Defense cargo id = " + this.defense_cargo +
+                       " (label MATE — Materiel)");
+        }
+    }
+    if (this.offense_cargo == -1) {
+        this.offense_cargo = this.FindOffenseCargo();
+        if (this.offense_cargo != -1) {
+            GSLog.Info("Offense cargo id = " + this.offense_cargo +
+                       " (label TRPS — Troops)");
+        }
+    }
+
+    // Stage 1.5 Phase 5: one-shot corner starter setup (runs once both
+    // mod cargoes are resolved).
+    this.RunPostGenSetup();
+
+    this.MaybeProcessMonth();
+    this.MaybeProcessWeek();
+    this.PollHQRelocation();   // Stage 1.6 — daily HQ relocation poll
 }
 
 // Run the weekly tasks (border-sign decay) if a game-week has
@@ -510,33 +550,61 @@ function MainGS::DrainEvents() {
         if (et != GSEvent.ET_COMPANY_NEW) continue;
 
         local ce  = GSEventCompanyNew.Convert(e);
-        local cid = ce.GetCompanyID();
-        this.human_company = cid;
-        this.founding_date = GSDate.GetCurrentDate();
-        GSLog.Info("");
-        GSLog.Info("[event] New company created.");
-        GSLog.Info("  Company ID:    " + cid);
-        GSLog.Info("  Founding date: " + _FormatDate(this.founding_date));
-        GSLog.Info("  Grace period:  " + Config.grace_months +
-                   " months (ends approximately " +
-                   _MonthName(((GSDate.GetMonth(this.founding_date) - 1 +
-                                Config.grace_months) % 12) + 1) +
-                   " " + (GSDate.GetYear(this.founding_date) +
-                   ((GSDate.GetMonth(this.founding_date) - 1 + Config.grace_months) / 12)) +
-                   ")");
-        if (this.bonus_pending && Config.starter_cash_bonus > 0) {
-            GSCompany.ChangeBankBalance(
-                cid,
-                Config.starter_cash_bonus,
-                GSCompany.EXPENSES_OTHER,
-                GSMap.TILE_INVALID
-            );
-            GSLog.Info("  Starter bonus granted: " + Config.starter_cash_bonus);
-            this.bonus_pending = false;
-        }
-        GSLog.Info("");
+        this.RegisterCompany(ce.GetCompanyID(), "event");
     }
 }
+
+// Register `cid` as the human company: record it, set the founding date,
+// grant the one-off starter bonus. Called from the ET_COMPANY_NEW event
+// AND from the startup scan below. Idempotent — no-op once a company is
+// already adopted.
+//
+// `source` is "event" (caught ET_COMPANY_NEW) or "scan" (found by the
+// startup fallback). The scan path is essential: in single-player the
+// human company is created at world-init, BEFORE this GS instance starts
+// draining events, so the ET_COMPANY_NEW never reaches us. Without the
+// scan, human_company stays -1 and everything keyed on it silently dies
+// (facility charges, HQ relocation poll, territory loss check).
+function MainGS::RegisterCompany(cid, source) {
+    if (this.company_founding == null) this.company_founding = {};
+    if (!(cid in this.company_founding)) {
+        this.company_founding[cid] <- GSDate.GetCurrentDate();
+        GSLog.Info("[company] Registered company " + cid + " (via " + source +
+                   "); founding " + _FormatDate(this.company_founding[cid]) +
+                   ", grace " + Config.grace_months + " months.");
+    }
+    // Legacy single-company hook: the FIRST company drives the Stage-1
+    // single-company features (territory, victory, signs, offense, facility
+    // cost) and gets the one-off starter bonus. Multi-company generalisation
+    // of those is Stage 2; HQ relocation below is already per-company.
+    if (this.human_company == -1) {
+        this.human_company = cid;
+        this.founding_date = this.company_founding[cid];
+        if (this.bonus_pending && Config.starter_cash_bonus > 0) {
+            GSCompany.ChangeBankBalance(cid, Config.starter_cash_bonus,
+                GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
+            GSLog.Info("[company] Starter bonus granted to company " + cid +
+                       ": " + Config.starter_cash_bonus);
+            this.bonus_pending = false;
+        }
+    }
+}
+
+// Register every valid company. Essential because companies created before
+// this GS starts draining events (the SP human company; the initial MP
+// companies) never deliver ET_COMPANY_NEW to us. Cheap (≤15 probes); called
+// every loop iteration so companies that join mid-game are also picked up
+// (in addition to the event path).
+function MainGS::ScanForCompanies() {
+    for (local i = GSCompany.COMPANY_FIRST; i < GSCompany.COMPANY_LAST; i++) {
+        if (GSCompany.ResolveCompanyID(i) != GSCompany.COMPANY_INVALID) {
+            this.RegisterCompany(i, "scan");
+        }
+    }
+}
+
+// Back-compat alias (older callers / scenarios).
+function MainGS::ScanForHumanCompany() { this.ScanForCompanies(); }
 
 // --- Stage 1.3: build cost, terraform budget, demolition ----------
 
@@ -562,9 +630,11 @@ function MainGS::HandleIndustryOpen(industry_id) {
     }
     if (!GSIndustry.IsValidIndustry(industry_id)) return;
 
-    // Munitions Works / Barracks: the FIRST of each type a company funds is
-    // free; every subsequent one costs facility_build_cost. (Nothing is
-    // pre-placed at corners anymore — players fund all of them.)
+    // Munitions Works / Barracks pricing (Stage 1.6 model): the NewGRF
+    // fund_cost_multiplier makes the ENGINE charge ~£500k at the fund
+    // dialog (so the dialog + shift-click show the real price). Concept
+    // §11 "first of each type is free" is preserved by the GS REFUNDING
+    // the first facility of each type; 2nd+ keep the engine's charge.
     local itype = GSIndustry.GetIndustryType(industry_id);
     local mw_type = this.FindIndustryTypeByName("Munitions Works");
     local bk_type = this.FindIndustryTypeByName("Barracks");
@@ -575,14 +645,27 @@ function MainGS::HandleIndustryOpen(industry_id) {
         local n = (key in this.facility_count) ? this.facility_count[key] : 0;
         this.facility_count[key] <- n + 1;
         local tile = GSIndustry.GetLocation(industry_id);
-        if (n == 0) {
-            GSLog.Info("[event] First " + label + " #" + industry_id +
-                       " — free.");
-        } else if (this.human_company != -1 && Config.facility_build_cost > 0) {
-            GSCompany.ChangeBankBalance(this.human_company,
-                -Config.facility_build_cost, GSCompany.EXPENSES_CONSTRUCTION, tile);
-            GSLog.Info("[event] " + label + " #" + industry_id + " (#" + (n + 1) +
-                       " for company) — charged £" + Config.facility_build_cost);
+        // The engine already charged the fund_cost_multiplier price (shown
+        // in the dialog). Read it back so we can reconcile to the exact
+        // design value. n==0 → first of type is free (refund the whole
+        // charge); n>0 → true-up so the net is exactly facility_build_cost.
+        local engine_cost = GSIndustryType.GetConstructionCost(itype);
+        if (this.human_company != -1) {
+            if (n == 0) {
+                GSCompany.ChangeBankBalance(this.human_company,
+                    engine_cost, GSCompany.EXPENSES_CONSTRUCTION, tile);
+                GSLog.Info("[event] First " + label + " #" + industry_id +
+                           " — free (refunded engine charge £" + engine_cost + ").");
+            } else {
+                local adjust = engine_cost - Config.facility_build_cost;
+                if (adjust != 0) {
+                    GSCompany.ChangeBankBalance(this.human_company,
+                        adjust, GSCompany.EXPENSES_CONSTRUCTION, tile);
+                }
+                GSLog.Info("[event] " + label + " #" + industry_id + " (#" + (n + 1) +
+                           " for company) — net £" + Config.facility_build_cost +
+                           " (engine £" + engine_cost + ", trued-up by £" + adjust + ").");
+            }
         }
         return;   // facilities handled; not an Outpost
     }
@@ -729,6 +812,367 @@ function MainGS::FindOffenseCargo() {
 }
 
 // ════════════════════════════════════════════════════════════════
+// Stage 1.6 — HQ relocation (native button trigger + snap-back)
+//
+// Concept §11 (LOCKED). The player triggers a relocation with the
+// vanilla company-window "Relocate HQ" button. The engine moves the
+// real HQ immediately; this GS watches the result on the DAILY poll
+// (the main loop sleeps ~1 game day) and:
+//   1. snaps the real HQ back to its old tile (BuildCompanyHQ);
+//   2. validates the chosen target;
+//   3. on success, spawns the HQConstructionSite object at the target
+//      and starts a date-based countdown (Config.hq_relocation_months);
+//   4. drops two map signs ("Closes in N days" at the old HQ, "Opens
+//      in N days" at the target) and refreshes them daily;
+//   5. at the target date, removes the object and moves the real HQ
+//      onto the target tile.
+//
+// The countdown is authoritative and lives entirely in the GS, NOT in
+// the construction object. There is no GS API to query "is my object
+// still on this tile", and the object is deliberately removable (the
+// IRREMOVABLE NewGRF flag would also block the GS from clearing it at
+// completion — see warworks.nml). Concept §11 "no cancellation" is
+// satisfied regardless: if the player demolishes the cosmetic object
+// mid-window, the timer keeps running and the relocation completes on
+// schedule. The signs carry the clock in the meantime.
+//
+// Snap-back also blocks unsanctioned moves: any HQ move with no valid
+// relocation window is reverted, and a second move while a window is
+// already running is ignored (the player just ate another engine
+// relocate fee — the fee is the deterrent, concept §11).
+//
+// GS-initiated HQ moves (snap-back + completion) update
+// hq_current_tile BEFORE/at the BuildCompanyHQ call, so the next poll
+// sees no change and does not mistake them for a player relocation.
+//
+// Stage 1 is single-company; the poll services this.human_company.
+// The structure loops trivially to all companies in Stage 2.
+// ════════════════════════════════════════════════════════════════
+
+// Resolve the HQConstructionSite FEAT_OBJECTS type id by name match
+// (mirrors FindOutpostType). Returns -1 until the GRF is loaded.
+function MainGS::FindHQConstructionType() {
+    local types = GSObjectTypeList();
+    foreach (type_id, _ in types) {
+        local name = GSObjectType.GetName(type_id);
+        if (name == "HQ Construction Site") {
+            GSLog.Info("[setup] HQ Construction Site object type resolved: " +
+                       "type id = " + type_id + " (name match)");
+            return type_id;
+        }
+    }
+    return -1;
+}
+
+// Add `n` whole months to a date, clamping the day-of-month to 28 so
+// the result is always a valid calendar date regardless of month
+// length. Date-based so calendar-length variance cannot drift the
+// 18-month window.
+function MainGS::DateAddMonths(date, n) {
+    local y  = GSDate.GetYear(date);
+    local m0 = GSDate.GetMonth(date) - 1 + n;   // 0-based month + offset
+    local d  = GSDate.GetDayOfMonth(date);
+    y += m0 / 12;
+    local m = (m0 % 12) + 1;
+    if (d > 28) d = 28;
+    return GSDate.GetDate(y, m, d);
+}
+
+// Company-coloured feedback news with no map reference.
+function MainGS::RelocationFeedback(company, text) {
+    GSNews.Create(GSNews.NT_GENERAL, text, company, GSNews.NR_NONE, 0);
+    GSLog.Info("[hq-reloc] feedback to company " + company + ": " + text);
+}
+
+// Daily poll. Detect native relocations, snap back, service any active
+// window — for EVERY registered company (multiplayer-ready). Safe to call
+// before the GRF/companies exist (it no-ops).
+function MainGS::PollHQRelocation() {
+    if (this.hqcs_object_type == -1) {
+        this.hqcs_object_type = this.FindHQConstructionType();
+        if (this.hqcs_object_type == -1) return;   // GRF not ready / object missing
+    }
+    if (this.company_founding == null) return;
+    // Snapshot the company ids first: PollHQRelocationFor may clean up
+    // hq_relocation, and we must not mutate while iterating company_founding.
+    local cids = [];
+    foreach (c, _ in this.company_founding) cids.append(c);
+    foreach (c in cids) this.PollHQRelocationFor(c);
+}
+
+// Per-company relocation servicing. hq_current_tile / hq_relocation are
+// keyed by company id, so each company runs independently.
+function MainGS::PollHQRelocationFor(c) {
+    // Company gone (bankrupt / merged)? Tear down any in-flight window.
+    if (GSCompany.ResolveCompanyID(c) == GSCompany.COMPANY_INVALID) {
+        this.AbandonRelocation(c);
+        return;
+    }
+
+    local hq = GSCompany.GetCompanyHQ(c);
+    if (hq == null || hq == GSMap.TILE_INVALID) return;  // no HQ built yet
+
+    // First sighting of this company's HQ: record the baseline.
+    if (!(c in this.hq_current_tile)) {
+        this.hq_current_tile[c] <- hq;
+        GSLog.Info("[hq-reloc] baseline HQ tile for company " + c +
+                   " recorded as " + hq);
+        return;
+    }
+
+    local active = (c in this.hq_relocation);
+
+    // Detected move: the engine put the HQ somewhere other than the last
+    // sanctioned tile. (Our own moves keep hq_current_tile in sync.)
+    if (hq != this.hq_current_tile[c]) {
+        local target = hq;
+        local old    = this.hq_current_tile[c];
+        GSLog.Info("[hq-reloc] native relocation detected for company " +
+                   c + ": " + old + " -> " + target);
+        this.SnapBackHQ(c, old);   // also resets hq_current_tile[c] = old
+
+        if (active) {
+            this.RelocationFeedback(c,
+                "A headquarters relocation is already under way. The new " +
+                "move was ignored, but the relocation fee was charged.");
+        } else {
+            this.BeginRelocation(c, target, old);
+            active = (c in this.hq_relocation);
+        }
+    }
+
+    if (active) this.ServiceRelocation(c);
+}
+
+// Cancel an in-flight relocation (company disappeared): drop the signs and
+// the window. The construction object is left to the engine's own cleanup
+// when the company's tiles are released.
+function MainGS::AbandonRelocation(company) {
+    if (this.hq_relocation == null || !(company in this.hq_relocation)) return;
+    local e = this.hq_relocation[company];
+    if (GSSign.IsValidSign(e.closes_sign)) GSSign.RemoveSign(e.closes_sign);
+    if (GSSign.IsValidSign(e.opens_sign))  GSSign.RemoveSign(e.opens_sign);
+    delete this.hq_relocation[company];
+    GSLog.Info("[hq-reloc] abandoned relocation for company " + company +
+               " (company no longer exists).");
+}
+
+// Return the real HQ to `tile` under company impersonation and keep
+// hq_current_tile in step so the next poll treats this as sanctioned.
+function MainGS::SnapBackHQ(company, tile) {
+    local cm = GSCompanyMode(company);
+    local ok = GSCompany.BuildCompanyHQ(tile);
+    this.hq_current_tile[company] <- tile;
+    if (!ok) {
+        GSLog.Warning("[hq-reloc] snap-back BuildCompanyHQ(" + tile +
+                      ") failed for company " + company +
+                      " — " + GSError.GetLastErrorString());
+    }
+}
+
+// True while the company is inside its founding grace period (or before
+// founding). During grace the HQ may be placed/relocated anywhere
+// neutral; after grace it may only relocate into the company's own
+// territory.
+function MainGS::InGracePeriod(company) {
+    local founded = (this.company_founding != null && company in this.company_founding)
+        ? this.company_founding[company] : this.founding_date;
+    if (founded == -1) return true;
+    return (GSDate.GetCurrentDate() - founded) < Config.grace_months * 31;
+}
+
+// True if `tile` lies in the company's own territory (the monthly claim
+// matrix — union of stocked Outposts). Stage 1 is single-company, so the
+// claim matrix IS the human company's territory.
+function MainGS::TileInOwnTerritory(company, tile) {
+    if (this.claim_matrix == null) return false;
+    return (tile in this.claim_matrix);
+}
+
+// Validate the target and, if valid, spawn the construction object,
+// start the countdown and place the two signs. Snap-back has already
+// returned the real HQ to `old` before this runs.
+function MainGS::BeginRelocation(company, target, old) {
+    // Validation:
+    //  - tile must be valid;
+    //  - never into enemy territory (stub at Stage 1.6 — always false);
+    //  - DURING grace: anywhere neutral is allowed;
+    //  - AFTER grace: only into the company's own territory.
+    if (!GSMap.IsValidTile(target)) {
+        this.RelocationFeedback(company,
+            "That headquarters site is not valid. The relocation was " +
+            "cancelled; the relocation fee was charged.");
+        return;
+    }
+    if (this.TileInEnemyTerritory(company, target)) {
+        this.RelocationFeedback(company,
+            "The headquarters cannot be relocated into enemy territory. " +
+            "The relocation was cancelled; the relocation fee was charged.");
+        return;
+    }
+    if (!this.InGracePeriod(company) && !this.TileInOwnTerritory(company, target)) {
+        this.RelocationFeedback(company,
+            "After the founding grace period the headquarters can only be " +
+            "relocated within your own territory. The relocation was " +
+            "cancelled; the relocation fee was charged.");
+        GSLog.Info("[hq-reloc] rejected post-grace relocation for company " +
+                   company + " to " + target + " (outside own territory).");
+        return;
+    }
+
+    // Spawn the 2x2 construction object on the target (now clear, since
+    // snap-back moved the real HQ away from it). The CompanyMode scope is
+    // closed straight after so the sign commands below run as deity.
+    local built;
+    {
+        local cm = GSCompanyMode(company);
+        built = GSObjectType.BuildObject(this.hqcs_object_type, 0, target);
+    }
+    if (!built) {
+        this.RelocationFeedback(company,
+            "Could not break ground on the new headquarters site. The " +
+            "relocation was cancelled; the relocation fee was charged.");
+        GSLog.Warning("[hq-reloc] BuildObject failed at " + target +
+                      " — " + GSError.GetLastErrorString());
+        return;
+    }
+
+    local today       = GSDate.GetCurrentDate();
+    local target_date = this.DateAddMonths(today, Config.hq_relocation_months);
+    local days        = target_date - today;
+
+    // Two signs. Built as DEITY (a company-mode sign command run in the
+    // same tick as the BuildObject above silently no-ops — verified), and
+    // coloured to the company livery via an SCC text prefix instead.
+    local scc = _ColourSCC(this.CompanyColourId(company));
+    local closes_sign = GSSign.BuildSign(old,    scc + "Closes in " + days + " days");
+    local opens_sign  = GSSign.BuildSign(target, scc + "Opens in "  + days + " days");
+
+    this.hq_relocation[company] <- {
+        target_tile = target,
+        old_hq_tile = old,
+        target_date = target_date,
+        opens_sign  = opens_sign,
+        closes_sign = closes_sign,
+    };
+
+    GSLog.Info("[hq-reloc] relocation started for company " + company +
+               ": target " + target + ", completes on date " + target_date +
+               " (" + days + " days, " + Config.hq_relocation_months +
+               " months)");
+    GSNews.Create(GSNews.NT_GENERAL,
+        "Headquarters relocation begun. Construction will take " +
+        Config.hq_relocation_months + " months.",
+        company, GSNews.NR_TILE, target);
+}
+
+// Per-day servicing of an active window: refresh the two sign clocks
+// and complete when the target date is reached.
+function MainGS::ServiceRelocation(company) {
+    local e     = this.hq_relocation[company];
+    local today = GSDate.GetCurrentDate();
+    local days  = e.target_date - today;
+
+    if (days <= 0) {
+        this.CompleteRelocation(company);
+        return;
+    }
+
+    // Deity SetName + SCC colour prefix (signs are deity-owned; see
+    // BeginRelocation).
+    local scc = _ColourSCC(this.CompanyColourId(company));
+    if (GSSign.IsValidSign(e.closes_sign)) {
+        GSSign.SetName(e.closes_sign, scc + "Closes in " + days + " days");
+    }
+    if (GSSign.IsValidSign(e.opens_sign)) {
+        GSSign.SetName(e.opens_sign, scc + "Opens in " + days + " days");
+    }
+}
+
+// Target date reached: clear the object, move the real HQ onto the
+// target, remove the signs, announce, and drop the window.
+function MainGS::CompleteRelocation(company) {
+    local e  = this.hq_relocation[company];
+
+    // Company-mode commands (clear the construction object, move the real
+    // HQ). Scope closed before the deity sign removals below. Set the
+    // sanctioned tile to the target BEFORE moving the real HQ so the next
+    // poll does not mistake this for a player relocation.
+    this.hq_current_tile[company] <- e.target_tile;
+    local ok;
+    {
+        local cm = GSCompanyMode(company);
+        if (GSMap.IsValidTile(e.target_tile)) GSTile.DemolishTile(e.target_tile);
+        ok = GSCompany.BuildCompanyHQ(e.target_tile);
+    }
+    if (!ok) {
+        GSLog.Warning("[hq-reloc] completion BuildCompanyHQ(" +
+                      e.target_tile + ") failed for company " + company +
+                      " — " + GSError.GetLastErrorString());
+    }
+
+    // Deity-owned signs → remove without company mode.
+    if (GSSign.IsValidSign(e.closes_sign)) GSSign.RemoveSign(e.closes_sign);
+    if (GSSign.IsValidSign(e.opens_sign))  GSSign.RemoveSign(e.opens_sign);
+
+    delete this.hq_relocation[company];
+
+    GSLog.Info("[hq-reloc] relocation complete for company " + company +
+               ": HQ now at " + e.target_tile);
+    GSNews.Create(GSNews.NT_GENERAL,
+        "Headquarters relocation complete.",
+        company, GSNews.NR_TILE, e.target_tile);
+}
+
+// ── Phase 6 — HQ-in-enemy-territory loss (stub at Stage 1.6) ──────
+//
+// Run monthly, AFTER the territory recompute (called at the end of
+// ProcessMonthEnd, once the claim matrix + boundary are up to date).
+// A company is shut down if EITHER HQ site (the real HQ, plus the
+// construction site during a relocation window) sits in ENEMY
+// territory. Own + neutral land are always safe (concept §11 "build
+// freely on neutral"; DECIDED 2026-05-24).
+//
+// At Stage 1.6 there is no enemy, so TileInEnemyTerritory is a stub
+// that always returns false and no company is ever lost here. Stage
+// 2.4 implements the stub against the per-company enemy claim matrices
+// and wires TriggerCompanyLoss to the real bankruptcy / surrender
+// path. The `claim` argument (the current company's own claim matrix)
+// is passed through for that future implementation.
+function MainGS::CheckHQEnemyTerritoryLoss(claim) {
+    local c = this.human_company;
+    if (c < 0) return;
+
+    local sites = [];
+    local hq = GSCompany.GetCompanyHQ(c);
+    if (hq != null && hq != GSMap.TILE_INVALID) sites.append(hq);
+    if (c in this.hq_relocation) sites.append(this.hq_relocation[c].target_tile);
+
+    foreach (site in sites) {
+        if (this.TileInEnemyTerritory(c, site)) {
+            GSLog.Info("[hq-loss] company " + c + " HQ site " + site +
+                       " is in enemy territory — triggering loss.");
+            this.TriggerCompanyLoss(c);
+            return;
+        }
+    }
+}
+
+// STUB (Stage 1.6): no enemy exists, so no tile is ever enemy-owned.
+// Own + neutral tiles correctly return false. Stage 2.4 replaces this
+// with a lookup against the enemy companies' claim matrices.
+function MainGS::TileInEnemyTerritory(company, tile) {
+    return false;
+}
+
+// STUB (Stage 1.6): log only. Stage 2.4 routes this to the real
+// bankruptcy / surrender / HQ-engulfed-win path.
+function MainGS::TriggerCompanyLoss(company) {
+    GSLog.Warning("[hq-loss] STUB TriggerCompanyLoss(" + company + ") — " +
+                  "no loss path wired until Stage 2.4.");
+}
+
+// ════════════════════════════════════════════════════════════════
 // Stage 1.5 Phase 5 — post-gen starter setup (corner-anchored).
 //
 // Runs ONCE at match start (guarded by postgen_done). For each of the
@@ -799,6 +1243,7 @@ function MainGS::BuildIndustryNear(type_id, anchor, max_ring) {
     if (type_id == -1) return GSMap.TILE_INVALID;
     local ax = GSMap.GetTileX(anchor);
     local ay = GSMap.GetTileY(anchor);
+    local w = GSMap.GetMapSizeX(), h = GSMap.GetMapSizeY();
     for (local r = 0; r <= max_ring; r++) {
         for (local dx = -r; dx <= r; dx++) {
             for (local dy = -r; dy <= r; dy++) {
@@ -808,6 +1253,9 @@ function MainGS::BuildIndustryNear(type_id, anchor, max_ring) {
                 if (r > 0 && adx != r && ady != r) continue;
                 local x = ax + dx;
                 local y = ay + dy;
+                // Bounds-check before GetTileIndex (negative/overflow coords
+                // wrap to the opposite edge — wrong at corner anchors).
+                if (x < 0 || y < 0 || x >= w || y >= h) continue;
                 local tile = GSMap.GetTileIndex(x, y);
                 if (!GSMap.IsValidTile(tile)) continue;
                 if (GSIndustryType.BuildIndustry(type_id, tile)) {
@@ -918,13 +1366,18 @@ function MainGS::NearestLand(tile, max_r) {
     if (GSTile.IsBuildable(tile)) return tile;
     local ax = GSMap.GetTileX(tile);
     local ay = GSMap.GetTileY(tile);
+    local w = GSMap.GetMapSizeX(), h = GSMap.GetMapSizeY();
     for (local r = 1; r <= max_r; r++) {
         for (local dx = -r; dx <= r; dx++) {
             for (local dy = -r; dy <= r; dy++) {
                 local adx = (dx < 0) ? -dx : dx;
                 local ady = (dy < 0) ? -dy : dy;
                 if (adx != r && ady != r) continue;       // ring perimeter only
-                local t = GSMap.GetTileIndex(ax + dx, ay + dy);
+                local x = ax + dx, y = ay + dy;
+                // Bounds-check BEFORE GetTileIndex: negative / overflow coords
+                // wrap to the opposite edge otherwise (breaks corner anchors).
+                if (x < 0 || y < 0 || x >= w || y >= h) continue;
+                local t = GSMap.GetTileIndex(x, y);
                 if (GSMap.IsValidTile(t) && GSTile.IsBuildable(t)) return t;
             }
         }
@@ -934,14 +1387,22 @@ function MainGS::NearestLand(tile, max_r) {
 
 // The four map-corner anchors (inset by starter_corner_margin).
 function MainGS::CornerAnchors() {
-    local m  = Config.starter_corner_margin;
-    local mx = GSMap.GetMapSizeX() - 1 - m;
-    local my = GSMap.GetMapSizeY() - 1 - m;
+    local m = Config.starter_corner_margin;
+    local w = GSMap.GetMapSizeX(), h = GSMap.GetMapSizeY();
+    // The outermost row/col (x=0, y=0) and the far SE edge are MP_VOID —
+    // GetTileIndex(0,0) is an INVALID tile, so anchoring there breaks
+    // GetTileX/Y + NearestLand. Clamp into the valid playable area
+    // [1 .. size-2]. margin=0 therefore means the literal usable corner
+    // (1,1), not the void (0,0).
+    local lo_x = (m < 1) ? 1 : m;
+    local lo_y = (m < 1) ? 1 : m;
+    local hi_x = w - 1 - m; if (hi_x > w - 2) hi_x = w - 2;
+    local hi_y = h - 1 - m; if (hi_y > h - 2) hi_y = h - 2;
     return [
-        GSMap.GetTileIndex(m,  m),
-        GSMap.GetTileIndex(mx, m),
-        GSMap.GetTileIndex(m,  my),
-        GSMap.GetTileIndex(mx, my),
+        GSMap.GetTileIndex(lo_x, lo_y),
+        GSMap.GetTileIndex(hi_x, lo_y),
+        GSMap.GetTileIndex(lo_x, hi_y),
+        GSMap.GetTileIndex(hi_x, hi_y),
     ];
 }
 
@@ -1762,8 +2223,14 @@ function MainGS::ProcessMonthEnd() {
     // pass on the main loop.
     GSLog.Info("");
     local claim    = this.BuildClaimMatrix(outposts);
+    this.claim_matrix = claim;   // for the HQ-relocation territory rule
     local boundary = this.ComputeBoundaryTiles(claim);
     this.ApplyBoundary(boundary, this.human_company);
+
+    // Stage 1.6 Phase 6 — HQ-in-enemy-territory loss check. Runs here,
+    // AFTER the territory recompute, so it reads fresh borders. Stub at
+    // 1.6 (no enemy); see CheckHQEnemyTerritoryLoss.
+    this.CheckHQEnemyTerritoryLoss(claim);
 
     if (in_grace) {
         GSLog.Info("");
@@ -2055,6 +2522,9 @@ function MainGS::Save() {
         last_known_company_colour      = {},
         outpost_offense_component      = {},
         outpost_troops_last_month      = {},
+        hq_current_tile                = {},
+        hq_relocation                  = {},
+        company_founding               = {},
     };
     if (this.prev_marked_for_demolition != null) {
         foreach (t, _ in this.prev_marked_for_demolition) {
@@ -2120,6 +2590,28 @@ function MainGS::Save() {
             out.outpost_troops_last_month[id.tostring()] <- t;
         }
     }
+    // Stage 1.6 — HQ relocation state.
+    if (this.hq_current_tile != null) {
+        foreach (cid, tile in this.hq_current_tile) {
+            out.hq_current_tile[cid.tostring()] <- tile;
+        }
+    }
+    if (this.company_founding != null) {
+        foreach (cid, d in this.company_founding) {
+            out.company_founding[cid.tostring()] <- d;
+        }
+    }
+    if (this.hq_relocation != null) {
+        foreach (cid, e in this.hq_relocation) {
+            out.hq_relocation[cid.tostring()] <- {
+                target_tile = e.target_tile,
+                old_hq_tile = e.old_hq_tile,
+                target_date = e.target_date,
+                opens_sign  = e.opens_sign,
+                closes_sign = e.closes_sign,
+            };
+        }
+    }
     return out;
 }
 
@@ -2146,6 +2638,11 @@ function MainGS::Load(version, data) {
     this.outpost_offense_component      = {};
     this.outpost_troops_last_month      = {};
     this.last_decay_day                 = -1;
+    this.hqcs_object_type               = -1;   // re-resolved lazily from the GRF
+    this.hq_current_tile                = {};
+    this.hq_relocation                  = {};
+    this.claim_matrix                   = {};
+    this.company_founding               = {};
 
     if (typeof data != "table") {
         GSLog.Warning("Load v" + version + ": unexpected data shape, resetting");
@@ -2241,6 +2738,28 @@ function MainGS::Load(version, data) {
         }
     }
     if ("last_decay_day" in data) this.last_decay_day = data.last_decay_day;
+    // Stage 1.6 — HQ relocation state.
+    if ("hq_current_tile" in data && typeof data.hq_current_tile == "table") {
+        foreach (k, v in data.hq_current_tile) {
+            this.hq_current_tile[k.tointeger()] <- v;
+        }
+    }
+    if ("company_founding" in data && typeof data.company_founding == "table") {
+        foreach (k, v in data.company_founding) {
+            this.company_founding[k.tointeger()] <- v;
+        }
+    }
+    if ("hq_relocation" in data && typeof data.hq_relocation == "table") {
+        foreach (k, e in data.hq_relocation) {
+            this.hq_relocation[k.tointeger()] <- {
+                target_tile = e.target_tile,
+                old_hq_tile = e.old_hq_tile,
+                target_date = e.target_date,
+                opens_sign  = e.opens_sign,
+                closes_sign = e.closes_sign,
+            };
+        }
+    }
     GSLog.Info("");
     GSLog.Info("[load] Save file restored. Version recorded: " + version);
     GSLog.Info("  - Founding date:    " +

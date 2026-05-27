@@ -185,3 +185,24 @@ drawing. Reproducible, fast to iterate (tweak a constant,
 re-run), no external tool install, no manual click-through.
 MagicaVoxel was the runner-up; revisit if a stage demands more
 visual sophistication than scripted shapes can deliver.
+
+---
+
+## HQ Construction Site (Stage 1.6) — placeholder
+
+The HQ-relocation construction object (`FEAT_OBJECTS`,
+`hq_construction_site` in `warworks.nml`) ships with **placeholder
+art** for Stage 1.6: a 2×2 object that reuses the Outpost guard-tower
+sprite (`spr_tower`) on its building layer, company-tinted via
+`OBJ_FLAG_2CC`. It reads as "a company-owned structure under
+construction here" — enough to validate the relocation mechanic.
+
+Footprint is 2×2 to match the vanilla company HQ.
+
+**Deferred real art** (later polish pass): a distinct scaffolded-HQ
+silhouette — ideally the player-HQ shape wrapped in scaffolding or
+flying a "site" hoarding — so the destination of a relocation reads
+differently from both a finished HQ and an Outpost. Same height
+ceiling as the rest of the compound set (≤ OpenGFX theatre height,
+per the Outpost scale revision above). Tracked for the Stage 1.7+ art
+pass alongside the MATE wagon visuals.
