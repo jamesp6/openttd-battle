@@ -594,8 +594,16 @@ solid. No investment here until everything underneath works.
     | Group | Inputs | Ratio |
     |-------|--------|-------|
     | Raw   | Coal, Oil, Iron Ore, Grain, Livestock, Lumber | ×1 |
-    | Goods | Goods | ×2 |
+    | Goods | Goods, Gold | ×2 |
     | Steel | Steel | ×4 |
+
+    > Stage 1.7 (#73): **Gold** (the vanilla Valuables cargo, label
+    > `VALU`, relabelled "Gold" — this fork is temperate-only) is a
+    > Goods-tier (×2) input. Accepted in `warworks.nml`
+    > `produce_munitions` + the Munitions Works tile/industry
+    > `cargo_types`; the industry window's `STR_MUNI_MORE_TEXT` line
+    > reads "Goods, Gold: x2". This was already in the NML by Stage 1.7
+    > start; #73 confirmed + documented it here.
 
   - **Ratios are NewGRF parameters** (set on the NewGRF config screen
     at game setup, NOT GS knobs — a GS cannot inject cargo into an
@@ -633,17 +641,20 @@ solid. No investment here until everything underneath works.
       store)`, draining that much Materiel. Materiel is the reserve
       you build up; Civilian throughput draws it down. Sending
       Civilians before stocking Materiel wastes them.
-    - **IMPLEMENTATION STATUS (2026-05-23):** the reserve + cap (1000)
-      and `Troops = min(stored, delivered)` gating WORK and are
-      scripted-tested (`s1.5_barracks`). The **per-Troop Materiel
-      consumption is NOT yet implemented** — adding a matched-drain
-      term to the NewGRF production callback makes the engine discard
-      un-matched incoming Materiel instead of retaining it as reserve,
-      so the reserve never builds. True consumption needs the reserve
-      tracked in a persistent NewGRF register (`STORE_PERM`/`LOAD_PERM`)
-      rather than the accepted-cargo buffer. Until then Materiel acts
-      as a stocked *gate* (must be present to convert) that depletes
-      only via the 1000 overflow, not per Troop. Tracked in backlog.
+    - **IMPLEMENTATION STATUS (2026-05-28, Stage 1.7 #77):** fully
+      implemented. The reserve + cap (1000) and
+      `Troops = min(stored, delivered)` gating work AND the reserve now
+      **depletes 1:1 per Troop**. The reserve is held in a persistent
+      per-industry NewGRF register (`STORE_PERM`/`LOAD_PERM` slot 0x10),
+      not the accepted-cargo buffer: the arrival callback chains through
+      `sw_barracks_arrival`, which folds the delivery into the reserve
+      (capped 1000, excess wasted), computes
+      `Troops = min(reserve, Civilians delivered)`, then writes back
+      `reserve - Troops`. The `produce_barracks` block drains both
+      engine buffers to zero (reserve lives in PERM) and emits the
+      Troops count. This replaces the earlier limitation where a
+      matched-drain on the waiting buffer made the engine discard
+      un-matched Materiel so the reserve never built up.
     - Rationale: 1:1 with both stockpiled was unsatisfying; making
       Materiel a capped reserve and Civilians instant-throughput
       creates a real "stock the reserve, then pulse Civilians"

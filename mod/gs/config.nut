@@ -177,6 +177,16 @@ Config <- {
     // without updating the formula.
     territory_radius = 20,
 
+    // Outpost footprint dimensions (tiles), used to centre the
+    // territory claim square on the visible watch tower rather than
+    // the NW anchor tile that GSIndustry.GetLocation returns. The
+    // claim centre is anchor + (floor(w/2), floor(h/2)). Stage 1's
+    // Medium Outpost is 3×3 → offset (1,1) = the tower tile. When the
+    // 5×5 Outpost lands, bump these to 5/5 (offset 2,2) — no code
+    // change needed (backlog #67).
+    outpost_footprint_w = 3,
+    outpost_footprint_h = 3,
+
     // Character (or short string) used for the body of a perimeter
     // sign. The actual sign text is prefixed with an SCC colour
     // code (e.g. SCC_RED) so the dot inherits the owning company's

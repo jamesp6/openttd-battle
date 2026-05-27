@@ -8,6 +8,10 @@
 # Last derivation: 2026-05-21 (§7 superseded by Munitions Works milsup chain; §11 gained
 #   Munitions Works/MILSUP, sprite-production policy, label-counter/mergers/sign-flex,
 #   territory thesis; §14 gained MILSUP-split question).
+#
+# STALE since 2026-05-28 (Stage 1.7): §11 changed — Gold (VALU) added to
+#   Munitions Works Goods-tier (×2); Barracks per-Troop Materiel
+#   consumption now implemented via STORE_PERM. RE-DERIVE NEEDED.
 
 # §1 Pitch
 pitch:

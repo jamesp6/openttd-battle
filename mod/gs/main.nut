@@ -190,7 +190,15 @@ class MainGS extends GSController {
     facility_count   = null;
 
     // Stage 1.5: GSGoal id showing % territory owned (-1 = not created).
+    // [LEGACY] Single-company goal id; retained for save back-compat.
+    // Stage 1.7 (#75) replaces it with the per-company table below.
     territory_goal   = -1;
+
+    // Stage 1.7 (#75): per-company territory-% Goals window rows.
+    //   company_id -> GSGoal id. One row per company so the readout
+    //   generalises to Stage 2's multi-company game. At 1.7 only the
+    //   human company is populated. Persisted via Save()/Load().
+    territory_goals  = null;
 
     // Stage 1.4 Offense tracking.
     //   outpost_offense_component : industry_id -> int. The offensive
@@ -359,6 +367,7 @@ function MainGS::Start() {
     if (this.hq_relocation              == null) this.hq_relocation              = {};
     if (this.claim_matrix               == null) this.claim_matrix               = {};
     if (this.company_founding           == null) this.company_founding           = {};
+    if (this.territory_goals            == null) this.territory_goals            = {};
 
     // Force the game setting that allows multiple industries of the
     // same type per town. Without this, OpenTTD's
@@ -1503,6 +1512,19 @@ function MainGS::GatherOutposts(in_grace) {
         local s      = GSIndustry.GetStockpiledCargo(industry_id, this.defense_cargo);
         local centre = GSIndustry.GetLocation(industry_id);
 
+        // #67 — centre the territory claim on the visible tower, not the
+        // NW anchor that GSIndustry.GetLocation returns. The claim
+        // centre is anchor + (floor(w/2), floor(h/2)). Solved generally
+        // from the footprint config so the future 5×5 Outpost works
+        // without a second fix. `centre` (the anchor) is still used for
+        // the label sign, which is deliberately anchored NW so it floats
+        // directly above the tower in screen space (see OutpostLabelTile).
+        local fw = Config.outpost_footprint_w;
+        local fh = Config.outpost_footprint_h;
+        local ccx = GSMap.GetTileX(centre) + (fw / 2);
+        local ccy = GSMap.GetTileY(centre) + (fh / 2);
+        local claim_centre = GSMap.GetTileIndex(ccx, ccy);
+
         local def_component;
         if (in_grace) {
             // Grace: pin defensive component at max regardless of
@@ -1518,9 +1540,9 @@ function MainGS::GatherOutposts(in_grace) {
         // Stage 1.2 Phase 4 — altitude radius bonus.
         //
         // Read the terrain height at the north corner of this
-        // Outpost's anchor tile. GSIndustry.GetLocation returns the
-        // NW tile of the 3×3 footprint; its north corner is the
-        // northernmost point of the whole compound. We standardise
+        // Outpost's CLAIM CENTRE (the tower tile, #67), so altitude
+        // reflects the tower the player sees rather than the offset NW
+        // anchor. We standardise
         // on this corner so the bonus is consistent across all
         // Outposts (the four corners of a 3×3 on a sloped tile can
         // legitimately differ by a step or two, but we don't care
@@ -1537,7 +1559,7 @@ function MainGS::GatherOutposts(in_grace) {
         // gate from concept §11. (The altitude_level itself is
         // still computed and stored for display purposes, even when
         // the bonus is suppressed.)
-        local tile_height    = GSTile.GetCornerHeight(centre, GSTile.CORNER_N);
+        local tile_height    = GSTile.GetCornerHeight(claim_centre, GSTile.CORNER_N);
         local altitude_level = tile_height - 1;
         if (altitude_level < 0) altitude_level = 0;
         local altitude_bonus = (s > 0) ? altitude_level : 0;
@@ -1587,6 +1609,7 @@ function MainGS::GatherOutposts(in_grace) {
         list.append({
             id                  = industry_id,
             centre              = centre,
+            claim_centre        = claim_centre,
             stockpile           = s,
             defensive_component = def_component,
             offensive_component = off_applied,
@@ -2269,8 +2292,8 @@ function MainGS::LogOutpostInventory(outposts, in_grace) {
                "(cap = " + cap + ", P = " + Config.radius_plateau_P +
                (in_grace ? ", GRACE active — radius pinned at max" : "") + "):");
     foreach (op in outposts.list) {
-        local cx  = GSMap.GetTileX(op.centre);
-        local cy  = GSMap.GetTileY(op.centre);
+        local cx  = GSMap.GetTileX(op.claim_centre);
+        local cy  = GSMap.GetTileY(op.claim_centre);
         local pct = (cap > 0 ? (op.stockpile * 100) / cap : 0);
         // altitude_bonus may be 0 even when altitude_level > 0 if
         // the Outpost is starved — print both so the gating is
@@ -2291,19 +2314,40 @@ function MainGS::LogOutpostInventory(outposts, in_grace) {
     }
 }
 
-// Show the player's territory coverage in the Goals window, refreshed
-// each monthly victory check. Creates the goal once, then updates text.
-function MainGS::UpdateTerritoryGoal(pct, tgt_pct) {
-    local txt = "Territory owned: " + pct + "%  (win at " + tgt_pct + "%)";
-    if (this.territory_goal == null || this.territory_goal == -1 ||
-        !GSGoal.IsValidGoal(this.territory_goal)) {
-        local company = (this.human_company == -1)
-            ? GSCompany.COMPANY_INVALID : this.human_company;
-        this.territory_goal = GSGoal.New(company, txt, GSGoal.GT_NONE, 0);
-        if (this.territory_goal == null) this.territory_goal = -1;
-    } else {
-        GSGoal.SetText(this.territory_goal, txt);
+// Show each company's territory coverage in the Goals window, refreshed
+// each monthly victory check. `shares` is an array of
+// { company, pct } rows; the goal for each company is created once
+// (keyed in this.territory_goals) then its text is updated in place.
+// Written as a loop so it generalises to Stage 2's N-company game; at
+// 1.7 the array carries a single (human) row.
+function MainGS::UpdateTerritoryGoal(shares, tgt_pct) {
+    if (this.territory_goals == null) this.territory_goals = {};
+    foreach (row in shares) {
+        local company = (row.company == -1)
+            ? GSCompany.COMPANY_INVALID : row.company;
+        local label = (row.company == this.human_company || row.company == -1)
+            ? "Territory owned" : (this.ColourName(this.CompanyColour(row.company)) + " territory");
+        local txt = label + ": " + row.pct + "%  (win at " + tgt_pct + "%)";
+        local existing = (row.company in this.territory_goals)
+            ? this.territory_goals[row.company] : -1;
+        if (existing == -1 || !GSGoal.IsValidGoal(existing)) {
+            local gid = GSGoal.New(company, txt, GSGoal.GT_NONE, 0);
+            this.territory_goals[row.company] <- (gid == null ? -1 : gid);
+            // Keep the legacy single-company field in sync for the human
+            // so older saves and any stray reads still resolve.
+            if (row.company == this.human_company) {
+                this.territory_goal = this.territory_goals[row.company];
+            }
+        } else {
+            GSGoal.SetText(existing, txt);
+        }
     }
+}
+
+// Resolve a company's primary livery colour id (deity scope wrapper).
+function MainGS::CompanyColour(company_id) {
+    local cm = GSCompanyMode(company_id);
+    return GSCompany.GetPrimaryLiveryColour(GSCompany.LS_DEFAULT);
 }
 
 function MainGS::CheckVictory(claim) {
@@ -2318,7 +2362,13 @@ function MainGS::CheckVictory(claim) {
     local pct     = (ratio * 100.0).tointeger();
     local tgt_pct = (target * 100.0).tointeger();
 
-    this.UpdateTerritoryGoal(pct, tgt_pct);
+    // Per-company territory shares. At 1.7 there is a single claim
+    // matrix (the human company's), so one row. Stage 2 will pass one
+    // claim matrix per company and append a row each.
+    local shares = [
+        { company = this.human_company, pct = pct },
+    ];
+    this.UpdateTerritoryGoal(shares, tgt_pct);
 
     GSLog.Info("");
     GSLog.Info("[victory] Map coverage check:");
@@ -2372,8 +2422,8 @@ function MainGS::BuildClaimMatrix(outposts) {
         if (op.radius <= 0) continue;
         contributing_count++;
         local r = op.radius;
-        local cx = GSMap.GetTileX(op.centre);
-        local cy = GSMap.GetTileY(op.centre);
+        local cx = GSMap.GetTileX(op.claim_centre);
+        local cy = GSMap.GetTileY(op.claim_centre);
         for (local dx = -r; dx <= r; dx++) {
             for (local dy = -r; dy <= r; dy++) {
                 local x = cx + dx;
@@ -2525,6 +2575,7 @@ function MainGS::Save() {
         hq_current_tile                = {},
         hq_relocation                  = {},
         company_founding               = {},
+        territory_goals                = {},
     };
     if (this.prev_marked_for_demolition != null) {
         foreach (t, _ in this.prev_marked_for_demolition) {
@@ -2601,6 +2652,12 @@ function MainGS::Save() {
             out.company_founding[cid.tostring()] <- d;
         }
     }
+    // Stage 1.7 (#75) — per-company territory-% Goals window rows.
+    if (this.territory_goals != null) {
+        foreach (cid, gid in this.territory_goals) {
+            out.territory_goals[cid.tostring()] <- gid;
+        }
+    }
     if (this.hq_relocation != null) {
         foreach (cid, e in this.hq_relocation) {
             out.hq_relocation[cid.tostring()] <- {
@@ -2643,6 +2700,7 @@ function MainGS::Load(version, data) {
     this.hq_relocation                  = {};
     this.claim_matrix                   = {};
     this.company_founding               = {};
+    this.territory_goals                = {};
 
     if (typeof data != "table") {
         GSLog.Warning("Load v" + version + ": unexpected data shape, resetting");
@@ -2659,6 +2717,15 @@ function MainGS::Load(version, data) {
     if ("terraform_configured" in data) this.terraform_configured = data.terraform_configured;
     if ("postgen_done" in data) this.postgen_done = data.postgen_done;
     if ("territory_goal" in data) this.territory_goal = data.territory_goal;
+    if ("territory_goals" in data && typeof data.territory_goals == "table") {
+        foreach (k, v in data.territory_goals) {
+            this.territory_goals[k.tointeger()] <- v;
+        }
+    } else if (this.territory_goal != -1 && this.human_company != -1) {
+        // Back-compat: saves predating #75 only have the single human
+        // goal; seed the table from it so we don't create a duplicate.
+        this.territory_goals[this.human_company] <- this.territory_goal;
+    }
     if ("prev_marked_for_demolition" in data &&
         typeof data.prev_marked_for_demolition == "table") {
         foreach (k, _ in data.prev_marked_for_demolition) {

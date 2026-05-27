@@ -1172,13 +1172,18 @@ item (FEAT_INDUSTRIES, test_coal_source) {
 /* [TEST] Supply Source — feeds the s1.5_barracks scripted test. Produces
  * BOTH Materiel and Civilians from one industry so a single train (one
  * Materiel wagon + one passenger coach) can deliver both inputs to a
- * Barracks. Materiel-heavy so the Barracks stockpile climbs to its 1000
- * cap (storage test) while Civilians drive conversion (Troops test).
+ * Barracks. CIVILIAN-heavy (Stage 1.7 #77): with Civilians abundant and
+ * Materiel scarce, the Materiel RESERVE is the binding constraint, so
+ * Troops output is limited by Materiel delivered — the observable
+ * signature of true per-Troop Materiel consumption. The old
+ * non-depleting model would let Troops climb toward the Civilian rate
+ * (255) instead of staying bounded by Materiel.
  * Place-anywhere, EXTRACTIVE. Remove with the test harness (backlog #64). */
 produce (produce_test_supply_src,
     [],
-    [MATE: 255; PASS: 5;],   /* Materiel-heavy: the reserve outpaces the
-                                trickle of Civilians and climbs to the cap. */
+    [MATE: 5; PASS: 255;],   /* Civilian-heavy: Materiel is scarce, so the
+                                reserve is drawn down per Troop and Troops
+                                output tracks Materiel, not Civilians. */
     0
 )
 
@@ -1193,8 +1198,8 @@ item (FEAT_INDUSTRIES, test_supply_source) {
         nearby_station_name:  string(STR_STATION_TEST_SUPPLY_SRC);
 
         cargo_types: [
-            produce_cargo("MATE", 255),
-            produce_cargo("PASS", 5),
+            produce_cargo("MATE", 5),
+            produce_cargo("PASS", 255),
         ];
 
         life_type:            IND_LIFE_TYPE_EXTRACTIVE;
@@ -1317,33 +1322,61 @@ tilelayout barracks_layout {
  *   overflow = max(0, M - troops - 1000)
  *   drain MATE = troops + overflow ; drain PASS = C ; produce TRPS = troops
  */
-/* Materiel is held as the reserve in the accepted-waiting buffer, capped at
- * 1000 (overflow drained on arrival — the proven Outpost mechanism). Troops
- * produced each delivery = min(reserve, Civilians just delivered); surplus
- * Civilians are wasted.
+/* Stage 1.7 (#77) — true per-Troop Materiel consumption.
  *
- * KNOWN LIMITATION: this version does NOT deplete the Materiel reserve per
- * Troop. Adding a matched-drain term (subtract min(M,C) from Materiel)
- * causes the engine to discard the un-matched incoming Materiel instead of
- * retaining it as reserve — so the reserve never accumulates. True
- * "1 Civilian consumes 1 Materiel" needs the reserve tracked in a persistent
- * register (manual STORE_PERM/LOAD_PERM), not the accepted-waiting buffer.
- * Tracked as a follow-up; see design/concept.md §11 Barracks. */
+ * The Materiel reserve is now tracked in a PERSISTENT per-industry
+ * register (PERM 0x10) instead of the accepted-cargo waiting buffer.
+ * This lets the callback BOTH retain unspent Materiel across deliveries
+ * AND deplete it 1:1 per Troop — the engine's matched-drain on the
+ * waiting buffer could not do both (a matched subtract made it discard
+ * the un-matched remainder, so the reserve never built up; that was the
+ * Stage 1.5/1.6 limitation noted in §11).
+ *
+ * Mechanism — the arrival callback chains through sw_barracks_arrival,
+ * which runs BEFORE the produce drain:
+ *   reserve (PERM 0x10) := min(reserve + incoming MATE, 1000)   // cap; excess wasted
+ *   troops  (TEMP 0x51) := min(reserve, incoming Civilians)     // both gate output
+ *   reserve (PERM 0x10) := reserve - troops                     // deplete 1:1 per Troop
+ * The produce block then drains ALL incoming MATE and PASS from the
+ * engine buffers (the reserve now lives in PERM, so the buffers must go
+ * to zero) and emits TRPS = the troops count snapshotted in TEMP 0x51.
+ *
+ * Registers (per-industry, survive saves):
+ *   PERM 0x10 = Materiel reserve (0..1000)
+ *   TEMP 0x51 = Troops to emit this delivery
+ *   TEMP 0x52 = scratch: capped reserve after folding in this delivery
+ */
 produce (produce_barracks,
     [
-        MATE: max(0, incoming_cargo_waiting("MATE") - 1000);   // cap reserve at 1000
-        PASS: incoming_cargo_waiting("PASS");                  // Civilians never stockpile
+        MATE: incoming_cargo_waiting("MATE");   // drain all; reserve lives in PERM 0x10
+        PASS: incoming_cargo_waiting("PASS");   // Civilians never stockpile
     ],
     [
-        TRPS: min(incoming_cargo_waiting("MATE"), incoming_cargo_waiting("PASS"));
+        TRPS: LOAD_TEMP(0x51);                  // troops computed in sw_barracks_arrival
     ],
     0
 )
 
-/* Industry-window text: live Materiel stockpile + the conversion rule. */
+/* Arrival callback — must be defined AFTER produce_barracks so its
+ * chained return resolves (NML forward-reference rule). */
+switch (FEAT_INDUSTRIES, SELF, sw_barracks_arrival,
+    [
+        /* Fold this delivery's Materiel into the reserve, cap at 1000. */
+        STORE_TEMP(min(LOAD_PERM(0x10) + incoming_cargo_waiting("MATE"), 1000), 0x52),
+        /* Troops = min(reserve, Civilians just delivered). Both gate. */
+        STORE_TEMP(min(LOAD_TEMP(0x52), incoming_cargo_waiting("PASS")), 0x51),
+        /* Deplete the reserve 1:1 per Troop and persist it. */
+        STORE_PERM(LOAD_TEMP(0x52) - LOAD_TEMP(0x51), 0x10),
+    ]) {
+    produce_barracks;
+}
+
+/* Industry-window text: live Materiel reserve (PERM 0x10) + the rule.
+ * Reads the persistent register, not the waiting buffer (which is always
+ * drained to zero on arrival now). */
 switch (FEAT_INDUSTRIES, SELF, sw_barracks_more_text,
     [
-        STORE_TEMP(incoming_cargo_waiting("MATE"), 0x100),
+        STORE_TEMP(LOAD_PERM(0x10), 0x100),
     ]) {
     return string(STR_BARRACKS_MORE_TEXT);
 }
@@ -1387,7 +1420,7 @@ item (FEAT_INDUSTRIES, barracks) {
     }
 
     graphics {
-        produce_cargo_arrival: produce_barracks;
+        produce_cargo_arrival: sw_barracks_arrival;   // chains to produce_barracks
         location_check:        barracks_location_ok;
         extra_text_industry:   sw_barracks_more_text;
     }

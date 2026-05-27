@@ -3,18 +3,25 @@
  * @requires-grf       (warworks.grf: industries + cargoes exist)
  * @requires-company   (idle AI creates a company the GS puppets to build rail)
  *
- * Validates the §11 Barracks Materiel-reserve model:
- *   - Materiel STOCKPILES at the Barracks, capped at 1000 (overflow wasted).
- *   - Civilians convert on arrival: 1 Civilian + 1 stored Materiel -> 1 Troop.
+ * Validates the §11 Barracks Materiel-reserve model with Stage 1.7 (#77)
+ * true per-Troop consumption:
+ *   - Civilians convert on arrival: 1 Civilian + 1 reserve Materiel -> 1 Troop.
+ *   - Each Troop DEPLETES the Materiel reserve 1:1 (the #77 fix).
  *
- * Rig: a single [TEST] Supply Source produces BOTH Materiel and Civilians
- * (Materiel-heavy). One train (loco + Materiel wagon + Civilian coach) hauls
- * both down one line to the Barracks. The GS puppets the idle AI's company
- * to build it. Reads:
- *   GetStockpiledCargo(barracks, MATE)      -> the live Materiel reserve
- *   GetLastMonthProduction(barracks, TRPS)  -> Troops produced
+ * Since #77 moved the reserve into a persistent NewGRF register
+ * (STORE_PERM 0x10), it is no longer readable via GetStockpiledCargo, so
+ * the test is BEHAVIOURAL: the [TEST] Supply Source is Civilian-heavy
+ * (5 MATE : 255 PASS), making Materiel the binding constraint. One train
+ * (loco + Materiel wagon + Civilian coach) hauls both down one line to
+ * the Barracks. The GS puppets the idle AI's company to build it.
  *
- * Asserts: reserve accumulates, never exceeds 1000 (cap), Troops are made.
+ * Reads, accumulated per month:
+ *   GetLastMonthProduction(barracks, TRPS)   -> Troops produced
+ *   GetLastMonthTransported(src, MATE)        -> Materiel delivered
+ *
+ * Asserts: Troops are produced; Materiel is delivered; and cumulative
+ * Troops <= cumulative Materiel delivered (the per-Troop consumption
+ * invariant the pre-#77 model violated).
  */
 require("modgs.nut");
 
@@ -163,35 +170,64 @@ function RunTests(t) {
 		if (ty == src_type) src = iid;
 	}
 
-	// Run; track the Materiel reserve and Troops output.
-	local max_stock = 0, over_cap = false, troops = 0;
-	for (local i = 0; i < 90; i++) {
+	// Stage 1.7 (#77): the Materiel reserve now lives in a persistent
+	// NewGRF register (STORE_PERM 0x10), NOT the accepted-cargo waiting
+	// buffer — so GetStockpiledCargo(barracks, MATE) reads ~0 and the
+	// reserve is no longer directly observable from the GS. We instead
+	// test per-Troop consumption BEHAVIOURALLY: the [TEST] Supply Source
+	// is now Civilian-heavy (5 MATE : 255 PASS), so Materiel is the
+	// binding constraint. Each Troop consumes 1 Materiel, so cumulative
+	// Troops produced can never exceed cumulative Materiel delivered.
+	// The OLD non-depleting model would let Troops climb toward the
+	// Civilian rate and blow past Materiel delivered — this invariant is
+	// exactly what distinguishes the fixed behaviour.
+	//
+	// Accumulate per calendar month (LastMonth* values update at the
+	// month boundary; sample once per new month to avoid double-count).
+	local _absmonth = function() {
+		local d = GSDate.GetCurrentDate();
+		return GSDate.GetYear(d) * 12 + GSDate.GetMonth(d);
+	};
+	local cum_troops = 0, cum_mate = 0, peak_troops_lm = 0, months = 0;
+	local last_month = -1;
+	for (local i = 0; i < 140; i++) {
 		GSController.Sleep(200);
-		local stock = GSIndustry.GetStockpiledCargo(barracks, mate);
-		if (stock > max_stock) max_stock = stock;
-		if (stock > 1000) over_cap = true;
-		troops = GSIndustry.GetLastMonthProduction(barracks, trps);
-		if (i % 15 == 0) {
-			GSLog.Info("[barr] i=" + i + " mate_reserve=" + stock +
-			           " civ_waiting=" + GSIndustry.GetStockpiledCargo(barracks, civ) +
-			           " mate_delivered_lm=" + GSIndustry.GetLastMonthTransported(src, mate) +
-			           " civ_delivered_lm=" + GSIndustry.GetLastMonthTransported(src, civ) +
-			           " troops_lm=" + troops);
+		local m = _absmonth();
+		if (m != last_month) {
+			if (last_month != -1) {              // skip the first partial month
+				local tlm = GSIndustry.GetLastMonthProduction(barracks, trps);
+				local mlm = GSIndustry.GetLastMonthTransported(src, mate);
+				cum_troops += tlm;
+				cum_mate   += mlm;
+				months++;
+				if (tlm > peak_troops_lm) peak_troops_lm = tlm;
+				GSLog.Info("[barr] month=" + m + " troops_lm=" + tlm +
+				           " mate_delivered_lm=" + mlm +
+				           " civ_delivered_lm=" + GSIndustry.GetLastMonthTransported(src, civ) +
+				           " | cum_troops=" + cum_troops + " cum_mate=" + cum_mate);
+			}
+			last_month = m;
 		}
-		if (max_stock > 500 && troops > 0) break;
+		if (cum_troops > 0 && cum_mate > 0 && months >= 4) break;
 	}
-	GSLog.Info("[barr] FINAL max_reserve=" + max_stock + " over_cap=" + over_cap +
-	           " troops_lm=" + troops);
+	GSLog.Info("[barr] FINAL cum_troops=" + cum_troops + " cum_mate=" + cum_mate +
+	           " peak_troops_lm=" + peak_troops_lm + " months=" + months);
 
-	// Storage: Materiel accumulates as a meaningful reserve...
-	t.Case("materiel_reserve_accumulates");
-	t.AssertTrue(max_stock > 100, "Materiel stockpiles at the Barracks (reserve grows past 100)");
-
-	// ...and never exceeds the 1000 cap.
-	t.Case("reserve_capped_at_1000");
-	t.AssertTrue(!over_cap, "Materiel reserve never exceeds the 1000 cap");
-
-	// Conversion: Civilians + reserve produce Troops.
+	// Conversion: Civilians + Materiel reserve produce Troops.
 	t.Case("conversion_produces_troops");
-	t.AssertTrue(troops > 0, "Barracks converts Materiel + Civilians into Troops");
+	t.AssertTrue(cum_troops > 0, "Barracks converts Materiel + Civilians into Troops");
+
+	// Sanity: Materiel actually reached the Barracks (else the invariant
+	// below is vacuous).
+	t.Case("materiel_delivered");
+	t.AssertTrue(cum_mate > 0, "Materiel was delivered to the Barracks");
+
+	// Per-Troop consumption (the #77 fix): with Materiel scarce, the
+	// reserve depletes 1:1 per Troop, so cumulative Troops can never
+	// exceed cumulative Materiel delivered. The pre-#77 model violated
+	// this (Troops were not charged against the reserve).
+	t.Case("troops_bounded_by_materiel");
+	t.AssertTrue(cum_troops <= cum_mate,
+	             "cumulative Troops (" + cum_troops + ") <= cumulative Materiel delivered (" +
+	             cum_mate + ") — reserve is consumed per Troop");
 }
