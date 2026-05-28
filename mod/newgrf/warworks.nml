@@ -1157,47 +1157,12 @@ item (FEAT_INDUSTRIES, test_trps_cheat_plant) {
     }
 }
 
-/* [TEST] Coal Source — used by the s1.5_conversion_coal scripted test
- * to feed a known input into a Munitions Works without standing up a
- * vanilla Coal Mine (which has terrain/placement constraints). Place-
- * anywhere (location ALLOW), EXTRACTIVE, outputs COAL. Remove with the
- * rest of the test harness (backlog #64). */
-produce (produce_test_coal_src,
-    [],
-    [COAL: 255;],
-    0
-)
-
-switch (FEAT_INDUSTRIES, SELF, test_coal_src_location_ok, 1) {
-    return CB_RESULT_LOCATION_ALLOW;
-}
-
-item (FEAT_INDUSTRIES, test_coal_source) {
-    property {
-        substitute:           INDUSTRYTYPE_STEEL_MILL;
-        name:                 string(STR_IND_TEST_COAL_SRC);
-        nearby_station_name:  string(STR_STATION_TEST_COAL_SRC);
-
-        cargo_types: [
-            produce_cargo("COAL", 255),
-        ];
-
-        life_type:            IND_LIFE_TYPE_EXTRACTIVE;
-
-        prob_in_game:         0;   /* Stage 1.6: dev cheat plant — never spawn in-game */
-        prob_map_gen:         0;
-        fund_cost_multiplier: 0;
-
-        map_colour:           1;      /* dark — test article */
-
-        conflicting_ind_types: [];
-    }
-
-    graphics {
-        produce_256_ticks: produce_test_coal_src;
-        location_check:    test_coal_src_location_ok;
-    }
-}
+/* [TEST] Coal Source — REMOVED (Stage 1.7 cleanup, 2026-05-29). Was a
+ * single-cargo coal producer that fed the s1.5_conversion_coal scripted
+ * test; the new [TEST] All Supplies plant below produces coal (and
+ * everything else) in the same envelope, so the dedicated cheat plant
+ * was retired. The dependent s1.5_conversion_coal scenario was removed
+ * with it. */
 
 /* [TEST] All Supplies — single-tile dev cheat plant that produces ALL
  * nine Munitions Works inputs plus Civilians (PASS) in large quantities

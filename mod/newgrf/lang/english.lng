@@ -22,8 +22,6 @@ STR_STATION_TEST_MATE   :{STRING} TEST Cheat Plant
 STR_IND_TEST_TRPS_PLANT :[TEST] Troops Cheat Plant
 STR_STATION_TEST_TRPS   :{STRING} TEST Troops Plant
 
-STR_IND_TEST_COAL_SRC   :[TEST] Coal Source
-STR_STATION_TEST_COAL_SRC :{STRING} TEST Coal Source
 STR_IND_TEST_ALL_SUPPLIES :[TEST] All Supplies
 STR_STATION_TEST_ALL_SUPPLIES :{STRING} TEST All Supplies
 
@@ -35,8 +33,8 @@ STR_BARRACKS_MORE_TEXT  :{BLACK}Materiel in store: {COMMA} / 1000{}Civilians con
 STR_CARGO_NAME_MATE     :Materiel
 STR_CARGO_UNIT_MATE     :{COMMA}{NBSP}ton{P "" s} of materiel
 STR_CARGO_ABBR_MATE     :Mat
-STR_CARGO_UNITS_MATE    :{COMMA}{NBSP}ton{P "" s} of materiel{SILVER}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}
-STR_CARGO_ITEMS_MATE    :{COMMA}{NBSP}ton{P "" s} of materiel{SILVER}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}
+STR_CARGO_UNITS_MATE    :{COMMA}{NBSP}ton{P "" s} of materiel
+STR_CARGO_ITEMS_MATE    :{COMMA}{NBSP}ton{P "" s} of materiel
 
 STR_CARGO_NAME_CIV      :Civilians
 STR_CARGO_UNIT_CIV      :{COMMA}{NBSP}{P civilian civilians}
@@ -50,8 +48,8 @@ STR_CARGO_ABBR_GOLD     :Au
 STR_CARGO_NAME_TRPS     :Troops
 STR_CARGO_UNIT_TRPS     :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment
 STR_CARGO_ABBR_TRPS     :Trp
-STR_CARGO_UNITS_TRPS    :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment{SILVER}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}
-STR_CARGO_ITEMS_TRPS    :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment{SILVER}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}{NBSP}
+STR_CARGO_UNITS_TRPS    :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment
+STR_CARGO_ITEMS_TRPS    :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment
 
 STR_OUTPOST_MORE_TEXT_ACTIVE   :{BLACK}Materiel stored: {COMMA} ({COMMA}%){}Troops ready for deployment: {COMMA}{}{}Outpost radius of influence:{}    Outpost is active: TRUE{SKIP}{SKIP}{}    Defensive component: {COMMA} / {COMMA} tiles{}    Offensive component: {COMMA} tiles{}    Altitude bonus: +{COMMA} (level {COMMA}){}    Total: {COMMA} tiles{}{}Damage received last month: {COMMA} tons of materiel{}Damage dealt last month: {COMMA} tons of materiel
 STR_OUTPOST_MORE_TEXT_INACTIVE :{BLACK}Materiel stored: {COMMA} ({COMMA}%){}Troops ready for deployment: {COMMA}{}{}Outpost radius of influence:{}    Outpost is active: FALSE for {COMMA} {P month months}{}    Defensive component: {COMMA} / {COMMA} tiles{}    Offensive component: {COMMA} tiles{}    Altitude bonus: +{COMMA} (level {COMMA}){}    Total: {COMMA} tiles{}{}Damage received last month: {COMMA} tons of materiel{}Damage dealt last month: {COMMA} tons of materiel
