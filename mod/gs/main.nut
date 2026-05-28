@@ -2422,8 +2422,12 @@ function MainGS::BuildClaimMatrix(outposts) {
         if (op.radius <= 0) continue;
         contributing_count++;
         local r = op.radius;
-        local cx = GSMap.GetTileX(op.claim_centre);
-        local cy = GSMap.GetTileY(op.claim_centre);
+        // Prefer claim_centre (centred on the tower, #67) when present;
+        // fall back to centre for callers / unit-tests that hand in a
+        // synthetic dict with only the legacy field (e.g. s1.0).
+        local ctile = ("claim_centre" in op) ? op.claim_centre : op.centre;
+        local cx = GSMap.GetTileX(ctile);
+        local cy = GSMap.GetTileY(ctile);
         for (local dx = -r; dx <= r; dx++) {
             for (local dy = -r; dy <= r; dy++) {
                 local x = cx + dx;

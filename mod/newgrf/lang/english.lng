@@ -2,7 +2,7 @@
 ##plural 0
 
 STR_GRF_NAME            :Battle mod — Warworks (Stage 1.6)
-STR_GRF_DESC            :Stage 1.6 military production chain + HQ relocation. Outpost (player-fundable territory anchor); Munitions Works (vanilla inputs → Materiel); Barracks (Materiel + Civilians → Troops); HQ Construction Site (relocation marker). Civilians = relabelled Passengers. Companion Game Script required.
+STR_GRF_DESC            :Stage 1.6 military production chain + HQ relocation. Outpost (player-fundable territory anchor); Munitions Works (vanilla inputs → Materiel); Barracks (Materiel + Civilians → Troops); HQ Construction Site (relocation marker). Civilians = relabelled Passengers. Companion Game Script required.{}Artillery Train model: "Schwerer Gustav" by Milo Schnack (CC-BY 4.0).
 STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
 
 STR_IND_OUTPOST         :Outpost
@@ -41,6 +41,8 @@ STR_CARGO_ITEMS_MATE    :{COMMA}{NBSP}ton{P "" s} of materiel{SILVER}{NBSP}{NBSP
 STR_CARGO_NAME_CIV      :Civilians
 STR_CARGO_UNIT_CIV      :{COMMA}{NBSP}{P civilian civilians}
 STR_CARGO_ABBR_CIV      :Civ
+STR_CARGO_UNITS_CIV     :{COMMA}{NBSP}{P civilian civilians}
+STR_CARGO_ITEMS_CIV     :{COMMA}{NBSP}{P civilian civilians} waiting
 
 STR_CARGO_NAME_GOLD     :Gold
 STR_CARGO_ABBR_GOLD     :Au
@@ -53,3 +55,5 @@ STR_CARGO_ITEMS_TRPS    :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment{
 
 STR_OUTPOST_MORE_TEXT_ACTIVE   :{BLACK}Materiel stored: {COMMA} ({COMMA}%){}Troops ready for deployment: {COMMA}{}{}Outpost radius of influence:{}    Outpost is active: TRUE{SKIP}{SKIP}{}    Defensive component: {COMMA} / {COMMA} tiles{}    Offensive component: {COMMA} tiles{}    Altitude bonus: +{COMMA} (level {COMMA}){}    Total: {COMMA} tiles{}{}Damage received last month: {COMMA} tons of materiel{}Damage dealt last month: {COMMA} tons of materiel
 STR_OUTPOST_MORE_TEXT_INACTIVE :{BLACK}Materiel stored: {COMMA} ({COMMA}%){}Troops ready for deployment: {COMMA}{}{}Outpost radius of influence:{}    Outpost is active: FALSE for {COMMA} {P month months}{}    Defensive component: {COMMA} / {COMMA} tiles{}    Offensive component: {COMMA} tiles{}    Altitude bonus: +{COMMA} (level {COMMA}){}    Total: {COMMA} tiles{}{}Damage received last month: {COMMA} tons of materiel{}Damage dealt last month: {COMMA} tons of materiel
+
+STR_VEH_ARTILLERY_GUN   :Artillery Train (Gustav)

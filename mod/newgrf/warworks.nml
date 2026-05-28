@@ -76,6 +76,13 @@ item (FEAT_CARGOS, civ, 0) {
         type_name:          string(STR_CARGO_NAME_CIV);
         unit_name:          string(STR_CARGO_UNIT_CIV);
         type_abbreviation:  string(STR_CARGO_ABBR_CIV);
+        /* Stage 1.7 fix: industry/station windows use units_of_cargo +
+         * items_of_cargo for their "X waiting" / "X delivered" lines.
+         * Without these set, the engine falls back to the base set's
+         * "passengers" strings and the Barracks window shows
+         * "0 passengers waiting" instead of "0 civilians waiting". */
+        units_of_cargo:     string(STR_CARGO_UNITS_CIV);
+        items_of_cargo:     string(STR_CARGO_ITEMS_CIV);
     }
 }
 
@@ -1322,34 +1329,45 @@ tilelayout barracks_layout {
  *   overflow = max(0, M - troops - 1000)
  *   drain MATE = troops + overflow ; drain PASS = C ; produce TRPS = troops
  */
-/* Stage 1.7 (#77) — true per-Troop Materiel consumption.
+/* Stage 1.7 (#77 + manual-test fix) — true per-Troop Materiel
+ * consumption, with the reserve held IN the engine's accepted-cargo
+ * waiting buffer so the industry window's "X tons of materiel" auto-
+ * line displays the real reserve.
  *
- * The Materiel reserve is now tracked in a PERSISTENT per-industry
- * register (PERM 0x10) instead of the accepted-cargo waiting buffer.
- * This lets the callback BOTH retain unspent Materiel across deliveries
- * AND deplete it 1:1 per Troop — the engine's matched-drain on the
- * waiting buffer could not do both (a matched subtract made it discard
- * the un-matched remainder, so the reserve never built up; that was the
- * Stage 1.5/1.6 limitation noted in §11).
+ * The pre-#77 attempt failed because a matched-drain term inlined
+ * multiple incoming_cargo_waiting("MATE") reads across the subtract
+ * expression, which the engine evaluated mid-mutation and zeroed the
+ * reserve. The fix is a chained arrival switch that snapshots both
+ * waiting buffers into TEMPS FIRST, then the produce block subtracts
+ * from those snapshots — no live icw reads in the subtract.
  *
- * Mechanism — the arrival callback chains through sw_barracks_arrival,
- * which runs BEFORE the produce drain:
- *   reserve (PERM 0x10) := min(reserve + incoming MATE, 1000)   // cap; excess wasted
- *   troops  (TEMP 0x51) := min(reserve, incoming Civilians)     // both gate output
- *   reserve (PERM 0x10) := reserve - troops                     // deplete 1:1 per Troop
- * The produce block then drains ALL incoming MATE and PASS from the
- * engine buffers (the reserve now lives in PERM, so the buffers must go
- * to zero) and emits TRPS = the troops count snapshotted in TEMP 0x51.
+ * Mechanism — sw_barracks_arrival runs BEFORE the produce drain:
+ *   snap_mate (TEMP 0x70) := icw("MATE")            // pre-drain reserve + delivery
+ *   snap_civ  (TEMP 0x71) := icw("PASS")            // Civilians this delivery
+ *   reserve   (TEMP 0x52) := min(snap_mate, 1000)   // capped reserve before troops
+ *   troops    (TEMP 0x51) := min(reserve, snap_civ) // both gate output
  *
- * Registers (per-industry, survive saves):
- *   PERM 0x10 = Materiel reserve (0..1000)
- *   TEMP 0x51 = Troops to emit this delivery
- *   TEMP 0x52 = scratch: capped reserve after folding in this delivery
+ * produce_barracks then:
+ *   drain MATE = troops + max(0, snap_mate - 1000)  // consume per Troop + cap overflow
+ *   drain PASS = snap_civ                            // Civilians never stockpile
+ *   emit  TRPS = troops
+ *
+ * Post-drain MATE buffer = snap_mate - troops - overflow = reserve - troops
+ * (clamped at the 1000 cap). The buffer THUS IS the reserve, so:
+ *   - the engine's "X tons of materiel" line shows the live reserve,
+ *   - the next arrival's icw("MATE") snapshot starts from the carried
+ *     reserve and adds the new delivery — retention works.
+ *
+ * Temps (per-callback-chain, no persistence needed):
+ *   0x70 = snap_mate    0x71 = snap_civ
+ *   0x52 = capped reserve   0x51 = troops to emit
  */
 produce (produce_barracks,
     [
-        MATE: incoming_cargo_waiting("MATE");   // drain all; reserve lives in PERM 0x10
-        PASS: incoming_cargo_waiting("PASS");   // Civilians never stockpile
+        /* Drain = consumed-per-Troop + overflow above the 1000 cap.
+         * Reading snapshots only — no eval-order trap. */
+        MATE: LOAD_TEMP(0x51) + max(0, LOAD_TEMP(0x70) - 1000);
+        PASS: LOAD_TEMP(0x71);                  // Civilians never stockpile
     ],
     [
         TRPS: LOAD_TEMP(0x51);                  // troops computed in sw_barracks_arrival
@@ -1361,22 +1379,22 @@ produce (produce_barracks,
  * chained return resolves (NML forward-reference rule). */
 switch (FEAT_INDUSTRIES, SELF, sw_barracks_arrival,
     [
-        /* Fold this delivery's Materiel into the reserve, cap at 1000. */
-        STORE_TEMP(min(LOAD_PERM(0x10) + incoming_cargo_waiting("MATE"), 1000), 0x52),
-        /* Troops = min(reserve, Civilians just delivered). Both gate. */
-        STORE_TEMP(min(LOAD_TEMP(0x52), incoming_cargo_waiting("PASS")), 0x51),
-        /* Deplete the reserve 1:1 per Troop and persist it. */
-        STORE_PERM(LOAD_TEMP(0x52) - LOAD_TEMP(0x51), 0x10),
+        STORE_TEMP(incoming_cargo_waiting("MATE"), 0x70),
+        STORE_TEMP(incoming_cargo_waiting("PASS"), 0x71),
+        STORE_TEMP(min(LOAD_TEMP(0x70), 1000), 0x52),
+        STORE_TEMP(min(LOAD_TEMP(0x52), LOAD_TEMP(0x71)), 0x51),
     ]) {
     produce_barracks;
 }
 
-/* Industry-window text: live Materiel reserve (PERM 0x10) + the rule.
- * Reads the persistent register, not the waiting buffer (which is always
- * drained to zero on arrival now). */
+/* Industry-window text: live Materiel reserve. The reserve lives in the
+ * waiting buffer now, so icw("MATE") at window-open time = current
+ * reserve. (The engine also auto-displays "X tons of materiel" on the
+ * accepted-cargo line; this custom line repeats the number alongside
+ * the cap reminder + conversion rule.) */
 switch (FEAT_INDUSTRIES, SELF, sw_barracks_more_text,
     [
-        STORE_TEMP(LOAD_PERM(0x10), 0x100),
+        STORE_TEMP(incoming_cargo_waiting("MATE"), 0x100),
     ]) {
     return string(STR_BARRACKS_MORE_TEXT);
 }
@@ -1502,4 +1520,69 @@ item (FEAT_TRAINS, steel_wagon_arctic, 66) {
 }
 item (FEAT_TRAINS, steel_wagon_tropical, 98) {
     property { cargo_allow_refit: [MATE, TRPS]; }
+}
+
+/* ════════════════════════════════════════════════════════════════
+ * Artillery Train ("Gustav") — Stage: artillery-train feasibility
+ *
+ * First-pass GRAPHICS ONLY (design/concept.artillerytrain.md §12):
+ * the gun as ONE oversize, non-articulated vehicle part. Sprites are
+ * a Blender render of the CC-BY Schwerer Gustav mesh (Milo Schnack),
+ * quantised to the DOS palette — see sprites/_source/gustav/ and the
+ * render_gun.py / quantise_gun.py pipeline there.
+ *
+ * Sheet sprites/gustav.png: 8 frames packed left→right at render
+ * azimuths 0,45,90,135,180,225,270,315 (each 226×134). The spriteset
+ * below re-orders them into OpenTTD's Direction enum (N,NE,E,SE,S,SW,
+ * W,NW) using the muzzle-facing analysis in quantise_gun notes:
+ *     N=az135 NE=az270 E=az045 SE=az000 S=az315 SW=az090 W=az225 NW=az180
+ * If the gun faces backwards on an axis in the depot, swap that pair.
+ *
+ * NOTE: movement constraints (§3: near-zero curve speed, slope stall)
+ * and the ammo/firing model (§4) are NOT implemented here — this pass
+ * only makes the engine buildable and correctly drawn. Stats below are
+ * placeholders chosen so it is heavy + slow in spirit.
+ *
+ * Company-colour region (§12.2) deferred: the render currently has no
+ * CC1-painted zone, so no 2cc flag yet.
+ * ════════════════════════════════════════════════════════════════ */
+spriteset (spriteset_artillery_gun, "sprites/gustav.png") {
+    [ 684, 0, 226, 134, -113, -112, WHITE]   /* dir 0  N   (az135) */
+    [1368, 0, 226, 134, -113, -112, WHITE]   /* dir 1  NE  (az270) */
+    [ 228, 0, 226, 134, -113, -112, WHITE]   /* dir 2  E   (az045) */
+    [   0, 0, 226, 134, -113, -112, WHITE]   /* dir 3  SE  (az000) */
+    [1596, 0, 226, 134, -113, -112, WHITE]   /* dir 4  S   (az315) */
+    [ 456, 0, 226, 134, -113, -112, WHITE]   /* dir 5  SW  (az090) */
+    [1140, 0, 226, 134, -113, -112, WHITE]   /* dir 6  W   (az225) */
+    [ 912, 0, 226, 134, -113, -112, WHITE]   /* dir 7  NW  (az180) */
+}
+spriteset (spriteset_artillery_gun_purchase, "sprites/gustav.png") {
+    [ 228, 0, 226, 134, -113, -100, WHITE]   /* broadside (E) for buy menu */
+}
+
+item (FEAT_TRAINS, artillery_gun) {
+    property {
+        name:                         string(STR_VEH_ARTILLERY_GUN);
+        climates_available:           ALL_CLIMATES;
+        introduction_date:            date(1936,1,1);
+        model_life:                   VEHICLE_NEVER_EXPIRES;
+        vehicle_life:                 40;
+        reliability_decay:            10;
+        loading_speed:                1;            /* §4: slow shell drain (visual) */
+        cost_factor:                  200;
+        running_cost_factor:          80;
+        running_cost_base:            RUNNING_COST_DIESEL;
+        speed:                        50 km/h;
+        power:                        3000 hp;
+        weight:                       350 ton;      /* §3: very heavy (slope stall, later) */
+        tractive_effort_coefficient:  0.15;         /* §3: low TE */
+        air_drag_coefficient:         0.5;
+        engine_class:                 ENGINE_CLASS_DIESEL;
+        visual_effect_and_powered:    visual_effect_and_powered(VISUAL_EFFECT_DISABLE, 0, DISABLE_WAGON_POWER);
+        cargo_capacity:               0;
+    }
+    graphics {
+        default:  spriteset_artillery_gun;
+        purchase: spriteset_artillery_gun_purchase;
+    }
 }
