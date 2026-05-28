@@ -56,9 +56,13 @@ Config <- {
     // at match start (concept §11 "HQ in their corner" — the corner is
     // the anchor).
     resource_radius       = 40,   // Chebyshev tiles from the corner (40-tile square)
-    // Player-funded Munitions Works / Barracks cost (the GS-placed corner
-    // starters are free). Charged GS-side on industry open.
-    facility_build_cost   = 500000,
+    // (Retired in Stage 1.7.) The Munitions Works / Barracks cost is
+    // now solely whatever the engine charges via the NewGRF
+    // fund_cost_multiplier (~£500,976 at game start). The GS no longer
+    // trues the price up to a round design value — the small
+    // integer-floor remainder is left on the player's bill. The only
+    // GS-side adjustment that remains is the concept §11 "first of each
+    // type is free" refund. No `facility_build_cost` knob is needed.
     // Corner anchor inset from the map edge, in tiles. 0 = the literal
     // map-corner tile (0,0) etc.; NearestLand then slides off the void/
     // water rim to the closest land by that corner. Raise to pull the

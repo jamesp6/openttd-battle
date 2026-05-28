@@ -639,11 +639,15 @@ function MainGS::HandleIndustryOpen(industry_id) {
     }
     if (!GSIndustry.IsValidIndustry(industry_id)) return;
 
-    // Munitions Works / Barracks pricing (Stage 1.6 model): the NewGRF
-    // fund_cost_multiplier makes the ENGINE charge ~£500k at the fund
-    // dialog (so the dialog + shift-click show the real price). Concept
-    // §11 "first of each type is free" is preserved by the GS REFUNDING
-    // the first facility of each type; 2nd+ keep the engine's charge.
+    // Munitions Works / Barracks pricing (Stage 1.6 model, refined 1.7):
+    // the NewGRF fund_cost_multiplier makes the ENGINE charge ~£500k at
+    // the fund dialog (so the dialog + shift-click show the real price).
+    // Concept §11 "first of each type is free" is preserved by REFUNDING
+    // the first facility of each type. For 2nd+ the engine's charge
+    // stands as-is — no GS true-up to a round £500k design value; the
+    // small (~£976) integer-floor remainder from
+    // (_price[BuildIndustry] * 171) >> 8 is left on the player's bill
+    // (manual playtest feedback: do not refund the excess).
     local itype = GSIndustry.GetIndustryType(industry_id);
     local mw_type = this.FindIndustryTypeByName("Munitions Works");
     local bk_type = this.FindIndustryTypeByName("Barracks");
@@ -654,10 +658,6 @@ function MainGS::HandleIndustryOpen(industry_id) {
         local n = (key in this.facility_count) ? this.facility_count[key] : 0;
         this.facility_count[key] <- n + 1;
         local tile = GSIndustry.GetLocation(industry_id);
-        // The engine already charged the fund_cost_multiplier price (shown
-        // in the dialog). Read it back so we can reconcile to the exact
-        // design value. n==0 → first of type is free (refund the whole
-        // charge); n>0 → true-up so the net is exactly facility_build_cost.
         local engine_cost = GSIndustryType.GetConstructionCost(itype);
         if (this.human_company != -1) {
             if (n == 0) {
@@ -666,14 +666,9 @@ function MainGS::HandleIndustryOpen(industry_id) {
                 GSLog.Info("[event] First " + label + " #" + industry_id +
                            " — free (refunded engine charge £" + engine_cost + ").");
             } else {
-                local adjust = engine_cost - Config.facility_build_cost;
-                if (adjust != 0) {
-                    GSCompany.ChangeBankBalance(this.human_company,
-                        adjust, GSCompany.EXPENSES_CONSTRUCTION, tile);
-                }
                 GSLog.Info("[event] " + label + " #" + industry_id + " (#" + (n + 1) +
-                           " for company) — net £" + Config.facility_build_cost +
-                           " (engine £" + engine_cost + ", trued-up by £" + adjust + ").");
+                           " for company) — net £" + engine_cost +
+                           " (engine charge, no true-up).");
             }
         }
         return;   // facilities handled; not an Outpost

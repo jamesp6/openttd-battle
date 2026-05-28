@@ -1018,10 +1018,12 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
                                          the real cost (~£500,976 at game start;
                                          runtime _price[BuildIndustry]=750,000,
                                          (750000*171)>>8). The engine charges
-                                         this on build; the GS then trues-up to
-                                         exactly Config.facility_build_cost and
-                                         refunds the first of each type (concept
-                                         §11 "first free"). */
+                                         this on build; the GS refunds the
+                                         first of each type (concept §11
+                                         "first free"). 2nd+ pay exactly the
+                                         engine charge — no GS true-up to a
+                                         round design value (Stage 1.7
+                                         playtest feedback). */
 
         map_colour:           88;     /* olive-khaki, matches MATE */
 
@@ -1448,10 +1450,12 @@ item (FEAT_INDUSTRIES, barracks) {
                                          the real cost (~£500,976 at game start;
                                          runtime _price[BuildIndustry]=750,000,
                                          (750000*171)>>8). The engine charges
-                                         this on build; the GS then trues-up to
-                                         exactly Config.facility_build_cost and
-                                         refunds the first of each type (concept
-                                         §11 "first free"). */
+                                         this on build; the GS refunds the
+                                         first of each type (concept §11
+                                         "first free"). 2nd+ pay exactly the
+                                         engine charge — no GS true-up to a
+                                         round design value (Stage 1.7
+                                         playtest feedback). */
 
         map_colour:           89;     /* green, distinct from MATE 88 */
 

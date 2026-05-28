@@ -4,16 +4,19 @@
  * @requires-company  (a company to puppet + charge)
  *
  * Concept §11: the first Munitions Works and first Barracks a company
- * funds are free; every subsequent one costs Config.facility_build_cost
- * (£500k). The NewGRF dialog is free (fund_cost_multiplier 0); the GS
- * charges on ET_INDUSTRY_OPEN in HandleIndustryOpen.
+ * funds are free; every subsequent one costs the engine's
+ * fund_cost_multiplier charge as-is (~£500,976 at game start, the
+ * nearest supported value to £500k from (price * 171) >> 8). Stage 1.7
+ * removed the GS true-up to a round design value — manual playtest
+ * feedback: do not refund the integer-floor excess.
  *
  * Regression for the single-player "costs 0" bug: that was human_company
  * staying -1 (missed ET_COMPANY_NEW) so the charge guard skipped. Here we
  * adopt the company (scan), then for EACH facility type:
  *   - confirm a valid build location exists before placing;
  *   - place #1 → assert FREE (balance unchanged);
- *   - place #2 → assert the balance dropped by exactly £500k.
+ *   - place #2 → assert the balance dropped by exactly the engine charge
+ *               (GSIndustryType.GetConstructionCost), with no refund.
  *
  * The full real path is exercised: GSIndustryType.BuildIndustry (puppeted
  * via GSCompanyMode) → DrainEvents → HandleIndustryOpen charges.
@@ -47,8 +50,6 @@ function _place_facility(gs, c, type_id, cx, cy, minr, avoid) {
 // Place two facilities of `type_id`, draining events after each so
 // HandleIndustryOpen runs. Asserts #1 free, #2 costs exactly £500k.
 function _check_facility(t, gs, c, type_id, label, cx, cy) {
-	local cost = Config.facility_build_cost;
-
 	t.Case(label + "_type_resolved");
 	t.AssertTrue(type_id != -1, label + " industry type present");
 	if (type_id == -1) return;
@@ -65,7 +66,10 @@ function _check_facility(t, gs, c, type_id, label, cx, cy) {
 	t.Case(label + "_1_free");
 	t.AssertTrue(bal0 - bal1 == 0, "first " + label + " free; balance delta=" + (bal0 - bal1));
 
-	// #2 — must cost exactly £500k.
+	// #2 — must cost exactly the engine's fund_cost_multiplier charge.
+	// Stage 1.7 retired the GS true-up; what the engine charges is what
+	// the player pays (no refund of the integer-floor excess).
+	local engine_cost = GSIndustryType.GetConstructionCost(type_id);
 	local f2 = _place_facility(gs, c, type_id, cx, cy, 5, f1);
 	t.Case(label + "_2_location_valid");
 	t.AssertTrue(f2 != GSMap.TILE_INVALID, "second " + label + " placed at a valid tile: " + f2);
@@ -73,9 +77,10 @@ function _check_facility(t, gs, c, type_id, label, cx, cy) {
 	GSController.Sleep(74);
 	gs.DrainEvents();
 	local bal2 = GSCompany.GetBankBalance(c);
-	t.Case(label + "_2_costs_500k");
-	t.AssertTrue(bal1 - bal2 == cost,
-		"second " + label + " charged exactly " + cost + "; balance delta=" + (bal1 - bal2));
+	t.Case(label + "_2_costs_engine_charge");
+	t.AssertTrue(bal1 - bal2 == engine_cost,
+		"second " + label + " charged exactly " + engine_cost +
+		" (engine charge, no true-up); balance delta=" + (bal1 - bal2));
 }
 
 function RunTests(t) {
