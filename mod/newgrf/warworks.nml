@@ -946,9 +946,12 @@ switch (FEAT_INDUSTRIES, SELF, sw_muni_more_text,
  *
  * GRF version 8+ accepts callback result 0x401 = CargoSuffixDisplay::None
  * (industry_gui.cpp lines 123-125). Returning it for every slot makes
- * all nine accepted cargoes render as the bare name, matching the
- * "Goods, Gold: x2" wording in STR_MUNI_MORE_TEXT below. */
-switch (FEAT_INDUSTRIES, SELF, sw_muni_cargo_suffix, 1) {
+ * all accepted cargoes render as the bare name, matching the
+ * authoritative "more text" lines (STR_MUNI_MORE_TEXT,
+ * STR_BARRACKS_MORE_TEXT) for the conversion/reserve readouts.
+ *
+ * Shared switch reused by both the Munitions Works and the Barracks. */
+switch (FEAT_INDUSTRIES, SELF, sw_no_cargo_suffix, 1) {
     return 0x401;
 }
 
@@ -1029,7 +1032,7 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
         produce_cargo_arrival: produce_munitions;
         location_check:        mil_supply_location_ok;
         extra_text_industry:   sw_muni_more_text;
-        cargo_subtype_display: sw_muni_cargo_suffix;
+        cargo_subtype_display: sw_no_cargo_suffix;
     }
 }
 
@@ -1459,6 +1462,7 @@ item (FEAT_INDUSTRIES, barracks) {
         produce_cargo_arrival: sw_barracks_arrival;   // chains to produce_barracks
         location_check:        barracks_location_ok;
         extra_text_industry:   sw_barracks_more_text;
+        cargo_subtype_display: sw_no_cargo_suffix;    // bare cargo names, no "X units waiting"
     }
 }
 
