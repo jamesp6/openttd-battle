@@ -1199,14 +1199,124 @@ item (FEAT_INDUSTRIES, test_coal_source) {
     }
 }
 
-/* [TEST] Supply Source — REMOVED (Stage 1.7 manual playtest feedback).
- * Was a single industry producing both Materiel and Civilians for the
- * s1.5_barracks scripted test rig. #77 per-Troop consumption is now
- * manually validated; the scripted test was retired with this industry.
- * If a behavioural Barracks regression test is needed later, rebuild
- * the rig against vanilla industries (towns → PASS, raw extractives →
- * Munitions Works → MATE) rather than reintroducing a dev-cheat plant.
+/* [TEST] All Supplies — single-tile dev cheat plant that produces ALL
+ * nine Munitions Works inputs plus Civilians (PASS) in large quantities
+ * (255 per cargo per 256-tick cycle). Replaces the multiple Stage 1.5
+ * cheat plants for manual playtest: one fund + one station = every cargo
+ * the supply chain needs.
+ *
+ * Footprint: 1×1, reusing the Outpost watch-tower sprite (spr_tower) so
+ * it's visually distinct from any vanilla industry and self-evidently
+ * "an Outpost-shaped thing producing stuff" on the map. Construction
+ * states reuse the Outpost scaffold spritelayout. No founder-colour
+ * recolour — drawn with a fixed dramatic palette so the test plant is
+ * obvious at a glance.
+ *
+ * spec_flags = IND_FLAG_LONG_CARGO_TYPE_LISTS so the engine accepts the
+ * 10-cargo produce list (legacy limit is 2 outputs). cargo_subtype_display
+ * suppresses the "X units of <cargo>" suffix on the produces lines so
+ * the window stays clean — same callback the Munitions Works + Barracks
+ * use.
  */
+
+/* Tile spritelayout: tower sprite with a fixed bright recolour
+ * (PALETTE_CC_PINK) so it can't be confused with a live Outpost. */
+spritelayout sl_test_all_tower {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:         spr_tower;
+        recolour_mode:  RECOLOUR_REMAP;
+        palette:        PALETTE_CC_PINK;
+        xoffset:        2;  yoffset: 2;  zoffset: 0;
+        xextent:        12; yextent: 12; zextent: 56;
+    }
+}
+
+switch (FEAT_INDUSTRYTILES, SELF, sw_test_all_build_gate, construction_state) {
+    0: sl_outpost_scaffold;
+    1: sl_outpost_scaffold;
+    2: sl_outpost_scaffold;
+    sl_test_all_tower;
+}
+
+item (FEAT_INDUSTRYTILES, test_all_tile) {
+    property {
+        substitute:      0x07;
+        /* No accepted_cargos — this is a pure producer. */
+    }
+    graphics { default: sw_test_all_build_gate; }
+}
+
+tilelayout test_all_layout {
+    0, 0: test_all_tile;
+}
+
+/* Produces every Munitions Works input + Civilians, 255 per cycle each.
+ * 255 × ~13 cycles/month ≈ 3300 of each cargo per month. */
+produce (produce_test_all_supplies,
+    [],
+    [
+        COAL: 255;
+        OIL_: 255;
+        IORE: 255;
+        GRAI: 255;
+        LVST: 255;
+        WOOD: 255;
+        GOOD: 255;
+        STEL: 255;
+        VALU: 255;
+        PASS: 255;
+    ],
+    0
+)
+
+switch (FEAT_INDUSTRIES, SELF, test_all_supplies_location_ok, 1) {
+    return CB_RESULT_LOCATION_ALLOW;
+}
+
+item (FEAT_INDUSTRIES, test_all_supplies) {
+    property {
+        substitute:           INDUSTRYTYPE_STEEL_MILL;
+        name:                 string(STR_IND_TEST_ALL_SUPPLIES);
+        nearby_station_name:  string(STR_STATION_TEST_ALL_SUPPLIES);
+
+        /* Spec flag bit 18 = CargoTypesUnlimited — required for the
+         * 10-cargo produce list (legacy cap is 2 outputs). */
+        spec_flags:           bitmask(IND_FLAG_LONG_CARGO_TYPE_LISTS);
+
+        cargo_types: [
+            produce_cargo("COAL", 255),
+            produce_cargo("OIL_", 255),
+            produce_cargo("IORE", 255),
+            produce_cargo("GRAI", 255),
+            produce_cargo("LVST", 255),
+            produce_cargo("WOOD", 255),
+            produce_cargo("GOOD", 255),
+            produce_cargo("STEL", 255),
+            produce_cargo("VALU", 255),
+            produce_cargo("PASS", 255),
+        ];
+
+        layouts: [test_all_layout];
+
+        life_type:            IND_LIFE_TYPE_EXTRACTIVE;
+
+        prob_in_game:         1;   /* fundable via "Fund new industry" dialog */
+        prob_map_gen:         0;   /* never spawns at world-gen */
+        fund_cost_multiplier: 0;   /* free — it's a dev plant */
+
+        map_colour:           198; /* hot pink — test article */
+
+        conflicting_ind_types: [];
+    }
+
+    graphics {
+        produce_256_ticks:     produce_test_all_supplies;
+        location_check:        test_all_supplies_location_ok;
+        cargo_subtype_display: sw_no_cargo_suffix;
+    }
+}
+
 /* ════════════════════════════════════════════════════════════════
  * END TEST INDUSTRY
  * ════════════════════════════════════════════════════════════════
