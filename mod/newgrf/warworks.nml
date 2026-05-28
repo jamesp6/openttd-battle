@@ -1199,55 +1199,14 @@ item (FEAT_INDUSTRIES, test_coal_source) {
     }
 }
 
-/* [TEST] Supply Source — feeds the s1.5_barracks scripted test. Produces
- * BOTH Materiel and Civilians from one industry so a single train (one
- * Materiel wagon + one passenger coach) can deliver both inputs to a
- * Barracks. CIVILIAN-heavy (Stage 1.7 #77): with Civilians abundant and
- * Materiel scarce, the Materiel RESERVE is the binding constraint, so
- * Troops output is limited by Materiel delivered — the observable
- * signature of true per-Troop Materiel consumption. The old
- * non-depleting model would let Troops climb toward the Civilian rate
- * (255) instead of staying bounded by Materiel.
- * Place-anywhere, EXTRACTIVE. Remove with the test harness (backlog #64). */
-produce (produce_test_supply_src,
-    [],
-    [MATE: 5; PASS: 255;],   /* Civilian-heavy: Materiel is scarce, so the
-                                reserve is drawn down per Troop and Troops
-                                output tracks Materiel, not Civilians. */
-    0
-)
-
-switch (FEAT_INDUSTRIES, SELF, test_supply_src_location_ok, 1) {
-    return CB_RESULT_LOCATION_ALLOW;
-}
-
-item (FEAT_INDUSTRIES, test_supply_source) {
-    property {
-        substitute:           INDUSTRYTYPE_STEEL_MILL;
-        name:                 string(STR_IND_TEST_SUPPLY_SRC);
-        nearby_station_name:  string(STR_STATION_TEST_SUPPLY_SRC);
-
-        cargo_types: [
-            produce_cargo("MATE", 5),
-            produce_cargo("PASS", 255),
-        ];
-
-        life_type:            IND_LIFE_TYPE_EXTRACTIVE;
-
-        prob_in_game:         0;   /* Stage 1.6: dev cheat plant — never spawn in-game */
-        prob_map_gen:         0;
-        fund_cost_multiplier: 0;
-
-        map_colour:           1;      /* dark — test article */
-
-        conflicting_ind_types: [];
-    }
-
-    graphics {
-        produce_256_ticks: produce_test_supply_src;
-        location_check:    test_supply_src_location_ok;
-    }
-}
+/* [TEST] Supply Source — REMOVED (Stage 1.7 manual playtest feedback).
+ * Was a single industry producing both Materiel and Civilians for the
+ * s1.5_barracks scripted test rig. #77 per-Troop consumption is now
+ * manually validated; the scripted test was retired with this industry.
+ * If a behavioural Barracks regression test is needed later, rebuild
+ * the rig against vanilla industries (towns → PASS, raw extractives →
+ * Munitions Works → MATE) rather than reintroducing a dev-cheat plant.
+ */
 /* ════════════════════════════════════════════════════════════════
  * END TEST INDUSTRY
  * ════════════════════════════════════════════════════════════════
