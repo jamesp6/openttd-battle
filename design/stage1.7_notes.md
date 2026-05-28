@@ -144,12 +144,95 @@ Caveat: Squirrel syntax gotcha hit during validation — `local function
 name(){}` is rejected by OpenTTD's Squirrel ("expected IDENTIFIER");
 use `local name = function(){}`. Fixed in `s1.5_barracks.nut`.
 
-## Playtest (manual — pending user)
+## Playtest (manual — 2026-05-29, all PASS)
 
-Scripted tests cover #77 and confirm #67/#75 cause no regression, but
-the *visual* behaviour still wants a manual eyeball:
-- Radius visibly centred on towers (not offset NW). [#67]
-- Goals window shows live territory % that tracks the border. [#75]
-- Gold → Materiel at ×2; Gold in Munitions Works window Goods tier. [#73]
-- Barracks "Materiel in store" line tracks the reserve; Troops stop
-  when Materiel runs dry. [#77]
+All four feature items verified visually on the running Mac client:
+- [#67] Radius square centred on the visible watch tower.
+- [#75] Goals-window territory % updates monthly, tracks border changes.
+- [#73] Gold → Materiel at ×2; Gold visible in Munitions Works window
+  Goods tier. (No code change — the NewGRF already accepted VALU at ×2;
+  Stage 1.7 confirmed + documented.)
+- [#77] Barracks consumes Materiel per Troop; the reserve climbs, caps
+  at 1000, drops as Troops are produced. Troops stop when Materiel is
+  cut while Civilians keep flowing.
+
+### Follow-up fixes surfaced during manual playtest
+
+Bundled into Stage 1.7 (commits after the original code-complete commit
+`6b98768471`):
+
+- **Barracks "0 passengers waiting" → "0 civilians waiting".** The civ
+  cargo was missing `units_of_cargo` + `items_of_cargo` properties, so
+  the engine fell back to the base-set passengers string. Added
+  `STR_CARGO_UNITS_CIV` + `STR_CARGO_ITEMS_CIV` and wired the props.
+  (Commit `a693e3f34b`.)
+- **Barracks "0 tons of materiel" → live reserve.** Moved the reserve
+  out of `STORE_PERM 0x10` and back into the engine's accepted-cargo
+  waiting buffer. The pre-1.7 attempt failed on evaluation order, not
+  engine semantics — snapshotting `incoming_cargo_waiting` into TEMPs
+  in `sw_barracks_arrival` before the `produce` drain lets the buffer
+  carry the reserve AND deplete 1:1 per Troop. The engine's auto
+  "X tons of materiel" line now reads the live reserve, matching the
+  custom `STR_BARRACKS_MORE_TEXT` line. `s1.5_barracks` PASS 13/13
+  preserved through the rewrite. (Commit `a693e3f34b`.)
+- **Munitions Works: just cargo names on accepted-input lines.** OpenTTD
+  defaults the first three input slots to
+  `CargoSuffixDisplay::Amount` ("X units of <cargo> waiting"), slots
+  4+ to `None` (bare name). With nine inputs the mixed format looked
+  broken. Added the per-industry `cargo_subtype_display` callback
+  (CBID 0x37) returning `0x401` → `CargoSuffixDisplay::None` for every
+  slot. (Commit `4a3d395c51`.)
+- **Same callback reused for the Barracks** (commit `c397d16d7c`) so
+  "Materiel" and "Civilians" also render as bare names.
+- **Facility cost: no GS true-up.** Removed the £976 refund the GS
+  applied to bring `(750000 × 171) >> 8 = £500,976` down to a round
+  `£500,000` design value. Player now pays the engine's exact charge.
+  First-of-each-type-free behaviour preserved. `Config.facility_build_cost`
+  retired. (Commit `5f98a929c0`.)
+- **Cargo-string padding stripped.** With the suffix-suppress callback
+  in place, the `{SILVER}{NBSP}×40` padding on `STR_CARGO_UNITS_MATE`,
+  `STR_CARGO_ITEMS_MATE`, `STR_CARGO_UNITS_TRPS`, `STR_CARGO_ITEMS_TRPS`
+  was unused (and was leaking into the vehicle viewport cargo
+  display). Trimmed to the bare unit format. (Commit `c695806bac`.)
+- **[TEST] Supply Source removed** (commit `5dd1ca93f4`); dependent
+  `s1.5_barracks.nut` removed with it.
+- **[TEST] All Supplies plant added** (commit `d47c7f6142`) — single
+  pink tower, fundable, produces 255/cycle of all nine Munitions Works
+  inputs plus Civilians. Uses `IND_FLAG_LONG_CARGO_TYPE_LISTS` to lift
+  the legacy 2-output cap and reuses `sw_no_cargo_suffix` so its
+  Produces lines stay bare.
+- **[TEST] Coal Source removed** with its scenario (commit `c695806bac`)
+  — superseded by [TEST] All Supplies.
+
+### Infrastructure shake-out
+
+- **Sync script (`~/scripts/sync-openttd-battle`) extended** to also
+  push Mac → VM (`/opt/openttd/src/`) with remote `nmlc warworks.grf`,
+  AND Mac → local `~/Documents/OpenTTD/{newgrf,game}/` with local
+  `nmlc` + GS tar build. Three-leg deploy, all best-effort. Excludes
+  `/build/`, `/.git/`, `/.claude/`, `/.refs/`. Cold sync 154s → 6s
+  after excludes.
+- **Sync bug fixed:** initial VM leg used `--filter='P /build/'` which
+  only protects from `--delete` — it still let the Mac's Mach-O binary
+  clobber the VM's ELF binary. Swapped to `--exclude '/build/'`.
+- **`mod/build/warworks.grf` deletion:** the gitignored stale artifact
+  (May 24, pre-HQ-object) was being preferred by `scripts/ottd-test`
+  over the fresh `mod/newgrf/warworks.grf`, causing every
+  `s1.6_hq_*` scenario to fail HQ object resolution. Deleted; runner
+  now uses the fresh GRF.
+
+## Final scripted-suite status (2026-05-29)
+
+Full `scripts/ottd-test` run on VM (`/opt/openttd/src/build/openttd`):
+- **All scenarios PASS** except:
+  - `s1.5` FAIL — pre-existing, Stage 1.9 #80
+    (`starter_corner_margin = 0` vs test wants 24). Not touched by
+    Stage 1.7.
+  - `s1.1` occasional flake in the full-suite ordering (3/3 PASS on
+    standalone rerun).
+
+## Stage 1.7 complete
+
+Tagged `stage-1.7-prototype`. Backlog #67 / #75 / #73 / #77 closed.
+Art pass deferred to Stage 1.8; deterministic-corner-founding to
+Stage 1.9.
