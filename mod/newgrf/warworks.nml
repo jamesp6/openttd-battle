@@ -1231,6 +1231,12 @@ produce (produce_test_all_supplies,
         STEL: 255;
         VALU: 255;
         PASS: 255;
+        /* Stage 1.7 test-rig follow-up: also emit Materiel directly so
+         * the Barracks scripted rig (s1.7_barracks_consumption) can feed
+         * MATE without standing up a Munitions Works mid-test. The
+         * Munitions Works conversion test (s1.7_gold_conversion) is
+         * unaffected — its train carries Gold to a real MW. */
+        MATE: 255;
     ],
     0
 )
@@ -1260,6 +1266,7 @@ item (FEAT_INDUSTRIES, test_all_supplies) {
             produce_cargo("STEL", 255),
             produce_cargo("VALU", 255),
             produce_cargo("PASS", 255),
+            produce_cargo("MATE", 255),
         ];
 
         layouts: [test_all_layout];
