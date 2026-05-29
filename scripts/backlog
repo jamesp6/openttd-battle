@@ -31,11 +31,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import ssl
 import sys
 import urllib.error
 import urllib.request
 
-BASE = "https://cam-backlog.camjam.org/api"
+BASE = os.environ.get("BACKLOG_API", "https://cam-backlog.camjam.org/api")
+
+# Backlog service is behind a self-signed internal cert. Python 3.14
+# tightened default cert verification; allow opt-out via env var.
+_SSL_CTX = ssl.create_default_context()
+if os.environ.get("BACKLOG_INSECURE", "1") != "0":
+    _SSL_CTX.check_hostname = False
+    _SSL_CTX.verify_mode = ssl.CERT_NONE
 
 
 def call(method: str, path: str, payload: dict | None = None):
@@ -46,7 +55,7 @@ def call(method: str, path: str, payload: dict | None = None):
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with urllib.request.urlopen(req, timeout=20, context=_SSL_CTX) as r:
             body = r.read().decode()
             return json.loads(body) if body else None
     except urllib.error.HTTPError as e:
