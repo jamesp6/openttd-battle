@@ -13,3 +13,15 @@ docs/source/*
 /.refs/
 /.cache/
 testing/.runs/
+
+# Heavy source mesh for artillery gun render (CC-BY Milo Schnack); keep render script + output PNG in git, not the raw mesh
+mod/newgrf/sprites/_source/gustav/*.glb
+
+# Artillery gun: regenerable render frames + previews (keep scripts + gustav.png)
+mod/newgrf/sprites/_source/gustav/render/
+mod/newgrf/sprites/**/_*.png
+
+# Stage 1.8 — decoded AuzObjects assets (regenerable from BaNaNaS
+# tarballs via `grfcodec -d`; not in git, see design/stage1.8_notes.md).
+mod/newgrf/sprites/_auz_source/
+captures/

@@ -125,8 +125,13 @@ function RunTests(t) {
 	local srcT   = XY(bx + 2,  R + 2);    // source plant (below stSrc)
 	local dstT   = XY(bx + 10, R + 2);    // Munitions Works (below stDst)
 
+	// Stage 1.8: Munitions Works grew to 3×6 (FIRS Body Plant
+	// footprint) — fixed-tile BuildIndustry fails when the chosen
+	// patch is smaller than the new footprint. Use BuildIndustryNear
+	// to scan outward for a usable 3×6 site.
 	local src_ok = GSIndustryType.BuildIndustry(src_type, srcT);
-	local mw_ok  = GSIndustryType.BuildIndustry(mw_type,  dstT);
+	local mw_tile = gs.BuildIndustryNear(mw_type, dstT, 6);
+	local mw_ok  = (mw_tile != GSMap.TILE_INVALID);
 	t.Case("supply_source_built");    t.AssertTrue(src_ok, "[TEST] All Supplies placed");
 	t.Case("munitions_works_built");  t.AssertTrue(mw_ok,  "Munitions Works placed");
 	if (!src_ok || !mw_ok) return;

@@ -72,6 +72,26 @@ Config <- {
     // guarantees coverage for. Wood = vanilla "Lumber"/timber.
     munitions_raw_labels  = ["COAL", "OIL_", "IORE", "GRAI", "LVST", "WOOD"],
 
+    // Stage 1.9 / backlog #79 — raw-output pinning.
+    //
+    // The engine random-walks vanilla raw-industry production over time
+    // which can under-supply the Munitions Works during slumps. The GS
+    // re-applies GSIndustry.SetProductionLevel each month on every raw
+    // producer of a munitions_raw_labels cargo, holding the level near
+    // `raw_production_level`. The engine still walks between our pins —
+    // smooth_change=true on the call means the drift is gradual rather
+    // than jumpy — but the long-term mean is anchored.
+    //
+    //   raw_production_pin    : master kill switch. Disable to fall back
+    //                           to vanilla random-walk behaviour.
+    //   raw_production_level  : engine production multiplier, 4 (=25%)
+    //                           to 128 (=800%). 16 = 100% = vanilla
+    //                           default — predictable without changing
+    //                           absolute scale. Raise if supply at the
+    //                           Outpost feels too thin.
+    raw_production_pin   = true,
+    raw_production_level = 16,
+
     // ---------------------------------------------------------------
     // Outpost build cost (Stage 1.3)
     // ---------------------------------------------------------------
@@ -206,6 +226,43 @@ Config <- {
     // instead of all the signs disappearing at once. Default 8 ≈ a
     // two-month soft fade.
     border_sign_decay_weeks_max = 8,
+
+    // Stage 1.8 (#59) — Auz Fences border-marker integration.
+    //
+    // When the AuzObjects Fences NewGRF is loaded, the GS places a
+    // real fence object on each perimeter tile (via
+    // GSObjectType.BuildObject + GSObjectType.ResolveNewGRFID) instead
+    // of dropping a coloured dot-sign. If the pack is not installed,
+    // the GS silently falls back to the sign-based perimeter so the
+    // mod still runs end-to-end.
+    //
+    //   border_fence_grfid             : 4-byte GRF ID of the source
+    //                                    NewGRF (Auz Fences = 0x47477002).
+    //   border_fence_object_local_id   : object index local to that
+    //                                    GRF. 0x24 = "Wire Mesh" — a
+    //                                    chain-link panel that reads
+    //                                    as a "fenced frontier".
+    //   border_fence_view              : view index passed to
+    //                                    BuildObject. 0 picks the
+    //                                    canonical orientation.
+    //
+    // To swap fence type (e.g. to Picket = 0x08, Brick = 0x0D),
+    // change `border_fence_object_local_id`. To depend on a different
+    // pack (e.g. AuzObjects Military's "Fences (4)" object), change
+    // `border_fence_grfid` to that pack's GRF ID and the local id to
+    // the matching object index. The mod's LICENSES.md must be
+    // updated whenever a new soft-dependency pack is introduced.
+    /* Stage 1.8 v2 — perimeter marker swapped from Auz Fences
+     * (GRF 0x47477002 object 0x24 = Wire Mesh) to our own
+     * warworks.grf border_flag object (GRF 0x4A500101 object 3).
+     * The flag is 2CC-tinted to the owning company's primary
+     * colour (replacing the per-company SCC dot signs) and
+     * OBJ_FLAG_IRREMOVABLE, so the player cannot bulldoze the
+     * border. The GS still removes flags from the perimeter as
+     * territory shifts — see RemoveBoundaryMarker. */
+    border_fence_grfid           = 0x4A500101,
+    border_fence_object_local_id = 3,
+    border_fence_view            = 0,
 
     // ---------------------------------------------------------------
     // Stage 1 enforcement

@@ -69,24 +69,59 @@ and lets the GS observe rather than mutate.
   Foundry. The artillery train loads finished shells here as a
   normal cargo run. Fast loading speed — refill is quick. (Shape
   mirrors the existing `outpost.nml` industry+station pattern.)
-- **Firing Position.** Distinct player-built station type
-  (NewGRF-defined) **paired with an adjacent Forward Bunker
-  industry** that actually sinks the shells. The station is the
-  parking tile + visual gun emplacement; the bunker is the cargo
-  consumer. The pairing is forced by the engine: NewGRF stations
-  cannot advertise cargo acceptance themselves (proof in
+- **Firing Position.** Player parks the artillery train on a
+  station whose catchment overlaps a **Forward Bunker industry**
+  that sinks the shells. NewGRF stations cannot advertise cargo
+  acceptance themselves (proof in
   `testing/station_accept_grf/FINDINGS.md`), so a colocated
-  accepting industry is the only way for delivered shells to be
-  consumed rather than piling up in the station's waiting list. The
-  artillery train must be parked at the Firing Position station to
-  fire.
+  accepting industry is mandatory for delivered shells to be
+  consumed rather than pile up in the station's waiting list.
+- **Forward Bunker = "industry-with-channel" (CANDIDATE, source-
+  verified).** Instead of a separate adjacent bunker, shape the
+  FP industry with a buildable **channel down the middle** and
+  give each industry tile **1/8 shell acceptance**. A station
+  needs **8/8 total** to accept (verified: `station_cmd.cpp:652`,
+  `amt >= 8`), so it must cover **8 of the 1/8 tiles** — achieved
+  by building the station *in the channel*, covering accepting
+  tiles on both flanks. This merges Firing Position + Forward
+  Bunker into one industry that both forces central placement and
+  sinks shells. Same accumulation towns use for passengers.
+  Verified facts:
+  - Accept threshold = 8/8 (`station_cmd.cpp:652`).
+  - Per-tile acceptance floor = 1/8 (property in eighths) → max
+    8 tiles forced.
+  - Rail station catchment radius = **4, setting-independent**
+    (`CA_TRAIN == CA_UNMODIFIED == 4`, `station_type.h:117,120`).
+    The `modified_catchment` setting does NOT change rail
+    catchment — so this trick is NOT hostage to that setting
+    (unlike the `gradual_loading` risk). Good.
+  - Residual limit: radius-4 catchment is generous; a station
+    placed *adjacent* can still reach 8 tiles unless accepting
+    tiles are spread sparsely / footprint is large. Forcing
+    strictly "inside" is tunable, not airtight. **GS backstop:**
+    GS verifies the firing station actually overlaps the FP
+    industry before allowing fires. See §11.
 - **Firing == slow unload at the Firing Position.** `loading_speed`
   on the artillery train is set very low for this cargo (e.g. one
   shell per N ticks). On arrival at a Firing Position, the engine
   begins draining shells from the train into the station stockpile,
   one at a time, over real game time. Each unloaded shell is one
   shot.
-- **Rate of fire is `loading_speed`.** Tuning knob for balance.
+- **Rate of fire is per-vehicle `loading_speed` (LOCKED).** NewGRF
+  vehicle property, set to 1 (or low) on the artillery train.
+  Per-vehicle is the intended knob — no station-side speed control
+  exists. Tuning value for balance.
+- **DEPENDENCY / RISK: `gradual_loading` game setting.**
+  `loading_speed` only paces transfer when the `gradual_loading`
+  setting is ON (default). If a player turns it OFF, the train
+  dumps all shells in one tick — slow-fire pacing, animation, and
+  the vulnerability window all break. The NewGRF cannot force the
+  setting. Mitigation candidates: (a) GS reads the setting and
+  warns/refuses to run the artillery ruleset; (b) GS becomes the
+  real rate-limiter — meter shots from the CargoMonitor delta on
+  the GS's own clock, independent of load pacing. See open
+  questions. Robust path is (b); `loading_speed` then only drives
+  the *visual* drain, not the authoritative fire rate.
 - **GS detects shots via `ScriptCargoMonitor`, not vehicle cargo
   reads (LOCKED).** GS polls delivery-delta of shells into the
   Forward Bunker industry each GS loop. Delta = shells consumed
@@ -97,6 +132,17 @@ and lets the GS observe rather than mutate.
   circle centred on the firing train's tile, NOT the Firing
   Position industry tile. Requires GS to locate the specific
   gustav (see §10.4).
+- **Consist & capacity (LOCKED).** One articulated locomotive,
+  ~7 units long: donor steam loco (1 unit) + custom gun in 3
+  segments (3 units) + donor 0.5-unit wagons (≈6 wagons = 3
+  units). **3 shells per 0.5-unit wagon.** Total capacity =
+  3 × wagon count; at 6 wagons = **18 shells**. Wagon count is
+  the capacity tuning knob. Shells carried as the engine's cargo;
+  rear wagon parts hold capacity, loco + gun segments hold 0.
+- **Shells shown 1:1 (LOCKED).** Each wagon part renders its own
+  `cargo_count` → sprite states 0/1/2/3 shells. Depletes live
+  during firing (slow unload, §4 above), so shells visibly vanish
+  shot by shot.
 - **Reload loop.** Drive empty back to a Supply Outpost; engine
   loads to capacity; return to a Firing Position.
 
@@ -187,8 +233,9 @@ engine writes on other-company assets.
 
 **This is the primary firing mode and the easiest to ship.**
 
-- Range: 30 tiles from the **gustav's tile** (LOCKED origin; 30
-  is tuning value, not final).
+- Range: from the **gustav's tile** (LOCKED origin). Distance
+  **40–60 tiles, expect tinkering** (was 30; revised up). Settle
+  in playtest.
 - Target selection: among enemy Outposts within range, pick the one
   with the largest current Defense stockpile.
 - Effect per shot: `defense_stockpile *= 0.25` on the targeted
@@ -308,12 +355,32 @@ pre-implementation design pass, not playtest tuning.
   `ScriptCargoMonitor` instance cap and per-industry keying.
   Verify against `script_vehicle.hpp` / `script_cargomonitor.hpp`
   before locking the firing mechanism.
+- **`gradual_loading` dependency (blocking).** Decide whether fire
+  rate is authoritative from `loading_speed` (breaks if player
+  disables `gradual_loading`) or from a GS-side clock metering
+  CargoMonitor deltas (robust). Leaning GS-side authoritative,
+  `loading_speed` visual-only. Confirm GS can read the setting.
 - **Exploitation ruleset (blocking).** §10.5 vectors (station
   spread, multi-vehicle relay, catchment abuse, wandering origin)
   each need an explicit closed rule. Required design pass before
   implementation, not playtest tuning.
-- **Mode 1 tuning.** 30-tile range and 75% damage are placeholders.
-  Settle once playtested.
+- **Mode 1 tuning.** Range 40–60 tiles (expect tinkering) and
+  75% damage are placeholders. Settle once playtested.
+- **Costs (LOCKED placeholder).** Artillery train purchase
+  **0.5M**, Shell Foundry fund cost **0.5M**. Running cost TBD.
+- **Firing Position appearance.** Lean: **radar dish object from
+  AuzObjectsMilitary** as the visual marker. Confirm license
+  allows reuse; confirm object set (decorative) vs needs
+  re-implementing as the FP industry/station sprite.
+- **Industry-with-channel tuning (OPEN).** Per §4 the FP is one
+  industry with a buildable channel + 1/8-per-tile acceptance,
+  forcing central station placement. Source-verified feasible
+  (threshold 8, rail catchment radius 4 setting-independent).
+  Residual: radius-4 catchment is generous → must size the
+  footprint / spread accepting tiles so adjacent placement falls
+  short of 8/8. Prototype the geometry. **GS backstop required:**
+  GS confirms the firing station overlaps the FP industry before
+  allowing fires — don't trust acceptance geometry alone.
 - **Mode interaction.** Do modes 1 and 2 fire on the same shot,
   alternate, or is mode 2 a separate firing setting? Default
   assumption: Mode 1 always; Mode 2 is a flavour effect applied
@@ -322,8 +389,8 @@ pre-implementation design pass, not playtest tuning.
 - **Counter-battery balance.** If Mode 3 counter-battery ships,
   how many shots to destroy an enemy Gustav? Should it require
   the attacker to choose between Outpost damage and counter-fire?
-- **Cost.** Artillery train purchase + running cost (Shell
-  Foundry fund cost LOCKED at 100k). Not balance-critical.
+- **Cost (consolidated).** Artillery train 0.5M, Shell Foundry
+  0.5M (both LOCKED placeholder); running cost TBD.
 - **Availability.** One per company? Unlocked at a date / tech
   level / score? Always available?
 - **Bridge / tunnel handling.** Do they count as "level" enough
@@ -346,9 +413,82 @@ pre-implementation design pass, not playtest tuning.
   : 1 shell** (placeholder, tweak in playtest). Heavy front cost
   per shell by design.
 - **Foundry placement.** LOCKED: **player-funded**, base fund cost
-  **100k** (cost not balance-critical). Restricted to **player's
+  **0.5M**. Restricted to **player's
   own territory, solid ground**. No distance limit, no per-town
   cap. Sibling of the `outpost.nml` industry pattern.
 - **Animation budget.** How elaborate is the firing visual?
   Single flash + smoke, or recoil + ejected casing + dust?
   Tuning knob, low priority.
+
+## 12. Graphics & sprite sourcing (LOCKED — verdict)
+
+Target form: ~7-tile articulated train. Two bogie trailers joined
+by a gun pedestal (the engine, ~7 articulated parts), followed by
+many shell wagons (separate consist units, one sprite repeated).
+
+### 12.1 Source survey (done 2026-05-25)
+
+Web search across BaNaNaS, tt-forums/grfcrawler, GitHub train
+sets. **No existing Schwere Gustav / railway-gun / armoured-train
+sprite set exists.** Checked:
+
+- **BaNaNaS "Military Items"** — aircraft + carrier-airports only.
+  No trains.
+- **NUTS** — large exotic roster, no artillery/railway gun.
+- **GETS, V4 Trains, BRTrains, 2cc, DACH** — civilian rolling
+  stock only.
+- **grfcrawler / tt-forums** — nothing indexed. (One manual browse
+  of Graphics Development forum still worth doing, but search
+  found nothing.)
+
+### 12.2 Verdict (LOCKED)
+
+Gun (3 custom segments) is **bespoke — custom render, no
+shortcut.** Source mesh: **Schwerer Gustav by Milo Schnack,
+CC-BY** (Sketchfab, free, commercial+modify OK with attribution).
+Pipeline: glTF/glb → Blender → recolour + paint company-colour
+region → render 8 angles → quantise to DOS palette → feed
+`mod/newgrf/sprites/build_sprites.py` → packed PNG → nml
+spritesets (same flow as `outpost.nml`). Attribution to Milo
+Schnack must ship in the GRF credits.
+
+### 12.3 Donor parts (NOT the gun)
+
+- **Steam locomotive** (1 unit, consist head) — donor from a
+  BaNaNaS/GitHub train set. 0 new sprites if used as-is.
+- **0.5-unit wagons** — donor flatcar base, but **shell-state art
+  is custom** (donor wagons have no shell-load sprites). Best
+  donor base: **HEQS** heavy-haul flatcars, or 2cc/NARS/UKRS
+  GitHub.
+- **License check mandatory** per donor (GPL / CC). Reject
+  non-commercial (NC) — poison for a distributable mod.
+
+### 12.4 Sprite budget (LOCKED plan, normal zoom)
+
+Consist ~7 units: steam loco (1) + gun 3 seg (3) + ~6 wagons @
+0.5 (3). 3 shells/wagon → wagon sprite states 0/1/2/3.
+
+| Part | States | Angles | New sprites |
+|---|---|---|---|
+| Steam loco | donor | — | 0 |
+| Gun ×3 segments | 1 | 8 | 24 |
+| Wagon (1 type) | 4 (0–3 shells) | 8 | 32 |
+| **Total new** | | | **56** |
+
+- 8 viewing angles assumed (no mirror — gun asymmetric). If gun
+  or wagon prove L-R symmetric, mirror trick halves that part.
+- Straight-track constraint does NOT cut angle count — all 8
+  needed or it renders broken on the rare turn.
+- **Extra-zoom multiplier:** normal-zoom only = 56 slots.
+  Adding 2×/4× extra-zoom (32bpp) = ×3–4 slots (~190). Render
+  pipeline makes extra zooms cheap to generate but many more to
+  manage. **Decision: normal-zoom first**, extra-zoom later if
+  wanted.
+
+Sources surveyed:
+- **Gustav mesh (CHOSEN, CC-BY, Milo Schnack)** — https://sketchfab.com/3d-models/schwerer-gustav-railway-gun-26f996707da64e09802469dc6fa46b90
+- BaNaNaS Military Items — https://bananas.openttd.org/package/newgrf/41440101
+- NUTS — https://dev.openttdcoop.org/projects/nuts
+- HEQS — https://bananas.openttd.org/package/newgrf/41501202
+- grfcrawler Trains/Wagons — https://grfcrawler.tt-forums.net/index.php?do=list&cid=101
+- Rejected: CadNav K5 (non-commercial license)

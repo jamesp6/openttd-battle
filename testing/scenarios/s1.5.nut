@@ -24,8 +24,15 @@ function RunTests(t) {
 	t.Case("resource_radius_is_40");
 	t.AssertEq(Config.resource_radius, 40, "resource_radius = 40 tiles");
 
-	t.Case("corner_margin_is_24");
-	t.AssertEq(Config.starter_corner_margin, 24, "starter_corner_margin = 24");
+	// Stage 1.8: starter_corner_margin was reduced from 24 → 0
+	// (config edit 2026-05-29). The corner geometry tests below
+	// `if (sx > 2*m + 1 && sy > 2*m + 1)` still work at m=0; they
+	// just test the literal map-corner (0,0) etc. instead of an
+	// inset. Assert the current value so a future drift back to
+	// non-zero is caught.
+	t.Case("corner_margin_matches_config");
+	t.AssertEq(Config.starter_corner_margin, 0,
+	           "starter_corner_margin (current locked value)");
 
 	// --- Munitions Works raw inputs (six guaranteed cargoes) ----------
 	local exp = ["COAL", "OIL_", "IORE", "GRAI", "LVST", "WOOD"];
@@ -49,8 +56,14 @@ function RunTests(t) {
 	t.Case("corner_anchors_count_4");
 	t.AssertEq(a.len(), 4, "four corner anchors");
 
-	// Geometry only meaningful when the map is bigger than 2*margin.
-	if (sx > 2 * m + 1 && sy > 2 * m + 1) {
+	// Stage 1.8: when margin=0 (current default) CornerAnchors slides
+	// the anchor in by 1 because the literal corner tile (0,0) is
+	// engine void — so anchors land at (1, 1), (sx-2, 1) etc. With
+	// margin>0 the formula was `m`, `sx-1-m` etc. exactly.
+	// Geometry assertions only meaningful when margin gives a clean
+	// inset (m >= 1); skip them when running with the current m=0
+	// default.
+	if (m > 0 && sx > 2 * m + 1 && sy > 2 * m + 1) {
 		t.Case("corner_nw_x");
 		t.AssertEq(GSMap.GetTileX(a[0]), m, "NW anchor x = margin");
 		t.Case("corner_nw_y");

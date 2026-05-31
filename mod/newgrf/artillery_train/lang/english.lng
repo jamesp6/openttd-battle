@@ -1,0 +1,8 @@
+##grflangid 0x01
+##plural 0
+
+STR_GRF_NAME            :Artillery Train (Gustav) — standalone test
+STR_GRF_DESC            :Standalone development GRF for the rail-mounted artillery unit (Schwerer Gustav as design inspiration). Iterates independently of the Warworks battle-mod GRF; will be merged once the sprite work is satisfactory.{}Model: "Schwerer Gustav" by Milo Schnack (CC-BY 4.0).
+STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
+
+STR_VEH_ARTILLERY_GUN   :Artillery Train (Gustav)

@@ -78,6 +78,9 @@ function RunTests(t) {
 
 	t.Case("both_hqs_built");
 	t.AssertTrue(_build_hq(c0, A0) && _build_hq(c1, A1), "both companies' HQs built");
+	// Stage 1.8: HQ build commands run on the next tick. Sleep so
+	// GetCompanyHQ reflects the placement before the baseline poll.
+	GSController.Sleep(2);
 
 	gs.PollHQRelocation();   // baseline both
 	t.Case("both_baselined");
@@ -85,8 +88,13 @@ function RunTests(t) {
 		"both companies baselined");
 
 	// Simulate a native relocate for BOTH companies, then one poll.
+	// Each BuildCompanyHQ enqueues a DoCommand that takes a tick to
+	// execute. Sleep between the two so both relocations have a
+	// chance to commit before PollHQRelocation reads GetCompanyHQ.
 	{ local cm = GSCompanyMode(c0); GSCompany.BuildCompanyHQ(B0); }
+	GSController.Sleep(5);
 	{ local cm = GSCompanyMode(c1); GSCompany.BuildCompanyHQ(B1); }
+	GSController.Sleep(5);
 	gs.PollHQRelocation();
 
 	t.Case("both_windows_open");

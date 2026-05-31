@@ -1,0 +1,117 @@
+# Licenses + attribution — warworks.grf
+
+`warworks.grf` is distributed under **GNU GPL v2 or later**.
+
+The mod consumes sprites from external NewGRFs at runtime when those
+packs are present in the user's content directory. We do not bundle
+those packs; the player installs them via BaNaNaS (the OpenTTD
+in-game content downloader). All consumed packs are GPLv2-compatible.
+
+## External NewGRFs consumed (soft runtime dependencies)
+
+### AuzObjects Military — `47475001-AuzObjects_Military`
+
+- **Author:** GarryG (Auz Project Releases)
+- **Source:** <https://www.tt-forums.net/viewtopic.php?t=75657>
+- **BaNaNaS:** in-game Content Downloader, search "AuzObjects
+  Military"
+- **License:** GPL v2 or later (verified 2026-05-29 against the
+  package's bundled `license.txt` and INFO block declaration:
+  `License:GPLv2 or higher.`)
+- **Consumed objects:** Guards Towers, Barracks variants, Military
+  Tents, Communication Towers, Parade Ground (planned; see
+  `design/stage1.8_notes.md` for the current state of integration).
+
+### AuzObjects Fences — `47477002-AuzObjects_Fences`
+
+- **Author:** GarryG (Auz Project Releases)
+- **Source:** <https://www.tt-forums.net/viewtopic.php?t=75657>
+- **BaNaNaS:** in-game Content Downloader, search "AuzObjects
+  Fences"
+- **License:** GPL v2 or later (verified 2026-05-29 against the
+  package's bundled `license.txt`).
+- **Consumed objects:** the perimeter-marker fence used by the GS
+  border placer (`mod/gs/main.nut`).
+
+### Iron Horse — `andythenorth/iron-horse`
+
+- **Author:** Andy "andythenorth" + the Iron Horse contributors.
+- **Source:** <https://github.com/andythenorth/iron-horse>
+- **BaNaNaS:** in-game Content Downloader, search "Iron Horse".
+- **License:** GPL v2 (repository `license.txt`, verified
+  2026-05-30).
+- **Why we depend on it:** Iron Horse's pre-1950 Gen 1 / Gen 2
+  flatbed and hopper stock refit to MATE (we dropped `CC_COVERED`
+  from the MATE cargo class in Stage 1.9 Phase 4, see
+  `mod/newgrf/warworks.nml`). The `GestaltGraphicsPrecomposited-
+  Cargo` pipeline composites cargo crates onto the wagon body —
+  Stage 1.8 Phase 7 required "load visible on the vehicle". No
+  sprite consumption from this pack; the dependency is purely
+  "the player owns wagons that refit our cargo".
+- **Fallback:** if Iron Horse is not installed, the per-engine
+  `cargo_allow_refit` override on the vanilla Steel Wagon keeps a
+  carrier available. The wagon does not visualise fill level.
+
+### Road Hog — `andythenorth/road-hog`
+
+- **Author:** Andy "andythenorth" + the Road Hog contributors.
+- **Source:** <https://github.com/andythenorth/road-hog>
+- **BaNaNaS:** in-game Content Downloader, search "Road Hog".
+- **License:** GPL v2 (repository `license.txt`, verified
+  2026-05-30).
+- **Why we depend on it:** road counterpart to Iron Horse. Pre-1950
+  flatbed trucks (`stakebeck_flat` 1860, `rackwood_flat` 1900,
+  `chainburn_flat` 1910, `windergill_flat` 1939, `stancliffe_flat`
+  1940) refit MATE with the same precomposited-cargo pipeline. As
+  with Iron Horse, no sprite consumption — pure refit play.
+- **Fallback:** vanilla road vehicles refit MATE without the
+  on-vehicle cargo visual.
+
+## In-tree assets — third-party
+
+### FIRS Body Plant sprites — `sprites/firs_bodyplant.png` + `_snow.png`
+
+- **Author:** Andy "andythenorth" and the FIRS contributors.
+- **Source:** <https://github.com/andythenorth/firs>
+  (paths `src/graphics/industries/body_plant.png` and
+  `_snow.png`, retrieved 2026-05-29). FIRS-wide license file:
+  <https://github.com/andythenorth/firs/blob/main/license.pt>.
+- **License:** GPL v2 (verbatim GNU GPLv2 text in the FIRS
+  `license.pt` file, despite the misleading `.pt` extension).
+- **Used in:** the 2×2 Munitions Works industry-tile sprite
+  layout (`mod/newgrf/warworks.nml`, Stage 1.8 Phase 4 / #76).
+  Four sub-regions of each master PNG are referenced as
+  `spr_firs_bp_{low_a,low_b,tall_a,tall_b}` (snow variant
+  appends `_snow`). FIRS authors both sheets at the same
+  coordinates, so a per-tile `terrain_type == TILETYPE_SNOW`
+  switch picks between them. The asphalt ground spriteset is
+  NOT used — we keep the engine's `GROUNDSPRITE_CLEARED`
+  (non-snow) and `GROUNDSPRITE_SNOW` (snow).
+
+## In-tree assets — first-party
+
+- `sprites/_source/gustav/` — artillery gun source mesh by
+  Milo Schnack, **CC-BY 4.0**. The render pipeline lives here
+  but the Artillery Train no longer ships in `warworks.grf`
+  (Stage 1.9 removal); the standalone development GRF at
+  `mod/newgrf/artillery_train/` consumes the render output.
+  The raw mesh stays out of git per `.gitignore`.
+
+## Build tooling
+
+- `nmlc` (NewGRF Meta Language compiler) — GPL v2.
+- `build_sprites.py` — first-party, GPL v2 with the rest of the mod.
+- `grfcodec` / `nforenum` — used during Stage 1.8 for license
+  inspection only; not invoked at build time. GPL v2.
+
+## How to add a new soft dependency
+
+1. Verify the source pack is GPLv2-compatible (read the bundled
+   `license.txt` or the package's INFO block declaration). Record
+   the verification date.
+2. Add an entry above naming the pack uid, BaNaNaS search string,
+   author, and link.
+3. Document which warworks.grf objects consume it (sprite IDs / GS
+   calls) so future maintainers can trace the dependency.
+4. Surface the dependency to the user via the README install
+   instructions.

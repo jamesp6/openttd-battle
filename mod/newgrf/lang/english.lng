@@ -1,8 +1,8 @@
 ##grflangid 0x01
 ##plural 0
 
-STR_GRF_NAME            :Battle mod — Warworks (Stage 1.6)
-STR_GRF_DESC            :Stage 1.6 military production chain + HQ relocation. Outpost (player-fundable territory anchor); Munitions Works (vanilla inputs → Materiel); Barracks (Materiel + Civilians → Troops); HQ Construction Site (relocation marker). Civilians = relabelled Passengers. Companion Game Script required.{}Artillery Train model: "Schwerer Gustav" by Milo Schnack (CC-BY 4.0).
+STR_GRF_NAME            :Battle mod — Warworks (Stage 1.9 v9)
+STR_GRF_DESC            :Stage 1.9 — Outpost storage redesign (north-edge sheds + W/E ground stockpiles + SW-edge troops cascade), Barracks Materiel-storage display, raw-output pin, deterministic corner founding, Materiel refit on vanilla Goods Van + Troops refit on vanilla Passenger Carriage.{}Munitions Works = vanilla inputs → Materiel; Barracks = Materiel + Civilians → Troops; HQ Construction Site marks a pending HQ relocation.{}Civilians = relabelled Passengers.{}Artillery Train (formerly bundled here as "Gustav") moved to standalone development GRF mod/newgrf/artillery_train/.
 STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
 
 STR_IND_OUTPOST         :Outpost
@@ -12,15 +12,51 @@ STR_STATION_OUTPOST     :{STRING} Outpost
 STR_OBJCLASS_HQ_RELOC        :HQ relocation
 STR_OBJ_HQ_CONSTRUCTION_SITE :HQ Construction Site
 
+# Stage 1.8 — chroma-pink backdrop tile (sprite extraction tool)
+STR_OBJCLASS_CHROMA          :Chroma key
+STR_OBJ_CHROMA_PINK          :Chroma Pink Backdrop
+
+# Stage 1.8 — Auz fence test (cycle view 0..7 to pick fence piece)
+STR_OBJCLASS_FENCE_TEST      :Compound fence (test)
+STR_OBJ_AUZ_FENCE            :Auz Fence (cycle view: 0 NW 1 N 2 NE 3 W 4 E 5 SW 6 S 7 SE)
+
+# Stage 1.8 — Border flag (GS-placed perimeter marker)
+STR_OBJCLASS_BORDER_FLAG     :Territory border
+STR_OBJ_BORDER_FLAG          :Border Flag
+
+# Stage 1.9 — Auz cut-out decorative objects (placeable for testing)
+STR_OBJCLASS_AUZ_DECO        :Auz decoratives
+STR_OBJ_AUZ_TOWER_SHORT      :Auz Tower (short)
+STR_OBJ_AUZ_TOWER_TALL       :Auz Tower (tall)
+STR_OBJ_AUZ_SHED_BARRELS_L   :Auz Shed - barrels (left)
+STR_OBJ_AUZ_SHED_BARRELS_R   :Auz Shed - barrels (right)
+STR_OBJ_AUZ_SHED_CRATES_L    :Auz Shed - crates (left)
+STR_OBJ_AUZ_SHED_CRATES_R    :Auz Shed - crates (right)
+STR_OBJ_AUZ_SHED_EMPTY_L     :Auz Shed - empty (left)
+STR_OBJ_AUZ_SHED_EMPTY_R     :Auz Shed - empty (right)
+STR_OBJ_AUZ_TENT_NE          :Auz Tent (NE)
+STR_OBJ_AUZ_TENT_NW          :Auz Tent (NW)
+STR_OBJ_AUZ_TENT_SE          :Auz Tent (SE)
+STR_OBJ_AUZ_TENT_SW          :Auz Tent (SW)
+STR_OBJ_AUZ_RADAR_L          :Auz Radar (left)
+STR_OBJ_AUZ_RADAR_R          :Auz Radar (right)
+STR_OBJ_AUZ_TROOPS_LVL1      :Auz Troops (level 1)
+STR_OBJ_AUZ_TROOPS_LVL2      :Auz Troops (level 2)
+STR_OBJ_AUZ_TROOPS_LVL3      :Auz Troops (level 3)
+STR_OBJ_AUZ_TROOPS_LVL4      :Auz Troops (level 4)
+STR_OBJ_AUZ_FLAG_DECO        :Border Flag (decorative)
+STR_OBJ_AUZ_HUT_BRICK_L      :Auz Hut - brick (left)
+STR_OBJ_AUZ_HUT_BRICK_R      :Auz Hut - brick (right)
+STR_OBJ_AUZ_HUT_TIN_L        :Auz Hut - tin (left)
+STR_OBJ_AUZ_HUT_TIN_R        :Auz Hut - tin (right)
+
 STR_IND_MIL_SUPPLY_PLANT :Munitions Works
 STR_STATION_MIL_SUPPLY  :{STRING} Munitions Works
 STR_MUNI_MORE_TEXT      :{BLACK}Converts inputs to Materiel on delivery:{}    Steel: x{COMMA}{}    Goods, Gold: x{COMMA}{}    Coal, Oil, Iron Ore, Grain, Livestock, Wood: x{COMMA}
 
-STR_IND_TEST_MATE_PLANT :[TEST] Materiel Cheat Plant
-STR_STATION_TEST_MATE   :{STRING} TEST Cheat Plant
-
-STR_IND_TEST_TRPS_PLANT :[TEST] Troops Cheat Plant
-STR_STATION_TEST_TRPS   :{STRING} TEST Troops Plant
+# [TEST] Materiel + Troops Cheat Plant strings REMOVED Stage 1.8
+# (industries deleted from warworks.nml; [TEST] All Supplies covers
+# both cargoes now).
 
 STR_IND_TEST_ALL_SUPPLIES :[TEST] All Supplies
 STR_STATION_TEST_ALL_SUPPLIES :{STRING} TEST All Supplies
@@ -40,10 +76,13 @@ STR_CARGO_NAME_CIV      :Civilians
 STR_CARGO_UNIT_CIV      :{COMMA}{NBSP}{P civilian civilians}
 STR_CARGO_ABBR_CIV      :Civ
 STR_CARGO_UNITS_CIV     :{COMMA}{NBSP}{P civilian civilians}
-STR_CARGO_ITEMS_CIV     :{COMMA}{NBSP}{P civilian civilians} waiting
+STR_CARGO_ITEMS_CIV     :{COMMA}{NBSP}{P civilian civilians}
 
 STR_CARGO_NAME_GOLD     :Gold
+STR_CARGO_UNIT_GOLD     :{COMMA}{NBSP}{P "bag of gold" "bags of gold"}
 STR_CARGO_ABBR_GOLD     :Au
+STR_CARGO_UNITS_GOLD    :{COMMA}{NBSP}{P "bag of gold" "bags of gold"}
+STR_CARGO_ITEMS_GOLD    :{COMMA}{NBSP}{P "bag of gold" "bags of gold"} waiting
 
 STR_CARGO_NAME_TRPS     :Troops
 STR_CARGO_UNIT_TRPS     :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment
@@ -54,4 +93,3 @@ STR_CARGO_ITEMS_TRPS    :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment
 STR_OUTPOST_MORE_TEXT_ACTIVE   :{BLACK}Materiel stored: {COMMA} ({COMMA}%){}Troops ready for deployment: {COMMA}{}{}Outpost radius of influence:{}    Outpost is active: TRUE{SKIP}{SKIP}{}    Defensive component: {COMMA} / {COMMA} tiles{}    Offensive component: {COMMA} tiles{}    Altitude bonus: +{COMMA} (level {COMMA}){}    Total: {COMMA} tiles{}{}Damage received last month: {COMMA} tons of materiel{}Damage dealt last month: {COMMA} tons of materiel
 STR_OUTPOST_MORE_TEXT_INACTIVE :{BLACK}Materiel stored: {COMMA} ({COMMA}%){}Troops ready for deployment: {COMMA}{}{}Outpost radius of influence:{}    Outpost is active: FALSE for {COMMA} {P month months}{}    Defensive component: {COMMA} / {COMMA} tiles{}    Offensive component: {COMMA} tiles{}    Altitude bonus: +{COMMA} (level {COMMA}){}    Total: {COMMA} tiles{}{}Damage received last month: {COMMA} tons of materiel{}Damage dealt last month: {COMMA} tons of materiel
 
-STR_VEH_ARTILLERY_GUN   :Artillery Train (Gustav)

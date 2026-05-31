@@ -86,6 +86,11 @@ function RunTests(t) {
 
 	gs.PollHQRelocation();                              // baseline A
 	{ local cm = GSCompanyMode(c); GSCompany.BuildCompanyHQ(B); }   // simulate native relocate
+	// Stage 1.8: BuildCompanyHQ enqueues a DoCommand that needs a
+	// tick to execute. Without this Sleep the next GetCompanyHQ
+	// still returns A (the OLD tile) and the move-detection branch
+	// in PollHQRelocationFor never fires.
+	GSController.Sleep(2);
 	gs.PollHQRelocation();                              // detect + snap-back + begin
 
 	t.Case("relocation_window_open");

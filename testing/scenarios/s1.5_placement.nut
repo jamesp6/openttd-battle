@@ -31,20 +31,24 @@ function RunTests(t) {
 	t.AssertNeq(gs.offense_cargo, -1, "TRPS cargo present");
 
 	// Industry types resolve by name.
-	local mw    = gs.FindIndustryTypeByName("Munitions Works");
-	local bk    = gs.FindIndustryTypeByName("Barracks");
-	local cheat = gs.FindIndustryTypeByName("[TEST] Materiel Cheat Plant");
+	local mw       = gs.FindIndustryTypeByName("Munitions Works");
+	local bk       = gs.FindIndustryTypeByName("Barracks");
+	local all_supp = gs.FindIndustryTypeByName("[TEST] All Supplies");
 
 	t.Case("muni_type_resolves");
 	t.AssertNeq(mw, -1, "Munitions Works industry type exists");
 	t.Case("barracks_type_resolves");
 	t.AssertNeq(bk, -1, "Barracks industry type exists");
 
-	// The exact laptop bug: a produced-cargo lookup for MATE matches BOTH
-	// the real Munitions Works and the cheat plant. The name resolver must
-	// pick the real one.
-	t.Case("muni_resolver_not_cheat");
-	t.AssertNeq(mw, cheat, "name resolver picks the real Munitions Works, not the cheat plant");
+	// Stage 1.8 cleanup: [TEST] Materiel Cheat Plant + [TEST] Troops
+	// Cheat Plant were removed (the [TEST] All Supplies plant emits
+	// both cargoes now). The old disambiguation test — "MATE-producing
+	// name resolver must pick the real Munitions Works, not the cheat
+	// plant" — is replaced by "must pick real MW, not the all-supplies
+	// plant", same intent, current candidate.
+	t.Case("muni_resolver_not_all_supplies");
+	t.AssertNeq(mw, all_supp,
+	            "name resolver picks the real Munitions Works, not [TEST] All Supplies");
 
 	// Enable raw-industry funding (needed for the Coal producer).
 	gs.EnableRawIndustryConstruction();

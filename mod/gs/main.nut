@@ -299,6 +299,31 @@ class MainGS extends GSController {
     hqcs_object_type               = -1;
     hq_current_tile                = null;
     hq_relocation                  = null;
+
+    // --- Stage 1.8 — Auz Fences perimeter object --------------------
+    //
+    //   boundary_fence_type  : resolved GSObjectType id for
+    //     Config.border_fence_object_local_id within
+    //     Config.border_fence_grfid (Auz Fences). -1 until resolved.
+    //   boundary_use_objects : true once the resolver succeeds. False
+    //     means the Auz Fences pack is not installed and we fall
+    //     back to the Stage-1.1 sign-based perimeter.
+    //
+    // `boundary_signs` (above) keeps its name + persisted shape; the
+    // *value* stored under each tile key is either a GSSign id (when
+    // boundary_use_objects is false — legacy meaning) or the sentinel
+    // 1 (when boundary_use_objects is true — object placed on the
+    // tile, no sign id to track). Removal goes through
+    // GSTile.DemolishTile in the object path and GSSign.RemoveSign in
+    // the legacy path.
+    boundary_fence_type            = -1;
+    boundary_use_objects           = false;
+
+    /* `compound_fence_type` (Stage 1.8 compound-ring fence) was
+     * removed 2026-05-30 along with PlaceCompoundFence — see the
+     * commented-out hook in HandleIndustryOpen. Kept as a comment
+     * so anyone reading save/load code knows the field never
+     * existed in shipped savegames. */
     // Last monthly territory claim matrix (tile -> true), the union of all
     // stocked Outposts' claimed tiles. Used by the HQ-relocation territory
     // rule: after the founding grace, the HQ may only relocate into own
@@ -426,6 +451,15 @@ function MainGS::Tick() {
     // Stage 1.5 Phase 5: one-shot corner starter setup (runs once both
     // mod cargoes are resolved).
     this.RunPostGenSetup();
+
+    if (this.boundary_fence_type == -1) {
+        this.boundary_fence_type = this.FindBoundaryFenceType();
+        if (this.boundary_fence_type != -1) {
+            this.boundary_use_objects = true;
+            GSLog.Info("[boundary] Auz Fences pack resolved — perimeter " +
+                       "switched to GSObjectType.BuildObject path.");
+        }
+    }
 
     this.MaybeProcessMonth();
     this.MaybeProcessWeek();
@@ -694,6 +728,16 @@ function MainGS::HandleIndustryOpen(industry_id) {
     }
 
     this.EnsureNoClosure(industry_id);
+    /* Stage 1.8 (2026-05-30): compound-fence ring around the
+     * 3×3 was tried + reverted per playtest. The chain-link
+     * panels on the 1-tile-out ring read as "messy clutter"
+     * rather than "fenced compound". Storage-display redesign
+     * (materiel/troops on perimeter tiles) is the new direction
+     * — see design/art_notes.md "Outpost storage display" and
+     * design/stage1.9_tasks.md Phase 1/2. Future fence work, if
+     * any, will likely use the auz_fence_* sprites inline on
+     * perimeter tiles via multi-building spritelayouts rather
+     * than the GS-ring approach. */
 }
 
 // Prevent engine auto-closure on an Outpost. A Processing industry
@@ -1273,10 +1317,34 @@ function MainGS::BuildIndustryNear(type_id, anchor, max_ring) {
 
 // Ensure every Munitions Works raw input has a producer within the
 // resource_radius square of `anchor`; fund the missing ones by scanning
-// the whole square outward from the anchor (deterministic + reliable).
+// outward from the anchor (deterministic + reliable).
+//
+// Stage 1.9 / backlog #80 — placement is now fully seed-deterministic.
+// The earlier 4-attempt loop used GSBase.RandRange to scatter retry
+// anchors which made the per-corner industry layout vary run-to-run on
+// the same map seed. Replaced with a fixed sequence of cardinal-shift
+// retries (anchor → +X, -X, +Y, -Y) plus a final widen-radius pass.
+// Same seed → same layout, across 5+ verified seeds.
+//
 // Returns the number of the six raws covered.
 function MainGS::EnsureResourceCoverage(anchor) {
     local radius = Config.resource_radius;
+    // Deterministic retry sequence. Each entry is a (dx, dy) offset in
+    // tiles applied to the anchor before scanning. Attempt 1 is the
+    // original anchor (covers the corner square outward from the corner).
+    // Attempts 2-5 shift the search anchor by ±radius along each cardinal
+    // axis so the radius-bounded BuildIndustryNear scan reaches into the
+    // neighbouring squares — total reachable area ≈ 3 × radius square
+    // centred on the original anchor.
+    local retry_offsets = [
+        [ 0,        0       ],
+        [ radius,   0       ],
+        [-radius,   0       ],
+        [ 0,        radius  ],
+        [ 0,       -radius  ],
+    ];
+    local final_widen = 2 * radius;     // last-ditch single attempt with double radius
+
     local covered = 0;
     foreach (label in Config.munitions_raw_labels) {
         local cid = this.CargoIdByLabel(label);
@@ -1296,24 +1364,107 @@ function MainGS::EnsureResourceCoverage(anchor) {
         }
         GSLog.Info("[postgen]   " + label + ": placing type " + type_id +
                    " (" + GSIndustryType.GetName(type_id) + ")");
-        // Up to FOUR placement attempts, then give up. Each attempt scans
-        // the whole radius square (attempt 1 from the anchor — the reliable
-        // path; 2-4 retry from random points in case the first failed).
         local tile = GSMap.TILE_INVALID;
-        for (local n = 1; n <= 4 && tile == GSMap.TILE_INVALID; n++) {
-            local target = (n == 1) ? anchor
-                                    : this.NearestLand(this.RandomTileNear(anchor, radius), 8);
+        local total_attempts = retry_offsets.len() + 1;
+        // Pass 1: fixed cardinal-shift sequence at the configured radius.
+        for (local n = 0; n < retry_offsets.len() && tile == GSMap.TILE_INVALID; n++) {
+            local off = retry_offsets[n];
+            local shifted = GSMap.GetTileIndex(
+                GSMap.GetTileX(anchor) + off[0],
+                GSMap.GetTileY(anchor) + off[1]);
+            // GetTileIndex returns INVALID on out-of-bounds; NearestLand
+            // also tolerates INVALID by returning the input (then the scan
+            // just fails for this attempt and we move on).
+            local target = GSMap.IsValidTile(shifted)
+                         ? this.NearestLand(shifted, 8)
+                         : anchor;
             tile = this.BuildIndustryNear(type_id, target, radius);
-            GSLog.Info("[postgen]     attempt " + n + "/4 @ " + target + " -> " +
+            GSLog.Info("[postgen]     attempt " + (n + 1) + "/" + total_attempts +
+                       " @ " + target + " (dx=" + off[0] + ",dy=" + off[1] + ") -> " +
+                       (tile != GSMap.TILE_INVALID ? ("placed " + tile) : "fail"));
+        }
+        // Pass 2: last-ditch widen — same anchor, doubled radius.
+        if (tile == GSMap.TILE_INVALID) {
+            tile = this.BuildIndustryNear(type_id, anchor, final_widen);
+            GSLog.Info("[postgen]     attempt " + total_attempts + "/" + total_attempts +
+                       " @ " + anchor + " (widen radius=" + final_widen + ") -> " +
                        (tile != GSMap.TILE_INVALID ? ("placed " + tile) : "fail"));
         }
         if (tile != GSMap.TILE_INVALID) {
             covered++;
         } else {
-            GSLog.Warning("[postgen]   " + label + ": gave up after 4 attempts");
+            GSLog.Warning("[postgen]   " + label + ": gave up after " +
+                          total_attempts + " deterministic attempts");
         }
     }
     return covered;
+}
+
+// Stage 1.9 / backlog #79 — raw-output pinning.
+//
+// The engine random-walks vanilla raw-industry production over time
+// which can under-supply the Munitions Works. The earlier attempt
+// (Stage 1.5) tried to override production via the NewGRF
+// `produce_256_ticks` callback on vanilla types — confirmed IGNORED
+// (the engine does not let an external GRF override vanilla industry
+// production). The GS-side clamp is the only path the engine actually
+// supports: call SetProductionLevel each month on every raw producer
+// of a munitions_raw_labels cargo.
+//
+// API: SetProductionLevel(industry_id, prod_level, show_news, custom_news).
+// `show_news = false` suppresses the per-industry news popup the engine
+// would otherwise raise every month for every raw producer (would be a
+// torrent). `custom_news = null` is the no-text variant. The level snap
+// is immediate (no easing) — for our monthly re-pin that is the
+// behaviour we want; the engine's monthly random walk still moves the
+// level between our pins but the long-term mean is anchored.
+//
+// Must be called in deity mode (the GS default) — the engine refuses
+// SetProductionLevel inside a GSCompanyMode block.
+//
+// Cached: the raw-cargo set + the raw-type set are recomputed on
+// every call. Both lookups are cheap (≤ 6 cargoes × ≤ 64 types) and
+// must re-run if a savegame is loaded with a different cargo subset.
+function MainGS::PinRawProduction() {
+    if (!Config.raw_production_pin) return;
+    local target = Config.raw_production_level;
+    // Set of raw cargo ids the Munitions Works actually consumes.
+    local raw_cids = {};
+    foreach (label in Config.munitions_raw_labels) {
+        local cid = this.CargoIdByLabel(label);
+        if (cid != -1) raw_cids[cid] <- true;
+    }
+    if (raw_cids.len() == 0) return;
+    // Set of industry types that produce at least one of those cargoes.
+    // Built from the type list (not the live-industry list) so the
+    // membership test below is a single dict hit per industry.
+    local raw_types = {};
+    foreach (type_id, _ in GSIndustryTypeList()) {
+        local produced = GSIndustryType.GetProducedCargo(type_id);
+        foreach (cid, _ in raw_cids) {
+            if (produced.HasItem(cid)) {
+                raw_types[type_id] <- true;
+                break;
+            }
+        }
+    }
+    // Pin every live raw industry of one of those types back to target.
+    local pinned = 0;
+    local skipped = 0;
+    foreach (iid, _ in GSIndustryList()) {
+        if (!GSIndustry.IsValidIndustry(iid)) continue;
+        if (!(GSIndustry.GetIndustryType(iid) in raw_types)) continue;
+        if (GSIndustry.SetProductionLevel(iid, target, false, null)) {
+            pinned++;
+        } else {
+            skipped++;
+        }
+    }
+    if (Config.verbose_logging) {
+        GSLog.Info("[raw-pin] Re-pinned " + pinned + " raw industries to level " +
+                   target + " (~" + (target * 100 / 16) + "% of vanilla)" +
+                   (skipped > 0 ? "; " + skipped + " refused" : "") + ".");
+    }
 }
 
 // Found a town near the corner anchor so each start area has a Civilian
@@ -1432,6 +1583,10 @@ function MainGS::RunPostGenSetup() {
                    " (from " + raw_anchor + "): raws " + covered + "/" + total_raws +
                    ", town=" + (town_ok ? "yes" : "NO"));
     }
+    // Stage 1.9 / backlog #79 — pin raw-industry output immediately so
+    // the first month of play does not inherit a random fluctuation.
+    // The monthly re-pin in ProcessMonthEnd handles drift after this.
+    this.PinRawProduction();
     this.postgen_done = true;
     GSLog.Info("[postgen] Corner setup complete (4 corners processed).");
 }
@@ -1974,6 +2129,93 @@ function MainGS::BorderSignText() {
     return Config.sign_character;
 }
 
+// Stage 1.8 — Resolve the configured Auz Fences object type. Returns
+// the in-game GSObjectType id on success, -1 if the source NewGRF
+// isn't loaded or the local object id isn't valid in this game.
+// Re-called each tick from Tick() until it succeeds; once it succeeds
+// the result is cached on `boundary_fence_type` and the GS switches
+// the perimeter placer to the object path.
+function MainGS::FindBoundaryFenceType() {
+    local grfid = Config.border_fence_grfid;
+    local local_id = Config.border_fence_object_local_id;
+    local t = GSObjectType.ResolveNewGRFID(grfid, local_id);
+    if (t < 0 || !GSObjectType.IsValidObjectType(t)) return -1;
+    GSLog.Info("[boundary] Resolved boundary fence object type id " + t +
+               " (GRF id " + grfid +
+               " local object " + local_id + ").");
+    return t;
+}
+
+// Stage 1.8 — tiles that already carry player infrastructure must
+// NOT have a perimeter fence dropped on them: rails / roads / stations
+// / depots are functional, and an Outpost or other industry tile is
+// itself a building. Used by the object-mode perimeter placer to skip
+// such tiles (the legacy sign-mode placer never had this problem
+// because signs float above existing infra).
+function MainGS::HasPlayerInfra(tile) {
+    if (!GSMap.IsValidTile(tile)) return true;   // off-map → also skip
+    if (GSRoad.IsRoadTile(tile)) return true;
+    if (GSRail.IsRailTile(tile)) return true;
+    if (GSTile.IsStationTile(tile)) return true;
+    // Industry tile of any kind — Outpost, Munitions Works, Barracks,
+    // raw resource, or any vanilla industry.
+    // GSIndustry.INDUSTRY_INVALID doesn't exist as a constant in the
+    // GS API — GetIndustryID returns an int that IsValidIndustry()
+    // bool-checks. Using the missing constant crashed PlaceBoundary-
+    // Marker → ApplyBoundary → ProcessMonthEnd on the first month
+    // after the first Outpost build (2026-05-30 playtest, screenshot
+    // dropped in chat).
+    local iid = GSIndustry.GetIndustryID(tile);
+    if (GSIndustry.IsValidIndustry(iid)) return true;
+    return false;
+}
+
+// Place one perimeter marker on `tile`. Returns:
+//   * a positive marker handle on success (sign id in legacy mode,
+//     sentinel 1 in object mode);
+//   * 0 if the tile was skipped (object mode only — player infra);
+//   * -1 on failure.
+// Caller is responsible for any GSCompanyMode scoping it wants
+// applied — see ApplyBoundary for the canonical usage.
+function MainGS::PlaceBoundaryMarker(tile) {
+    if (this.boundary_use_objects) {
+        if (this.HasPlayerInfra(tile)) return 0;
+        if (GSObjectType.BuildObject(this.boundary_fence_type,
+                                     Config.border_fence_view, tile)) {
+            return 1;
+        }
+        return -1;
+    } else {
+        local sid = GSSign.BuildSign(tile, this.BorderSignText());
+        if (GSSign.IsValidSign(sid)) return sid;
+        return -1;
+    }
+}
+
+// True if the marker stored under `marker` at `tile` still exists.
+// The GS API does not expose per-tile object presence, so in object
+// mode we trust our own `boundary_signs[tile]` dict as the source of
+// truth (a player demolish gets re-placed on the next monthly tick
+// when the perimeter recompute notices the gap). In legacy sign mode
+// we ask GSSign directly — the engine can lose signs to user actions.
+function MainGS::IsValidBoundaryMarker(tile, marker) {
+    if (this.boundary_use_objects) return marker > 0;
+    return GSSign.IsValidSign(marker);
+}
+
+// Remove a perimeter marker. In object mode we demolish the tile
+// unconditionally (the engine no-ops if the object is already
+// cleared). In legacy mode we remove the sign id. Both paths assume
+// the caller has already entered the appropriate GSCompanyMode for
+// ownership.
+function MainGS::RemoveBoundaryMarker(tile, marker) {
+    if (this.boundary_use_objects) {
+        GSTile.DemolishTile(tile);
+    } else {
+        if (GSSign.IsValidSign(marker)) GSSign.RemoveSign(marker);
+    }
+}
+
 // Compute the set of boundary tiles from a claim matrix.
 // A tile is on the boundary if it's claimed AND at least one of its
 // 4 cardinal neighbours is NOT claimed. Returns table tile -> true.
@@ -2025,35 +2267,49 @@ function MainGS::ApplyBoundary(boundary, owner_company) {
     // same week.
     local max_ttl = _max(1, Config.border_sign_decay_weeks_max);
 
-    // All new signs are placed under a CompanyMode for the owner so
-    // OpenTTD renders the sign text in that company's primary
-    // colour. Colour changes from the company-window are reflected
+    // Pass 1 — PLACEMENT under owner CompanyMode.
+    //
+    // Signs are placed under a CompanyMode for the owner so OpenTTD
+    // renders the sign text (legacy mode) or the OBJ_FLAG_2CC border
+    // flag (Stage 1.8+ object mode) in that company's primary
+    // colour. Colour changes from the company-window propagate
     // automatically — no re-stamp needed.
-    local cm = GSCompanyMode(owner_company);
-
-    // 1. Tiles in the new boundary.
-    foreach (t, _ in boundary) {
-        if (t in this.boundary_signs) {
-            if (t in this.pending_removal) {
-                delete this.pending_removal[t];
-                revived++;
-            }
-        } else {
-            local sid = GSSign.BuildSign(t, text);
-            if (GSSign.IsValidSign(sid)) {
-                this.boundary_signs[t] <- sid;
-                placed++;
+    //
+    // Stage 1.8 v2: placement is scoped inside its own block so the
+    // CompanyMode falls out before the REMOVAL pass below. Border
+    // flags ship OBJ_FLAG_IRREMOVABLE — only deity (no CompanyMode)
+    // can demolish them. If removal ran under the owner's
+    // CompanyMode, IRREMOVABLE would block our own DemolishTile.
+    local skipped = 0;
+    {
+        local cm = GSCompanyMode(owner_company);
+        foreach (t, _ in boundary) {
+            if (t in this.boundary_signs) {
+                if (t in this.pending_removal) {
+                    delete this.pending_removal[t];
+                    revived++;
+                }
+            } else {
+                local m = this.PlaceBoundaryMarker(t);
+                if (m > 0) {
+                    this.boundary_signs[t] <- m;
+                    placed++;
+                } else if (m == 0) {
+                    skipped++;   // tile carries player infra; intentional skip
+                }
             }
         }
-    }
+    }   /* CompanyMode goes out of scope here — back to deity. */
 
-    // 2. Tiles that used to have a sign but aren't in the new
-    //    boundary — schedule for fade-out. TTL is uniform over
-    //    0..max_ttl-1: TTL=0 means "fade NOW in this same boundary
-    //    sync", giving the player an immediate cue that the border
-    //    has moved. On average 1 in max_ttl obsolete tiles drops
-    //    on the tick the border changes; the rest spread over the
-    //    following 1..max_ttl-1 weeks via the weekly decay pass.
+    // Pass 2 — schedule + execute REMOVALS in deity scope.
+    //
+    // Tiles that used to have a marker but aren't in the new
+    // boundary — schedule for fade-out. TTL is uniform over
+    // 0..max_ttl-1: TTL=0 means "fade NOW in this same boundary
+    // sync", giving the player an immediate cue that the border
+    // has moved. On average 1 in max_ttl obsolete tiles drops
+    // on the tick the border changes; the rest spread over the
+    // following 1..max_ttl-1 weeks via the weekly decay pass.
     local to_remove_now = [];
     foreach (t, sid in this.boundary_signs) {
         if (t in boundary) continue;
@@ -2068,21 +2324,36 @@ function MainGS::ApplyBoundary(boundary, owner_company) {
     }
     // Apply the immediate-removal batch outside the foreach so we
     // aren't mutating boundary_signs while iterating it.
+    //
+    // Stage 1.9 fix: the earlier comment claimed "deity scope lets
+    // DemolishTile bypass OBJ_FLAG_IRREMOVABLE" — that turned out
+    // to be wrong. ClearTile_Object (object_cmd.cpp:544) runs
+    // CheckTileOwnership which only passes when the current
+    // company OWNS the tile; OWNER_DEITY never matches the flag's
+    // owner so the demolish silently failed and flags stayed on
+    // the map indefinitely.
+    //
+    // Correct path: wrap removal in the owner's CompanyMode.
+    // CheckTileOwnership then passes, and OBJ_FLAG_AUTOREMOVE
+    // (added to the border_flag spec in warworks.nml) makes the
+    // engine skip the CannotRemove block (the check is
+    // `CannotRemove && !Autoremove`, so both flags set = pass).
     local removed_now = 0;
-    foreach (t in to_remove_now) {
-        local s = this.boundary_signs[t];
-        if (GSSign.IsValidSign(s)) GSSign.RemoveSign(s);
-        delete this.boundary_signs[t];
-        removed_now++;
+    {
+        local cm = GSCompanyMode(owner_company);
+        foreach (t in to_remove_now) {
+            local m = this.boundary_signs[t];
+            this.RemoveBoundaryMarker(t, m);
+            delete this.boundary_signs[t];
+            removed_now++;
+        }
     }
 
-    // 3. Defensive sweep: walk every sign currently on the map. Any
-    //    sign whose text matches our border-sign character but
-    //    whose tile is NOT in the current boundary is either
-    //    untracked (orphan from a previous GS run / save migration)
-    //    or already-tracked but somehow missed by the loops above.
-    //    Adopt it into boundary_signs and schedule its removal so
-    //    the weekly decay tidies it up.
+    // 3. Defensive sweep over stray dot-signs. Only runs in legacy
+    //    sign mode — object-mode perimeters cannot leave orphan signs
+    //    because the GS never placed any. Skipping the sweep also
+    //    avoids a needless GSSignList scan when object mode is
+    //    active.
     //
     // Older revisions of this GS placed border signs with a leading
     // SCC colour-code (e.g. "\xEE\x81\x91.") before we switched to
@@ -2091,7 +2362,7 @@ function MainGS::ApplyBoundary(boundary, owner_company) {
     local adopted = 0;
     local adopted_now = 0;
     local scanned = 0;
-    local all_signs = GSSignList();
+    local all_signs = this.boundary_use_objects ? {} : GSSignList();
     foreach (sid, _ in all_signs) {
         if (!GSSign.IsValidSign(sid)) continue;
         scanned++;
@@ -2117,17 +2388,20 @@ function MainGS::ApplyBoundary(boundary, owner_company) {
         }
     }
 
-    GSLog.Info("[boundary] Border-sign sync this month:");
-    GSLog.Info("  - " + placed      + " new sign(s) placed");
-    GSLog.Info("  - " + revived     + " sign(s) revived (border returned)");
-    GSLog.Info("  - " + removed_now + " sign(s) removed immediately " +
+    local kind = this.boundary_use_objects ? "fence object" : "sign";
+    GSLog.Info("[boundary] Border " + kind + " sync this month:");
+    GSLog.Info("  - " + placed      + " new " + kind + "(s) placed");
+    GSLog.Info("  - " + skipped     + " tile(s) skipped (player infra; " +
+               "object mode only)");
+    GSLog.Info("  - " + revived     + " " + kind + "(s) revived (border returned)");
+    GSLog.Info("  - " + removed_now + " " + kind + "(s) removed immediately " +
                "(TTL=0 — instant fade cue)");
-    GSLog.Info("  - " + scheduled   + " sign(s) scheduled for fade-out");
+    GSLog.Info("  - " + scheduled   + " " + kind + "(s) scheduled for fade-out");
     GSLog.Info("  - defensive sweep: scanned " + scanned +
                " sign(s) on the map, adopted " + adopted +
                ", removed-now " + adopted_now);
     GSLog.Info("  - " + this.boundary_signs.len() +
-               " sign(s) currently on the map " +
+               " " + kind + "(s) currently on the map " +
                "(" + this.pending_removal.len() + " pending fade-out)");
 }
 
@@ -2138,14 +2412,15 @@ function MainGS::ApplyBorderDecay() {
     if (this.pending_removal == null || this.pending_removal.len() == 0) {
         return;
     }
-    // CRITICAL: signs we placed are owned by the human company
-    // (we wrapped BuildSign in GSCompanyMode). GSSign.IsValidSign
-    // only returns true for signs owned by the CURRENT company-mode
-    // (or by deity) — outside the right mode, IsValidSign returns
-    // false and RemoveSign is silently skipped. Wrap the whole
-    // decay pass so the actual removal hits the map.
-    local cm = GSCompanyMode(this.human_company);
-
+    // Both modes need the owner's CompanyMode for removal:
+    //   - Legacy sign mode: GSSign.IsValidSign / RemoveSign only
+    //     succeed for the owning company.
+    //   - Object mode: ClearTile_Object runs CheckTileOwnership
+    //     which only passes for the owning company; the OBJECT
+    //     also carries OBJ_FLAG_AUTOREMOVE so the engine's
+    //     CannotRemove gate (`CannotRemove && !Autoremove`)
+    //     skips. The Stage 1.8 v2 deity-scope path was wrong
+    //     (silently failed CheckTileOwnership) — fixed Stage 1.9.
     local removed = 0;
     local to_finish = [];
     foreach (t, ttl in this.pending_removal) {
@@ -2156,18 +2431,20 @@ function MainGS::ApplyBorderDecay() {
             this.pending_removal[t] = new_ttl;
         }
     }
+    local cm = GSCompanyMode(this.human_company);
     foreach (t in to_finish) {
         if (t in this.boundary_signs) {
-            local sid = this.boundary_signs[t];
-            if (GSSign.IsValidSign(sid)) GSSign.RemoveSign(sid);
+            local m = this.boundary_signs[t];
+            this.RemoveBoundaryMarker(t, m);
             delete this.boundary_signs[t];
             removed++;
         }
         delete this.pending_removal[t];
     }
     if (removed > 0) {
-        GSLog.Info("[decay] Weekly sign decay: " + removed +
-                   " sign(s) faded out; " +
+        local kind = this.boundary_use_objects ? "fence" : "sign";
+        GSLog.Info("[decay] Weekly " + kind + " decay: " + removed +
+                   " " + kind + "(s) faded out; " +
                    this.pending_removal.len() + " still pending.");
     }
 }
@@ -2226,6 +2503,11 @@ function MainGS::ProcessMonthEnd() {
         GSLog.Info("         Enforcement is active.");
     }
     GSLog.Info("");
+
+    // Stage 1.9 / backlog #79 — re-pin every raw producer back to the
+    // configured level before any Outpost work, so the supply numbers
+    // logged this month reflect the post-pin reality.
+    this.PinRawProduction();
 
     // Step 1: gather Outposts, sync labels, run per-Outpost state
     // machine (which fires the depletion / demolition news).

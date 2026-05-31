@@ -30,8 +30,8 @@ grf {
     name:                   string(STR_GRF_NAME);
     desc:                   string(STR_GRF_DESC);
     url:                    string(STR_GRF_URL);
-    version:                8;
-    min_compatible_version: 7;
+    version:                9;          /* Stage 1.9 */
+    min_compatible_version: 9;          /* Stage 1.9 industry-tile + perimeter rewrite is not save-compatible with v8 */
 
     /* NOTE: conversion ratios are NOT NewGRF parameters. NML def_value
      * only seeds the GUI; a GRF loaded without explicit config reads its
@@ -98,7 +98,14 @@ item (FEAT_CARGOS, gold, 10) {
         number:             10;           /* valuables bitnum + temperate slot 10 = relabel in place */
         cargo_label:        "VALU";
         type_name:          string(STR_CARGO_NAME_GOLD);
+        unit_name:          string(STR_CARGO_UNIT_GOLD);
         type_abbreviation:  string(STR_CARGO_ABBR_GOLD);
+        /* Stage 1.8: vanilla Bank's production tooltip + waiting-cargo
+         * lines read units_of_cargo / items_of_cargo. Without these
+         * overrides the Bank window still showed "X bags of
+         * Valuables" — type_name alone was not enough. */
+        units_of_cargo:     string(STR_CARGO_UNITS_GOLD);
+        items_of_cargo:     string(STR_CARGO_ITEMS_GOLD);
     }
 }
 
@@ -109,9 +116,17 @@ item (FEAT_CARGOS, gold, 10) {
  * = 4302) is reused as a placeholder — custom icon lands in a later
  * polish pass (backlog #61).
  *
- * cargo_classes = PIECE_GOODS + COVERED so vanilla Goods Vans / box
- * cars refit cleanly. A wagon-visuals pass in Stage 1.7 may drop
- * COVERED so it rides flatbeds with visible crates instead.
+ * cargo_classes = PIECE_GOODS only (Stage 1.9 Phase 4 / #61). The
+ * older Stage 1.2 setup ORed in CC_COVERED so vanilla Goods Vans
+ * (boxcars) refitted; that hid the load behind opaque walls. We
+ * now drop CC_COVERED so open flatbeds, gondolas and hoppers refit
+ * instead — Iron Horse + Road Hog (soft deps, see mod/README.md)
+ * paint the cargo onto the wagon body via their precomposited-
+ * cargo pipeline, satisfying the "load visible on the vehicle"
+ * Stage 1.8 Phase 7 constraint. Goods Vans no longer auto-refit
+ * MATE; the per-engine `cargo_allow_refit` override on the
+ * vanilla Steel Wagon (further down this file) keeps a usable
+ * carrier available when neither soft-dep pack is installed.
  *
  * Numeric tunables (weight, price_factor, penalty curves) cribbed
  * from vanilla Goods — close enough for Stage 1.2 playtest.
@@ -132,6 +147,13 @@ item (FEAT_CARGOS, mate, 12) {
         cargo_payment_list_colour:  88;
 
         is_freight:                 1;
+        /* Stage 1.9 v6 — `CC_COVERED` restored so vanilla Goods Van
+         * auto-refits MATE without us needing to override the
+         * engine (which would otherwise move it into our GRF
+         * scope and bump it to the bottom of the wagon list).
+         * Iron Horse / Road Hog open flatbeds no longer refit
+         * MATE — acceptable trade-off; user-locked the "vanilla
+         * wagons only" path in v6. */
         cargo_classes:              bitmask(CC_PIECE_GOODS, CC_COVERED);
         cargo_label:                "MATE";
 
@@ -232,6 +254,371 @@ spriteset (spr_hut_full_mirror, "sprites/outpost.png") {
     [249, 41, 57, 38, -28, -7, WHITE]
 }
 
+/* ── Stage 1.8 — Auz building sprites (chroma-extracted) ─────────
+ *
+ * Sourced from the AuzObjects Military pack (GarryG, GPLv2). User
+ * placed each Auz object on a chroma-pink backdrop in-game, took a
+ * normal-zoom screenshot, then scripts/chroma-extract.py keyed out
+ * the (212, 0, 212) backdrop and quantised the result to the
+ * OpenTTD DOS palette.
+ *
+ * License attribution covered by the AuzObjects Military entry in
+ * mod/newgrf/LICENSES.md (no change needed — same source pack).
+ *
+ * Each sprite is anchored with xrel = -width/2, yrel ≈ -(height-16)
+ * so the bottom-centre of the rendered sprite sits at the host
+ * tile's lower corner. Real bounding boxes will need playtest tuning.
+ */
+spriteset (spr_auz_radar,
+            "sprites/auz_radar.png") {
+    [0, 0, 64, 43, -33, -12]
+}
+/* Guard tower — wooden lattice with green-roof watch booth.
+ * Replaces the old procedural spr_tower at the Outpost centre AND
+ * at the HQ Construction Site (per Stage 1.8 playtest direction). */
+spriteset (spr_auz_guard_tower,
+            "sprites/auz_guard_tower.png") {
+    [0, 0, 64, 103, -33, -72]
+}
+
+/* Stage 1.9 — Auz "Tower (short)" cut-out, source:
+ * SpritesCutOut/Tower_short.png. Chroma-keyed (255,0,255) via
+ * scripts/chroma-extract.py --chroma pink --scale 1, cropped to
+ * 64×103. Wired as a placeable decorative object below
+ * (auz_tower_short_obj) for in-game testing — first of a batch of
+ * Auz cut-outs the user prepared 2026-05-30.
+ * xrel nudged from -33 to -31 (2 px right) per user tuning. */
+spriteset (spr_auz_tower_short,
+            "sprites/auz_tower_short.png") {
+    [0, 0, 64, 103, -31, -72]
+}
+/* Stage 1.9 — Auz "Shed - barrels (left)" cut-out, source:
+ * SpritesCutOut/Shed_barrels_left.png. Chroma-keyed black
+ * `(0, 0, 0)` only (no pink in this one), cropped to 65×46.
+ * Wired as a placeable decorative object below for in-game
+ * testing — second of the SpritesCutOut/ batch. Standard Auz
+ * anchor formula applies (no special offset). */
+/* xrel nudged from -33 to -32 (1 px right) per user tuning. */
+spriteset (spr_auz_shed_barrels_left,
+            "sprites/auz_shed_barrels_left.png") {
+    [0, 0, 65, 46, -32, -15]
+}
+
+/* Stage 1.9 v4 — remaining SpritesCutOut/ batch as placeable
+ * decoratives. Same pipeline as Tower_short + Shed_barrels_left:
+ * chroma-extract with --chroma pink-cutout --chroma black --scale 1,
+ * standard Auz anchor formula (xrel = -(w//2) - 1, yrel = -(h-32) - 1).
+ * Each ships as a 1×1 FEAT_OBJECTS under class WWAD for in-picker
+ * inspection. The `_v2` suffix on shed names avoids clashing with
+ * the older screenshot-derived `auz_shed_*_right` sprites already
+ * wired into the Outpost perimeter — we'll swap the perimeter to
+ * the new ones once the user has confirmed the v2 visuals. */
+/* xrel for all of these is shifted +2 from the canonical formula
+ * (xrel = -(w//2) - 1 + 2) per user tuning v5. The exemptions —
+ * tower_short and shed_barrels_left — keep their own xrel nudges. */
+spriteset (spr_auz_tower_tall,
+            "sprites/auz_tower_tall.png") {
+    [0, 0, 64, 128, -31, -97]
+}
+spriteset (spr_auz_shed_barrels_right_v2,
+            "sprites/auz_shed_barrels_right_v2.png") {
+    [0, 0, 64, 45, -31, -14]
+}
+spriteset (spr_auz_shed_crates_left_v2,
+            "sprites/auz_shed_crates_left_v2.png") {
+    [0, 0, 64, 46, -31, -15]
+}
+spriteset (spr_auz_shed_crates_right_v2,
+            "sprites/auz_shed_crates_right_v2.png") {
+    [0, 0, 64, 45, -31, -14]
+}
+spriteset (spr_auz_shed_empty_left_v2,
+            "sprites/auz_shed_empty_left_v2.png") {
+    [0, 0, 64, 46, -31, -15]
+}
+spriteset (spr_auz_shed_empty_right_v2,
+            "sprites/auz_shed_empty_right_v2.png") {
+    [0, 0, 64, 45, -31, -14]
+}
+/* Stage 1.9 v6 — per-tent xrel tuning. NE + SW pushed another
+ * +2 right (-29 → -27); NW + SE pulled -2 left (-29 → -31).
+ * NE/SE/SW/NW labels here refer to the FACING direction of the
+ * tent in the source PNG, not the OpenTTD compass — tents face
+ * toward the centre of the implied compound. */
+spriteset (spr_auz_tent_ne,
+            "sprites/auz_tent_ne.png") {
+    [0, 0, 60, 36, -27, -5]
+}
+spriteset (spr_auz_tent_nw,
+            "sprites/auz_tent_nw.png") {
+    [0, 0, 60, 36, -31, -5]
+}
+spriteset (spr_auz_tent_se,
+            "sprites/auz_tent_se.png") {
+    [0, 0, 60, 36, -31, -5]
+}
+spriteset (spr_auz_tent_sw,
+            "sprites/auz_tent_sw.png") {
+    [0, 0, 60, 36, -27, -5]
+}
+/* Stage 1.9 v6 — re-extracted with --chroma pink (pure
+ * 255,0,255) so the iso-tile floor that previously inflated the
+ * crop bbox got keyed out. Sprite is now just the dish; anchor
+ * recomputed against the new (29-30)×(33-34) crop, with +2 shift
+ * applied. */
+/* Stage 1.9 v6 — yrel pulled up half a tile (-16) per user tuning. */
+spriteset (spr_auz_radar_left,
+            "sprites/auz_radar_left.png") {
+    [0, 0, 29, 34, -12, -12]
+}
+spriteset (spr_auz_radar_right,
+            "sprites/auz_radar_right.png") {
+    [0, 0, 30, 33, -13, -11]
+}
+/* Stage 1.9 v6 — huts (brick + tin, left + right). Standard Auz
+ * anchor with +2 right (-23, -2). */
+spriteset (spr_auz_hut_brick_left,
+            "sprites/auz_hut_brick_left.png") {
+    [0, 0, 48, 33, -22, -5]
+}
+spriteset (spr_auz_hut_brick_right,
+            "sprites/auz_hut_brick_right.png") {
+    [0, 0, 48, 33, -22, -5]
+}
+spriteset (spr_auz_hut_tin_left,
+            "sprites/auz_hut_tin_left.png") {
+    [0, 0, 48, 33, -22, -5]
+}
+spriteset (spr_auz_hut_tin_right,
+            "sprites/auz_hut_tin_right.png") {
+    [0, 0, 49, 33, -22, -5]
+}
+
+/* ── Auz chain-link fence pieces ──────────────────────────────
+ *
+ * Eight per-edge pieces meant to wrap the Outpost's 3×3 compound
+ * perimeter. Naming follows OpenTTD isometric corners:
+ *   * Fence_Corner_<North|East|South|West>  — corner piece, two
+ *     adjacent tile edges fenced.
+ *   * Fence_<Northeast|Northwest|Southeast|Southwest> — single-edge
+ *     piece for the middle of a compound side.
+ *
+ * Per-position assignment for the 3×3 compound (centre is the
+ * tower, never fenced):
+ *
+ *     (0,0) NW corner  → spr_auz_fence_corner_north (NE+NW edges)
+ *     (1,0) N side     → spr_auz_fence_northeast    (NE edge)
+ *     (2,0) NE corner  → spr_auz_fence_corner_east  (NE+SE)
+ *     (0,1) W side     → spr_auz_fence_northwest    (NW)
+ *     (2,1) E side     → spr_auz_fence_southeast    (SE)
+ *     (0,2) SW corner  → spr_auz_fence_corner_west  (NW+SW)
+ *     (1,2) S side     → spr_auz_fence_southwest    (SW)
+ *     (2,2) SE corner  → spr_auz_fence_corner_south (SE+SW)
+ *
+ * Wiring into the per-tile dispatch is staged separately — see
+ * design/stage1.9_tasks.md for the chosen layering strategy. */
+spriteset (spr_auz_fence_corner_north,
+            "sprites/auz_fence_corner_north.png") {
+    [0, 0, 64, 46, -33, -15]
+}
+spriteset (spr_auz_fence_corner_east,
+            "sprites/auz_fence_corner_east.png") {
+    [0, 0, 64, 45, -33, -14]
+}
+spriteset (spr_auz_fence_corner_south,
+            "sprites/auz_fence_corner_south.png") {
+    [0, 0, 64, 31, -33, 0]
+}
+spriteset (spr_auz_fence_corner_west,
+            "sprites/auz_fence_corner_west.png") {
+    [0, 0, 64, 46, -33, -15]
+}
+spriteset (spr_auz_fence_northeast,
+            "sprites/auz_fence_northeast.png") {
+    [0, 0, 65, 50, -33, -19]
+}
+spriteset (spr_auz_fence_northwest,
+            "sprites/auz_fence_northwest.png") {
+    [0, 0, 64, 46, -33, -15]
+}
+spriteset (spr_auz_fence_southeast,
+            "sprites/auz_fence_southeast.png") {
+    [0, 0, 64, 30, -33, 1]
+}
+spriteset (spr_auz_fence_southwest,
+            "sprites/auz_fence_southwest.png") {
+    [0, 0, 64, 46, -33, -15]
+}
+
+/* ── Border flag sprites (Stage 1.8 — replaces Phase 6 dot/wire) ──
+ *
+ * 3 flag variants on a single pole, each pre-processed so the green
+ * flag fabric maps onto CC1 palette indices (198..207). Paired with
+ * OBJ_FLAG_2CC on `border_flag` below, the engine recolours the
+ * flag fabric to the owning company's primary colour at draw time.
+ * Pole + concrete pad pixels stay neutral grey.
+ *
+ *   _concretebase : pole + flag + concrete pad      (128×103)
+ *   _nobase       : pole + flag, no ground          ( 22×75)
+ *   _short_nobase : short pole + flag, no ground    ( 22×46)
+ *
+ * Default border placer uses _concretebase — the pad gives a clean
+ * tile-fill so the perimeter reads as deliberate at a glance. The
+ * other two variants are shipped for future per-position cycling. */
+/* Flag spritesets — yrel additionally shifted UP by 16 px
+ * (half-tile) vs the standard auz_* anchor formula. Without this,
+ * the flag pole sits half-buried in the tile diamond instead of
+ * standing on it. */
+spriteset (spr_auz_flag_concretebase,
+            "sprites/auz_flag_concretebase.png") {
+    [0, 0, 32, 25, -17, -10]
+}
+spriteset (spr_auz_flag_nobase,
+            "sprites/auz_flag_nobase.png") {
+    [0, 0, 6, 18, -4, -3]
+}
+spriteset (spr_auz_flag_short_nobase,
+            "sprites/auz_flag_short_nobase.png") {
+    [0, 0, 5, 12, -3, 3]
+}
+spriteset (spr_auz_barracks_house_left,
+            "sprites/auz_barracks_house_left.png") {
+    [0, 0, 63, 37, -32, -6]
+}
+spriteset (spr_auz_barracks_tent_right,
+            "sprites/auz_barracks_tent_right.png") {
+    [0, 0, 64, 37, -33, -6]
+}
+spriteset (spr_auz_army_grass_left,
+            "sprites/auz_army_grass_left.png") {
+    [0, 0, 63, 31, -32, 0]
+}
+/* Mirrored variants — horizontal flip of the *_left sprites above.
+ * Used in the Barracks composition so the two rows of buildings
+ * face the parade ground in the middle row. Also lets the front
+ * row use brick (per playtest direction) instead of the canvas
+ * tent that lived here before. */
+spriteset (spr_auz_barracks_house_right,
+            "sprites/auz_barracks_house_right.png") {
+    [0, 0, 63, 37, -32, -6]
+}
+spriteset (spr_auz_army_grass_right,
+            "sprites/auz_army_grass_right.png") {
+    [0, 0, 63, 31, -32, 0]
+}
+spriteset (spr_auz_shed_crates_right,
+            "sprites/auz_shed_crates_right.png") {
+    [0, 0, 64, 45, -33, -14]
+}
+spriteset (spr_auz_shed_empty_right,
+            "sprites/auz_shed_empty_right.png") {
+    [0, 0, 64, 45, -33, -14]
+}
+spriteset (spr_auz_shed_materiel_right,
+            "sprites/auz_shed_materiel_right.png") {
+    [0, 0, 64, 45, -33, -14]
+}
+
+/* Stage 1.9 Phase 4b — Troops sprite ladder for the SW edge of the
+ * Outpost compound. Four levels of soldier density (sentry → small
+ * group → larger group → packed). Re-extracted Stage 1.9 v3 with
+ * BOTH the pink iso-floor `(234, 63, 247)` AND the in-game caption
+ * black `(0, 0, 0)` keyed transparent so the cropped sprites are
+ * just the soldier silhouettes. Each layers over GROUNDSPRITE_
+ * CLEARED via a building entry.
+ *
+ * Anchor formula: standard Auz `xrel = -(w//2) - 1`,
+ * `yrel = -(h - 32) - 1`, plus `+16` on yrel per the user's
+ * "move down by half a tile" tuning request (Stage 1.9 v3).
+ * Without the +16 the tight crop sits at the top of the tile
+ * diamond — fine for a tall building, too high for a flat
+ * marching column. */
+/* Per-level tuning (Stage 1.9 v6):
+ *   lvl1: y -12 from canonical (final yrel = -3)
+ *   lvl2: y -8, x -3 (final -21, -2)
+ *   lvl3: y -8, x -3 (final -23, -4)
+ *   lvl4: y -3, x -1 (final -25, -3)
+ * Each cascade tile shows a different troop density so they need
+ * different anchor offsets to land cleanly on the SW edge tiles. */
+spriteset (spr_auz_troops_lvl1,
+            "sprites/auz_troops_lvl1.png") {
+    [0, 0, 33, 22, -18, 1]
+}
+spriteset (spr_auz_troops_lvl2,
+            "sprites/auz_troops_lvl2.png") {
+    [0, 0, 39, 25, -18, 1]
+}
+spriteset (spr_auz_troops_lvl3,
+            "sprites/auz_troops_lvl3.png") {
+    [0, 0, 43, 27, -24, -2]
+}
+spriteset (spr_auz_troops_lvl4,
+            "sprites/auz_troops_lvl4.png") {
+    [0, 0, 51, 31, -24, -2]
+}
+
+/* ── FIRS Body Plant sprites (Stage 1.8 Phase 4, #76) ─────────
+ *
+ * Source: andythenorth/firs body_plant.png (GPLv2). FIRS sprites
+ * use OpenTTD's standard 8bpp palette with index 0 as transparent
+ * — no WHITE flag needed (we'd only need that for tower-style
+ * post-light overlays).
+ *
+ * v2 (Stage 1.8 playtest revision): all SIX FIRS spritesets, used
+ * in a faithful 3×6 layout matching `body_plant_industry_layout_1`
+ * in FIRS's `src/industries/body_plant.py`. The earlier 2×2 layout
+ * only used four sprites — manual playtest flagged the result as
+ * "doesn't look like the body shop." This pass reproduces FIRS's
+ * actual industry footprint, tile for tile.
+ *
+ * FIRS spriteset → local name (and FIRS pixel coords):
+ *   _1 → spr_firs_bp_1  : tall building view A     ( 10, 60, 64, 70, -31, -35)
+ *   _2 → spr_firs_bp_2  : tall warehouse blue roof ( 80, 60, 64, 70, -31, -35)
+ *   _3 → spr_firs_bp_3  : low brick building       (150, 60, 64, 51, -31, -20)
+ *   _4 → spr_firs_bp_4  : chimney building         (220, 60, 64, 51, -31, -23)
+ *   _5 → spr_firs_bp_5  : long red structure       (290, 60, 64, 51, -31, -20)
+ *   _6 → spr_firs_bp_6  : low drums / storage      (360, 60, 64, 31, -31,   0)
+ *
+ * FIRS attribution in mod/newgrf/LICENSES.md. */
+spriteset (spr_firs_bp_1, "sprites/firs_bodyplant.png") {
+    [ 10, 60, 64, 70, -31, -35]
+}
+spriteset (spr_firs_bp_2, "sprites/firs_bodyplant.png") {
+    [ 80, 60, 64, 70, -31, -35]
+}
+spriteset (spr_firs_bp_3, "sprites/firs_bodyplant.png") {
+    [150, 60, 64, 51, -31, -20]
+}
+spriteset (spr_firs_bp_4, "sprites/firs_bodyplant.png") {
+    [220, 60, 64, 51, -31, -23]
+}
+spriteset (spr_firs_bp_5, "sprites/firs_bodyplant.png") {
+    [290, 60, 64, 51, -31, -20]
+}
+spriteset (spr_firs_bp_6, "sprites/firs_bodyplant.png") {
+    [360, 60, 64, 31, -31,   0]
+}
+
+/* Snow-roof variants — identical coordinates on the snow PNG. */
+spriteset (spr_firs_bp_1_snow, "sprites/firs_bodyplant_snow.png") {
+    [ 10, 60, 64, 70, -31, -35]
+}
+spriteset (spr_firs_bp_2_snow, "sprites/firs_bodyplant_snow.png") {
+    [ 80, 60, 64, 70, -31, -35]
+}
+spriteset (spr_firs_bp_3_snow, "sprites/firs_bodyplant_snow.png") {
+    [150, 60, 64, 51, -31, -20]
+}
+spriteset (spr_firs_bp_4_snow, "sprites/firs_bodyplant_snow.png") {
+    [220, 60, 64, 51, -31, -23]
+}
+spriteset (spr_firs_bp_5_snow, "sprites/firs_bodyplant_snow.png") {
+    [290, 60, 64, 51, -31, -20]
+}
+spriteset (spr_firs_bp_6_snow, "sprites/firs_bodyplant_snow.png") {
+    [360, 60, 64, 31, -31,   0]
+}
+
 /* ── Tower (centre tile) ──────────────────────────────────────
  *
  * The tower's roof uses CC1 palette indices. The spritelayout
@@ -261,14 +648,18 @@ spritelayout sl_outpost_scaffold {
     ground { sprite: GROUNDSPRITE_CLEARED; }
 }
 
+/* Stage 1.8 — centre tower now uses the Auz Military guard-tower
+ * sprite (Guard_Tower_1.png — wooden lattice with green-roof watch
+ * booth). Replaces the earlier radar swap. Lost 2CC company-colour
+ * tinting (Auz sprite is fixed-palette); accepted per playtest
+ * direction. Building bounding box widened to fit the ~412 px tall
+ * Auz silhouette over one tile. */
 spritelayout sl_outpost_tower {
     ground { sprite: GROUNDSPRITE_CLEARED; }
     building {
-        sprite:         spr_tower;
-        recolour_mode:  RECOLOUR_REMAP;
-        palette:        LOAD_TEMP(0x40);
-        xoffset:        2;  yoffset: 2;  zoffset: 0;
-        xextent:        12; yextent: 12; zextent: 56;
+        sprite:  spr_auz_tower_short;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 50;
     }
 }
 
@@ -314,180 +705,239 @@ spritelayout sl_supply_empty {
     ground { sprite: GROUNDSPRITE_CLEARED; }
 }
 
-spritelayout sl_supply_crates {
+/* ── Stage 1.9 Phase 4b — Outpost perimeter rewrite ────────────
+ *
+ * The Stage 1.8 4-way random-rotation pattern (crates / pallets /
+ * hut / shed, with hut slot repurposed for Troops) is replaced with
+ * a deterministic position-driven dispatch. Three zones on the 3×3
+ * compound:
+ *
+ *     (0,0) shed   (1,0) shed   (2,0) shed     — north edge, MATE
+ *     (0,1) crates  (1,1) tower (2,1) pallets  — middle row, MATE
+ *     (0,2) troops (1,2) troops (2,2) troops   — SW edge, TRPS
+ *
+ *   Sheds + middle-row ground tiles share the per-tile rank scheme
+ *   `MATE >= rank * 200` against the 1000-unit cap. Ranks 1..5 are
+ *   assigned left-to-right / back-to-front so the compound drains
+ *   "from the front" as Materiel is consumed: the back-row sheds
+ *   stay full longest, then the W ground, then the E ground.
+ *
+ *   The SW-edge troops tiles use a 4-level sprite ladder (lvl1..4
+ *   extracted from Auz Military) keyed on `incoming_cargo_waiting(
+ *   "TRPS")`. The three tiles fill in cascade:
+ *     tile (0,2) — level = clamp(troops / 100, 0, 4)
+ *     tile (1,2) — level = clamp((troops - 400) / 100, 0, 4)
+ *     tile (2,2) — level = clamp((troops - 800) / 100, 0, 4)
+ *   At 1200 troops all three are at lvl4; the display saturates
+ *   from 1200..1600+ at "all max".
+ *
+ * Temp register layout (perimeter chain only):
+ *   0x40 — tower CC palette (set by sw_set_palette, used by tower)
+ *   0x43 — per-tile MATE rank 1..5 (sheds + ground)
+ *   0x46 — per-tile troops index 0..2 (SW edge cascade position)
+ *   0x47 — per-tile troops level 0..4 (sprite ladder output)
+ */
+
+/* MATE shed sprites (Stage 1.8 captures) — three states: empty,
+ * full-of-crates, full-of-Materiel-barrels. Same Auz sheds the
+ * Barracks back row uses, so player learns one visual vocabulary. */
+spritelayout sl_shed_full_crates {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_crates_right_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+spritelayout sl_shed_full_materiel {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_barrels_right_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+spritelayout sl_shed_empty {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_empty_right_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+
+/* Ground-stockpile sprites — procedural crates / pallets on bare
+ * earth. Used for the W and E middle-row tiles to contrast visually
+ * with the covered Auz sheds along the back. */
+spritelayout sl_ground_crates {
     ground { sprite: GROUNDSPRITE_CLEARED; }
     building {
         sprite:  spr_crates;
-        xoffset: 2;  yoffset: 2;  zoffset: 0;
-        xextent: 12; yextent: 12; zextent: 16;
+        xoffset: 4; yoffset: 4; zoffset: 0;
+        xextent: 8; yextent: 8; zextent: 12;
     }
 }
-
-spritelayout sl_supply_pallets {
+spritelayout sl_ground_pallets {
     ground { sprite: GROUNDSPRITE_CLEARED; }
     building {
-        sprite:  spr_pallets;
-        xoffset: 4;  yoffset: 4;  zoffset: 0;
-        xextent: 8;  yextent: 8;  zextent: 12;
+        sprite:  spr_crates;
+        xoffset: 4; yoffset: 4; zoffset: 0;
+        xextent: 8; yextent: 8; zextent: 12;
     }
 }
 
-spritelayout sl_supply_hut_full {
+/* Troops sprite ladder — five spritelayouts: empty (no soldiers) +
+ * one per level 1..4. */
+spritelayout sl_troops_empty {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+}
+spritelayout sl_troops_lvl1 {
     ground { sprite: GROUNDSPRITE_CLEARED; }
     building {
-        sprite:  spr_hut_full;
-        xoffset: 1;  yoffset: 1;  zoffset: 0;
-        xextent: 14; yextent: 14; zextent: 24;
+        sprite:  spr_auz_troops_lvl1;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
     }
 }
-
-spritelayout sl_supply_hut_empty {
+spritelayout sl_troops_lvl2 {
     ground { sprite: GROUNDSPRITE_CLEARED; }
     building {
-        sprite:  spr_hut_empty;
-        xoffset: 1;  yoffset: 1;  zoffset: 0;
-        xextent: 14; yextent: 14; zextent: 24;
+        sprite:  spr_auz_troops_lvl2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+spritelayout sl_troops_lvl3 {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_troops_lvl3;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+spritelayout sl_troops_lvl4 {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_troops_lvl4;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
     }
 }
 
-/* State switches — Stage 1.2 Phase 3 per-tile outside-in depletion.
+/* ─── MATE leaf: shared empty/full gate + per-position chains ───
  *
- * Each perimeter tile carries a "drain rank" 1..8 (computed in the
- * sw_compute_tile_rank chain below and stored in temp 0x43). The
- * tile shows the FULL sprite while MATE stockpile is at or above
- * `rank * 125` — i.e. each rank-step is 12.5% of the 1000-unit cap.
- * As stockpile drains, higher-ranked tiles flip to empty first.
- *
- * At stockpile = 1000 (cap) every rank passes → 8 tiles full.
- * At stockpile =  125            only ranks 1 pass → 1 tile full.
- * At stockpile =    0            no ranks pass    → 0 tiles full.
- *
- * Per-industry rotation (random_bits) shuffles which physical tile
- * has which rank, so two Outposts on the same map drain in different
- * spatial patterns.
- *
- * Threshold formula `LOAD_TEMP(0x43) * 125` is hardcoded against
- * cap=1000. If Config.defense_cap_units changes, this constant
- * MUST change too (see comment block above `produce_outpost_arrival`).
+ * Five MATE-display tiles total: three north-edge sheds (ranks
+ * 1..3 → full at MATE ≥ 200/400/600) plus two middle-row ground
+ * stockpiles (ranks 4/5 → full at MATE ≥ 800/1000). All five share
+ * the same `incoming_cargo_waiting("MATE") >= rank * 200` gate.
+ * Threshold constant 200 = 1000 cap / 5 tiles.
  */
-switch (FEAT_INDUSTRYTILES, PARENT, sw_crates_state,
-        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 125) {
+
+/* Shed-full variant pick (crates vs Materiel) by tile parity so
+ * the back row reads as a mix rather than three identical buildings. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_shed_full_pick,
+        relative_x % 2) {
+    0: sl_shed_full_crates;
+    1: sl_shed_full_materiel;
+}
+
+/* Sheds: empty vs full-pick by MATE >= rank * 200. */
+switch (FEAT_INDUSTRYTILES, PARENT, sw_shed_state,
+        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 200) {
+    0: sl_shed_empty;
+    sw_shed_full_pick;
+}
+
+/* Ground pick (W tile is crates, E tile is pallets). */
+switch (FEAT_INDUSTRYTILES, SELF, sw_ground_full_pick,
+        relative_x) {
+    0: sl_ground_crates;
+    sl_ground_pallets;
+}
+
+/* Ground: empty vs full-pick by MATE >= rank * 200. */
+switch (FEAT_INDUSTRYTILES, PARENT, sw_ground_state,
+        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 200) {
     0: sl_supply_empty;
-    sl_supply_crates;
-}
-switch (FEAT_INDUSTRYTILES, PARENT, sw_pallets_state,
-        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 125) {
-    0: sl_supply_empty;
-    sl_supply_pallets;
-}
-switch (FEAT_INDUSTRYTILES, PARENT, sw_hut_state,
-        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 125) {
-    0: sl_supply_hut_empty;
-    sl_supply_hut_full;
+    sw_ground_full_pick;
 }
 
-/* Sprite-type pick — deterministic by tile position + per-industry
- * rotation, NOT a random_switch.
+/* North-edge shed rank (1..3 by relative_x ∈ {0,1,2}). */
+switch (FEAT_INDUSTRYTILES, SELF, sw_north_shed_rank,
+        STORE_TEMP(relative_x + 1, 0x43)) {
+    sw_shed_state;
+}
+
+/* Middle-row ground rank: W (relative_x=0) = 4, E (relative_x=2) = 5.
+ * The centre tile (relative_x=1) is the tower and never enters this
+ * chain — its dispatch path is the separate `outpost_tile` item. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_middle_ground_rank,
+        STORE_TEMP((relative_x == 0) ? 4 : 5, 0x43)) {
+    sw_ground_state;
+}
+
+/* ─── Troops leaf: cascade-fill 4-level ladder on 3 SW tiles ───
  *
- * Plain random_switch with 1/3 weight per sprite type gave a ~4%
- * chance of an Outpost spawning with ZERO of any one type and an
- * ~11% chance of missing at least one type — enough that the user
- * actually hit it.
+ * Per-tile share of the global TRPS waiting buffer:
+ *     share = max(0, troops - 400 * tile_idx)
+ *     level = clamp(share / 100, 0, 4)
  *
- * Instead: each tile's (relative_x, relative_y) position within the
- * 3×3 maps to a fixed type via `(y * 3 + x + rotation) % 3`, where
- * `rotation` comes from the industry's random_bits (PARENT scope,
- * stable per-industry). The 8 perimeter positions hash to the three
- * outcomes in counts (3, 2, 3) — every Outpost is guaranteed to
- * have at least 2 of every type. Per-industry variety comes from
- * the rotation cycling the three types around the 8 positions.
- *
- * Step 1: SELF-scope switch reads the tile's relative position
- * within the 3×3 layout, combines it with the rotation that was
- * pre-loaded into temp register 0x42 by sw_load_industry_rotation
- * (below — defined later because NML resolves the graphics-callback
- * entry switch last, but the inner switch must be declared first).
+ * tile_idx ∈ {0, 1, 2} taken from relative_x along the SW edge
+ * (all three tiles share relative_y = 2 — the dispatch is what
+ * routes them into this chain in the first place).
  */
-switch (FEAT_INDUSTRYTILES, SELF, sw_pick_supply_by_pos,
-        (relative_y * 3 + relative_x + LOAD_TEMP(0x42)) % 3) {
-    0: sw_crates_state;
-    1: sw_pallets_state;
-    2: sw_hut_state;
+switch (FEAT_INDUSTRYTILES, SELF, sw_troops_pick,
+        LOAD_TEMP(0x47)) {
+    0: sl_troops_empty;
+    1: sl_troops_lvl1;
+    2: sl_troops_lvl2;
+    3: sl_troops_lvl3;
+    sl_troops_lvl4;
 }
 
-/* ── Switch chain for per-tile rank (Stage 1.2 Phase 3) ─────────
- *
- * Temp register layout (NewGRF action 2 registers):
- *   0x40 — tower CC palette (set by sw_set_palette, used by tower)
- *   0x42 — sprite-type rotation (random_bits % 3)
- *   0x43 — per-tile drain rank 1..8 (final output of this chain)
- *   0x44 — tile-rank rotation (random_bits / 8 % 8), independent
- *          of 0x42 so the spatial layout of "which tiles drain
- *          first" varies separately from "which tile is which
- *          sprite type"
- *   0x45 — perimeter index 0..7 for this tile, mapping 3×3 grid
- *          position to a flat 0..7 perimeter index (skipping the
- *          centre tower)
- *
- * Resolution order:
- *   default → sw_load_industry_rotation (PARENT) sets 0x42
- *           → sw_load_tile_rank_rotation (PARENT) sets 0x44
- *           → sw_compute_perimeter_index (SELF)  sets 0x45
- *           → sw_compute_tile_rank       (SELF)  sets 0x43
- *           → sw_pick_supply_by_pos      (SELF)  picks sprite type
- *           → sw_*_state                 (PARENT) gates on
- *                  incoming_cargo_waiting(MATE) >= 0x43 * 125
- */
-
-/* Compute final rank 1..8 = ((perimeter_index + rotation) mod 8) + 1.
- * Stored in 0x43, then hand off to sprite-type pick. */
-switch (FEAT_INDUSTRYTILES, SELF, sw_compute_tile_rank,
-        STORE_TEMP(((LOAD_TEMP(0x45) + LOAD_TEMP(0x44)) % 8) + 1, 0x43)) {
-    sw_pick_supply_by_pos;
-}
-
-/* Map (relative_x, relative_y) ∈ {0..2}² to a flat perimeter index
- * 0..7 by skipping the centre tile (1,1) — y*3+x == 4. For the
- * centre tile itself the resulting value is don't-care; the centre
- * uses a different render path (sw_set_palette → tower spritelayout)
- * and never enters this chain. */
-switch (FEAT_INDUSTRYTILES, SELF, sw_compute_perimeter_index,
+/* PARENT scope so incoming_cargo_waiting is visible. Computes the
+ * level (0..4) for this tile and stores it in 0x47, then hands off
+ * to the sprite-picker. Long ternary chain because NML has no
+ * clamp / max / min on expressions inside STORE_TEMP. */
+switch (FEAT_INDUSTRYTILES, PARENT, sw_troops_level,
         STORE_TEMP(
-            ((relative_y * 3 + relative_x) < 4)
-                ? (relative_y * 3 + relative_x)
-                : (relative_y * 3 + relative_x - 1),
-            0x45
-        )) {
-    sw_compute_tile_rank;
+            ((incoming_cargo_waiting("TRPS") - 400 * LOAD_TEMP(0x46)) <= 0)
+                ? 0
+                : (((incoming_cargo_waiting("TRPS") - 400 * LOAD_TEMP(0x46)) / 100) > 4
+                       ? 4
+                       : ((incoming_cargo_waiting("TRPS") - 400 * LOAD_TEMP(0x46)) / 100)),
+            0x47)) {
+    sw_troops_pick;
 }
 
-/* Step 3: load the tile-rank rotation from a different bit-range of
- * the industry's random_bits, so spatial drain order is independent
- * of sprite-type rotation. */
-switch (FEAT_INDUSTRYTILES, PARENT, sw_load_tile_rank_rotation,
-        STORE_TEMP((random_bits / 8) % 8, 0x44)) {
-    sw_compute_perimeter_index;
+/* Set per-tile cascade index (0..2) from position on the SW edge. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_troops_idx,
+        STORE_TEMP(relative_x, 0x46)) {
+    sw_troops_level;
 }
 
-/* Step 2 (graphics callback entry): PARENT-scope switch loads
- * `random_bits % 3` into temp register 0x42 and hands off to the
- * rank-computation chain (which eventually reaches sw_pick_supply_
- * by_pos above). Register 0x42 is kept separate from 0x40 (used
- * for the tower's CC palette). */
-switch (FEAT_INDUSTRYTILES, PARENT, sw_load_industry_rotation,
-        STORE_TEMP(random_bits % 3, 0x42)) {
-    sw_load_tile_rank_rotation;
+/* ─── Top-level perimeter dispatch by row ───
+ *
+ *   y=0 → north edge → sheds
+ *   y=1 → middle row → ground (centre x=1 never enters this chain)
+ *   y=2 → SW edge    → troops
+ */
+switch (FEAT_INDUSTRYTILES, SELF, sw_perimeter_dispatch,
+        relative_y) {
+    0: sw_north_shed_rank;
+    1: sw_middle_ground_rank;
+    2: sw_troops_idx;
+    sw_north_shed_rank;
 }
 
-/* Build gate for the 8 perimeter supply tiles: scaffolding for
- * construction states 0–2, operational stockpile state machine
- * (sw_load_industry_rotation → … → sw_pick_supply_by_pos) from
+/* Build gate for the 8 perimeter tiles. Scaffolding during
+ * construction states 0–2, then dispatches by position from
  * state 3. */
 switch (FEAT_INDUSTRYTILES, SELF, sw_supply_build_gate, construction_state) {
     0: sl_outpost_scaffold;
     1: sl_outpost_scaffold;
     2: sl_outpost_scaffold;
-    sw_load_industry_rotation;
+    sw_perimeter_dispatch;
 }
 
 item (FEAT_INDUSTRYTILES, outpost_supply_tile) {
@@ -823,6 +1273,28 @@ switch (FEAT_INDUSTRIES, SELF, sw_outpost_more_text,
     return string(STR_OUTPOST_MORE_TEXT_INACTIVE);
 }
 
+/* Cargo-suffix callback (CBID 0x37) — suppress the engine's per-cargo
+ * "X units of <cargo> waiting" line for accepted inputs, leaving just
+ * the cargo name in the industry window. Without this, the FIRST three
+ * input slots (legacy 3-slot behaviour, see industry_gui.cpp
+ * GetAllCargoSuffixes) default to CargoSuffixDisplay::Amount and show
+ * "0 units of coal waiting" etc., while slots 4+ already default to
+ * None (just the name) — producing the inconsistent display the
+ * manual playtest flagged.
+ *
+ * GRF version 8+ accepts callback result 0x401 = CargoSuffixDisplay::None
+ * (industry_gui.cpp lines 123-125). Returning it for every slot makes
+ * all accepted cargoes render as the bare name, matching the
+ * authoritative "more text" lines (STR_MUNI_MORE_TEXT,
+ * STR_BARRACKS_MORE_TEXT) for the conversion/reserve readouts.
+ *
+ * Shared switch reused by Outpost (Stage 1.8), Munitions Works,
+ * [TEST] All Supplies, and Barracks. Hoisted ahead of Outpost def
+ * so the forward-reference in its graphics block resolves. */
+switch (FEAT_INDUSTRIES, SELF, sw_no_cargo_suffix, 1) {
+    return 0x401;
+}
+
 item (FEAT_INDUSTRIES, outpost) {
     property {
         substitute:           INDUSTRYTYPE_TEMPERATE_FACTORY;
@@ -864,6 +1336,11 @@ item (FEAT_INDUSTRIES, outpost) {
         produce_256_ticks:     sw_outpost_periodic;
         location_check:        outpost_location_ok;
         extra_text_industry:   sw_outpost_more_text;
+        /* Strip "X units of <cargo> waiting" suffix on the accepted-
+         * cargo lines (Stage 1.8 — playtest feedback). Same shared
+         * callback the Munitions Works, [TEST] All Supplies, and
+         * Barracks already use. */
+        cargo_subtype_display: sw_no_cargo_suffix;
     }
 }
 
@@ -919,10 +1396,6 @@ produce (produce_munitions,
     0
 )
 
-switch (FEAT_INDUSTRIES, SELF, mil_supply_location_ok, 1) {
-    return CB_RESULT_LOCATION_ALLOW;
-}
-
 /* Industry-window text: conversion ratios per input group. Reads the
  * three ratio parameters into the engine more-text register stack
  * (0x100+), consumed by the {COMMA} args in STR_MUNI_MORE_TEXT. */
@@ -935,39 +1408,153 @@ switch (FEAT_INDUSTRIES, SELF, sw_muni_more_text,
     return string(STR_MUNI_MORE_TEXT);
 }
 
-/* Cargo-suffix callback (CBID 0x37) — suppress the engine's per-cargo
- * "X units of <cargo> waiting" line for accepted inputs, leaving just
- * the cargo name in the industry window. Without this, the FIRST three
- * input slots (legacy 3-slot behaviour, see industry_gui.cpp
- * GetAllCargoSuffixes) default to CargoSuffixDisplay::Amount and show
- * "0 units of coal waiting" etc., while slots 4+ already default to
- * None (just the name) — producing the inconsistent display the
- * manual playtest flagged.
+
+/* Munitions Works tiles — accept ALL eight inputs. Station acceptance
+ * is derived from the industry's tiles, so the bare substitute Factory
+ * tiles (which accept only grain/livestock/steel) were the reason
+ * deliveries of coal/oil/etc. were rejected. The custom tile fixes
+ * that.
  *
- * GRF version 8+ accepts callback result 0x401 = CargoSuffixDisplay::None
- * (industry_gui.cpp lines 123-125). Returning it for every slot makes
- * all accepted cargoes render as the bare name, matching the
- * authoritative "more text" lines (STR_MUNI_MORE_TEXT,
- * STR_BARRACKS_MORE_TEXT) for the conversion/reserve readouts.
+ * v2 (Stage 1.8 playtest revision): 3×6 footprint matching FIRS's
+ * `body_plant_industry_layout_1` exactly. Six distinct
+ * spritelayouts cover the six FIRS sprite types — one per FIRS
+ * spriteset. A single 18-position dispatch switch per climate
+ * branch (normal / snow) maps (relative_x, relative_y) → layout.
  *
- * Shared switch reused by both the Munitions Works and the Barracks. */
-switch (FEAT_INDUSTRIES, SELF, sw_no_cargo_suffix, 1) {
-    return 0x401;
+ * FIRS body_plant_industry_layout_1 grid (X across, Y down):
+ *
+ *        x=0  x=1  x=2
+ *   y=0   3    3    3
+ *   y=1   3    3    1
+ *   y=2   3    3    2
+ *   y=3   3    3    1
+ *   y=4   6    6    2
+ *   y=5   4    5    6
+ *
+ * Building bounding boxes: 16×16×{16|32|48|64} as per the sprite
+ * height (≈8 px per height level). */
+spritelayout sl_muniworks_1 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_firs_bp_1; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 64; }
+}
+spritelayout sl_muniworks_2 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_firs_bp_2; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 64; }
+}
+spritelayout sl_muniworks_3 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_firs_bp_3; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 32; }
+}
+spritelayout sl_muniworks_4 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_firs_bp_4; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+spritelayout sl_muniworks_5 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_firs_bp_5; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 32; }
+}
+spritelayout sl_muniworks_6 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_firs_bp_6; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
 }
 
-/* Munitions Works tile — accepts ALL eight inputs. Station acceptance
- * is derived from the industry's TILES, so the bare substitute Factory
- * tiles (which accept only grain/livestock/steel) were the reason
- * deliveries of coal/oil/etc. were rejected. This custom tile fixes
- * that; placeholder crates visual (real art = Stage 5). */
-spritelayout sl_muniworks {
-    ground   { sprite: GROUNDSPRITE_CLEARED; }
-    building {
-        sprite:  spr_crates;
-        xoffset: 2;  yoffset: 2;  zoffset: 0;
-        xextent: 12; yextent: 12; zextent: 16;
-    }
+/* Snow-roof equivalents — bounding boxes match the non-snow layouts;
+ * only the sprite pixels and ground sprite differ. */
+spritelayout sl_muniworks_1_snow {
+    ground   { sprite: GROUNDSPRITE_SNOW; }
+    building { sprite: spr_firs_bp_1_snow; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 64; }
 }
+spritelayout sl_muniworks_2_snow {
+    ground   { sprite: GROUNDSPRITE_SNOW; }
+    building { sprite: spr_firs_bp_2_snow; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 64; }
+}
+spritelayout sl_muniworks_3_snow {
+    ground   { sprite: GROUNDSPRITE_SNOW; }
+    building { sprite: spr_firs_bp_3_snow; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 32; }
+}
+spritelayout sl_muniworks_4_snow {
+    ground   { sprite: GROUNDSPRITE_SNOW; }
+    building { sprite: spr_firs_bp_4_snow; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+spritelayout sl_muniworks_5_snow {
+    ground   { sprite: GROUNDSPRITE_SNOW; }
+    building { sprite: spr_firs_bp_5_snow; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 32; }
+}
+spritelayout sl_muniworks_6_snow {
+    ground   { sprite: GROUNDSPRITE_SNOW; }
+    building { sprite: spr_firs_bp_6_snow; xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+
+/* 18-position dispatch — non-snow variant. Index = relative_y * 3 +
+ * relative_x. FIRS body_plant_industry_layout_1 mapping. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_muniworks_dispatch_normal,
+        relative_y * 3 + relative_x) {
+    0:  sl_muniworks_3;   /* (0,0) */
+    1:  sl_muniworks_3;   /* (1,0) */
+    2:  sl_muniworks_3;   /* (2,0) */
+    3:  sl_muniworks_3;   /* (0,1) */
+    4:  sl_muniworks_3;   /* (1,1) */
+    5:  sl_muniworks_1;   /* (2,1) */
+    6:  sl_muniworks_3;   /* (0,2) */
+    7:  sl_muniworks_3;   /* (1,2) */
+    8:  sl_muniworks_2;   /* (2,2) */
+    9:  sl_muniworks_3;   /* (0,3) */
+    10: sl_muniworks_3;   /* (1,3) */
+    11: sl_muniworks_1;   /* (2,3) */
+    12: sl_muniworks_6;   /* (0,4) */
+    13: sl_muniworks_6;   /* (1,4) */
+    14: sl_muniworks_2;   /* (2,4) */
+    15: sl_muniworks_4;   /* (0,5) */
+    16: sl_muniworks_5;   /* (1,5) */
+    17: sl_muniworks_6;   /* (2,5) */
+    sl_muniworks_3;       /* fallback */
+}
+
+/* 18-position dispatch — snow variant. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_muniworks_dispatch_snow,
+        relative_y * 3 + relative_x) {
+    0:  sl_muniworks_3_snow;
+    1:  sl_muniworks_3_snow;
+    2:  sl_muniworks_3_snow;
+    3:  sl_muniworks_3_snow;
+    4:  sl_muniworks_3_snow;
+    5:  sl_muniworks_1_snow;
+    6:  sl_muniworks_3_snow;
+    7:  sl_muniworks_3_snow;
+    8:  sl_muniworks_2_snow;
+    9:  sl_muniworks_3_snow;
+    10: sl_muniworks_3_snow;
+    11: sl_muniworks_1_snow;
+    12: sl_muniworks_6_snow;
+    13: sl_muniworks_6_snow;
+    14: sl_muniworks_2_snow;
+    15: sl_muniworks_4_snow;
+    16: sl_muniworks_5_snow;
+    17: sl_muniworks_6_snow;
+    sl_muniworks_3_snow;
+}
+
+/* Outer dispatch: pick the snow chain when this tile is snowed,
+ * otherwise the normal chain. Per-tile `terrain_type` (var 0x42)
+ * follows the snowline live. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_muniworks_dispatch,
+        terrain_type) {
+    TILETYPE_SNOW: sw_muniworks_dispatch_snow;
+    sw_muniworks_dispatch_normal;
+}
+
 item (FEAT_INDUSTRYTILES, muniworks_tile) {
     property {
         substitute:      0x07;
@@ -975,13 +1562,18 @@ item (FEAT_INDUSTRYTILES, muniworks_tile) {
                           [LVST, 8], [WOOD, 8], [GOOD, 8], [STEL, 8],
                           [VALU, 8]];
     }
-    graphics { default: sl_muniworks; }
+    graphics { default: sw_muniworks_dispatch; }
 }
+
+/* 3×6 footprint — every cell uses muniworks_tile; the dispatch
+ * switch above renders the FIRS-canonical layout. */
 tilelayout muniworks_layout {
-    0, 0: muniworks_tile;
-    1, 0: muniworks_tile;
-    0, 1: muniworks_tile;
-    1, 1: muniworks_tile;
+    0, 0: muniworks_tile;  1, 0: muniworks_tile;  2, 0: muniworks_tile;
+    0, 1: muniworks_tile;  1, 1: muniworks_tile;  2, 1: muniworks_tile;
+    0, 2: muniworks_tile;  1, 2: muniworks_tile;  2, 2: muniworks_tile;
+    0, 3: muniworks_tile;  1, 3: muniworks_tile;  2, 3: muniworks_tile;
+    0, 4: muniworks_tile;  1, 4: muniworks_tile;  2, 4: muniworks_tile;
+    0, 5: muniworks_tile;  1, 5: muniworks_tile;  2, 5: muniworks_tile;
 }
 
 item (FEAT_INDUSTRIES, military_supplies_plant) {
@@ -1032,7 +1624,8 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
 
     graphics {
         produce_cargo_arrival: produce_munitions;
-        location_check:        mil_supply_location_ok;
+        /* No location_check — engine default is "allow", matching
+         * the trivial CB_RESULT_LOCATION_ALLOW we used to return. */
         extra_text_industry:   sw_muni_more_text;
         cargo_subtype_display: sw_no_cargo_suffix;
     }
@@ -1040,184 +1633,66 @@ item (FEAT_INDUSTRIES, military_supplies_plant) {
 
 
 /* ════════════════════════════════════════════════════════════════
- * TEST INDUSTRY — REMOVE BEFORE SHIPPING
+ * TEST INDUSTRIES
  *
- * "[TEST] MATE Cheat Plant" exists purely to support Stage 1.2
- * Phase 5 playtest. Substitutes the vanilla Steel Mill for its
- * sprite + footprint. Produces an absurd amount of Military
- * Supplies per tick so the player can saturate an Outpost's cap
- * in days rather than months, without having to set up a real
- * production chain.
+ * [TEST] Materiel Cheat Plant + [TEST] Troops Cheat Plant — REMOVED
+ * (Stage 1.8 cleanup, 2026-05-30). Both produced single cargoes for
+ * early Stage 1.2 / 1.4 playtest; the [TEST] All Supplies plant
+ * below now emits BOTH MATE and TRPS in the same 12-cargo dump, so
+ * the dedicated single-cargo plants are redundant.
  *
- * Funding behaviour:
- *   - prob_in_game: 1 → appears in the "Fund new industry" list.
- *   - prob_map_gen: 0 → never spawns at world-gen.
- *   - fund_cost_multiplier: 0 → free to place.
- *
- * The companion GS sets `construction.raw_industry_construction`
- * to 2 at startup so the player can actually fund raw industries
- * by picking a tile — that game-setting toggle is what makes the
- * cheat plant placeable. Without it, the funding dialog hides
- * raw industries entirely.
- *
- * Remove this entire block + its english.lng strings + the GS
- * setting toggle when Stage 1.2 is done.
- * ════════════════════════════════════════════════════════════════
- */
-
-produce (produce_test_mate_plant,
-    [],
-    [MATE: 500;],         /* 500 MATE per produce_256_ticks fire
-                             ≈ 4000/month — saturates a 1000-cap
-                             Outpost in roughly two game days. */
-    0
-)
-
-switch (FEAT_INDUSTRIES, SELF, test_mate_plant_location_ok, 1) {
-    return CB_RESULT_LOCATION_ALLOW;
-}
-
-item (FEAT_INDUSTRIES, test_mate_cheat_plant) {
-    property {
-        substitute:           INDUSTRYTYPE_STEEL_MILL;
-        name:                 string(STR_IND_TEST_MATE_PLANT);
-        nearby_station_name:  string(STR_STATION_TEST_MATE);
-
-        cargo_types: [
-            produce_cargo("MATE", 255),    /* property is a byte
-                                              max 255; produce
-                                              callback emits 500 */
-        ];
-
-        /* EXTRACTIVE, not PROCESSING. A processing industry only
-         * produces when fed input cargo; with no input the periodic
-         * production handler never adds output and produce_256_ticks
-         * has nothing to emit. EXTRACTIVE = coal-mine behaviour:
-         * engine runs periodic production from nothing on a timer.
-         * Steel Mill sprite/footprint still come from `substitute`
-         * (graphics are independent of life_type). */
-        life_type:            IND_LIFE_TYPE_EXTRACTIVE;
-
-        prob_in_game:         0;   /* Stage 1.6: dev cheat plant — never spawn in-game */
-        prob_map_gen:         0;
-        fund_cost_multiplier: 0;
-
-        map_colour:           194;    /* bright red — visually loud
-                                         on the minimap so it's
-                                         obvious this is the test
-                                         cheat plant */
-
-        conflicting_ind_types: [];
-    }
-
-    graphics {
-        produce_256_ticks: produce_test_mate_plant;
-        location_check:    test_mate_plant_location_ok;
-    }
-}
-/* [TEST] Troops Cheat Plant — Stage 1.4 offense playtest. Emits an
- * absurd amount of Troops (TRPS) per fire so the player can deliver
- * large monthly Troops totals to an Outpost without a real chain.
- * Same funding behaviour as the Materiel cheat plant. Remove with
- * the rest of the test harness (backlog #64). */
-produce (produce_test_trps_plant,
-    [],
-    [TRPS: 500;],
-    0
-)
-
-switch (FEAT_INDUSTRIES, SELF, test_trps_plant_location_ok, 1) {
-    return CB_RESULT_LOCATION_ALLOW;
-}
-
-item (FEAT_INDUSTRIES, test_trps_cheat_plant) {
-    property {
-        substitute:           INDUSTRYTYPE_STEEL_MILL;
-        name:                 string(STR_IND_TEST_TRPS_PLANT);
-        nearby_station_name:  string(STR_STATION_TEST_TRPS);
-
-        cargo_types: [
-            produce_cargo("TRPS", 255),
-        ];
-
-        life_type:            IND_LIFE_TYPE_EXTRACTIVE;
-
-        prob_in_game:         0;   /* Stage 1.6: dev cheat plant — never spawn in-game */
-        prob_map_gen:         0;
-        fund_cost_multiplier: 0;
-
-        map_colour:           191;    /* orange — matches TRPS */
-
-        conflicting_ind_types: [];
-    }
-
-    graphics {
-        produce_256_ticks: produce_test_trps_plant;
-        location_check:    test_trps_plant_location_ok;
-    }
-}
-
-/* [TEST] Coal Source — REMOVED (Stage 1.7 cleanup, 2026-05-29). Was a
+ * [TEST] Coal Source — REMOVED (Stage 1.7 cleanup, 2026-05-29). Was a
  * single-cargo coal producer that fed the s1.5_conversion_coal scripted
  * test; the new [TEST] All Supplies plant below produces coal (and
  * everything else) in the same envelope, so the dedicated cheat plant
  * was retired. The dependent s1.5_conversion_coal scenario was removed
  * with it. */
 
-/* [TEST] All Supplies — single-tile dev cheat plant that produces ALL
- * nine Munitions Works inputs plus Civilians (PASS) in large quantities
- * (255 per cargo per 256-tick cycle). Replaces the multiple Stage 1.5
- * cheat plants for manual playtest: one fund + one station = every cargo
- * the supply chain needs.
+/* [TEST] All Supplies — 2×2 dev cheat plant that produces ALL
+ * nine Munitions Works inputs PLUS Civilians (PASS), Materiel (MATE),
+ * and Troops (TRPS) in large quantities (255 per cargo per 256-tick
+ * cycle). One fund + one station = every cargo the supply chain needs,
+ * including the Barracks output.
  *
- * Footprint: 1×1, reusing the Outpost watch-tower sprite (spr_tower) so
- * it's visually distinct from any vanilla industry and self-evidently
- * "an Outpost-shaped thing producing stuff" on the map. Construction
- * states reuse the Outpost scaffold spritelayout. No founder-colour
- * recolour — drawn with a fixed dramatic palette so the test plant is
- * obvious at a glance.
+ * Visual: Toyland Toy Shop sprite tiles (138/139/140/141) so the
+ * cheat plant looks **deliberately out of place** in temperate /
+ * arctic / tropical games — bright cartoon toy shop in the middle of
+ * a realistic military supply chain. Stage 1.8 playtest aid.
  *
- * spec_flags = IND_FLAG_LONG_CARGO_TYPE_LISTS so the engine accepts the
- * 10-cargo produce list (legacy limit is 2 outputs). cargo_subtype_display
- * suppresses the "X units of <cargo>" suffix on the produces lines so
- * the window stays clean — same callback the Munitions Works + Barracks
- * use.
+ * spec_flags = IND_FLAG_LONG_CARGO_TYPE_LISTS so the engine accepts
+ * the 12-cargo produce list (legacy limit is 2 outputs).
+ * cargo_subtype_display suppresses the "X units of <cargo>" suffix
+ * on the produces lines so the window stays clean — same callback
+ * the Munitions Works + Barracks use.
  */
 
-/* Tile spritelayout: tower sprite with a fixed bright recolour
- * (PALETTE_CC_PINK) so it can't be confused with a live Outpost. */
-spritelayout sl_test_all_tower {
-    ground { sprite: GROUNDSPRITE_CLEARED; }
-    building {
-        sprite:         spr_tower;
-        recolour_mode:  RECOLOUR_REMAP;
-        palette:        PALETTE_CC_PINK;
-        xoffset:        2;  yoffset: 2;  zoffset: 0;
-        xextent:        12; yextent: 12; zextent: 56;
-    }
+/* Four 1×1 tile types, each substituting a different Toy Shop tile.
+ * IDs 138-141 are the four corners of Toy Shop's 2×2 footprint per
+ * `src/table/build_industry.h _tile_table_toy_shop_0`. */
+item (FEAT_INDUSTRYTILES, test_all_tile_138) {
+    property { substitute: 138; }
 }
-
-switch (FEAT_INDUSTRYTILES, SELF, sw_test_all_build_gate, construction_state) {
-    0: sl_outpost_scaffold;
-    1: sl_outpost_scaffold;
-    2: sl_outpost_scaffold;
-    sl_test_all_tower;
+item (FEAT_INDUSTRYTILES, test_all_tile_139) {
+    property { substitute: 139; }
 }
-
-item (FEAT_INDUSTRYTILES, test_all_tile) {
-    property {
-        substitute:      0x07;
-        /* No accepted_cargos — this is a pure producer. */
-    }
-    graphics { default: sw_test_all_build_gate; }
+item (FEAT_INDUSTRYTILES, test_all_tile_140) {
+    property { substitute: 140; }
+}
+item (FEAT_INDUSTRYTILES, test_all_tile_141) {
+    property { substitute: 141; }
 }
 
 tilelayout test_all_layout {
-    0, 0: test_all_tile;
+    0, 0: test_all_tile_138;
+    0, 1: test_all_tile_139;
+    1, 0: test_all_tile_140;
+    1, 1: test_all_tile_141;
 }
 
-/* Produces every Munitions Works input + Civilians, 255 per cycle each.
- * 255 × ~13 cycles/month ≈ 3300 of each cargo per month. */
+/* Produces every Munitions Works input + Civilians + Materiel + Troops,
+ * 255 per cycle each. 255 × ~13 cycles/month ≈ 3300 of each cargo per
+ * month. Stage 1.8 additions over the Stage 1.7 set: TRPS (Troops) so
+ * one cheat plant feeds the full chain end-to-end. */
 produce (produce_test_all_supplies,
     [],
     [
@@ -1231,28 +1706,22 @@ produce (produce_test_all_supplies,
         STEL: 255;
         VALU: 255;
         PASS: 255;
-        /* Stage 1.7 test-rig follow-up: also emit Materiel directly so
-         * the Barracks scripted rig (s1.7_barracks_consumption) can feed
-         * MATE without standing up a Munitions Works mid-test. The
-         * Munitions Works conversion test (s1.7_gold_conversion) is
-         * unaffected — its train carries Gold to a real MW. */
         MATE: 255;
+        TRPS: 255;
     ],
     0
 )
 
-switch (FEAT_INDUSTRIES, SELF, test_all_supplies_location_ok, 1) {
-    return CB_RESULT_LOCATION_ALLOW;
-}
+/* test_all_supplies_location_ok switch removed — engine-default allow. */
 
 item (FEAT_INDUSTRIES, test_all_supplies) {
     property {
-        substitute:           INDUSTRYTYPE_STEEL_MILL;
+        substitute:           INDUSTRYTYPE_TOY_SHOP;
         name:                 string(STR_IND_TEST_ALL_SUPPLIES);
         nearby_station_name:  string(STR_STATION_TEST_ALL_SUPPLIES);
 
         /* Spec flag bit 18 = CargoTypesUnlimited — required for the
-         * 10-cargo produce list (legacy cap is 2 outputs). */
+         * 12-cargo produce list (legacy cap is 2 outputs). */
         spec_flags:           bitmask(IND_FLAG_LONG_CARGO_TYPE_LISTS);
 
         cargo_types: [
@@ -1267,6 +1736,7 @@ item (FEAT_INDUSTRIES, test_all_supplies) {
             produce_cargo("VALU", 255),
             produce_cargo("PASS", 255),
             produce_cargo("MATE", 255),
+            produce_cargo("TRPS", 255),
         ];
 
         layouts: [test_all_layout];
@@ -1284,7 +1754,6 @@ item (FEAT_INDUSTRIES, test_all_supplies) {
 
     graphics {
         produce_256_ticks:     produce_test_all_supplies;
-        location_check:        test_all_supplies_location_ok;
         cargo_subtype_display: sw_no_cargo_suffix;
     }
 }
@@ -1314,25 +1783,101 @@ item (FEAT_INDUSTRIES, test_all_supplies) {
  * ════════════════════════════════════════════════════════════════
  */
 
-/* Grass parade ground (no building). 3981 = SPR_FLAT_GRASS_TILE. */
+/* Stage 1.8 — parade ground now shows Auz Military's marching
+ * column on grass instead of a bare ground tile. Reads as "troops
+ * are training here" at a glance. Tile underneath stays cleared
+ * ground; the building sprite is the marchers themselves. */
 spritelayout sl_barracks_parade {
     ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_troops_lvl2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
 }
+/* Stage 1.9 Phase 3 — Barracks composition was reorganised so the
+ * back row reflects Materiel stockpile at a glance, the middle row
+ * is the actual barracks, and the front row is the parade ground.
+ * The change is graphics-only; accepted cargoes + the produce
+ * callback are unchanged.
+ *
+ *   row y=0 : 4 Materiel sheds  (sw_barracks_shed_chain — state-driven)
+ *   row y=1 : 4 brick barracks  (sl_barracks_hut_a, doors facing south
+ *                                toward the front-row parade)
+ *   row y=2 : 4 parade tiles    (sl_barracks_parade, marching column)
+ *
+ * The shed row drains left-to-right: tile (0,0) fills first at
+ * MATE ≥ 200, tile (3,0) fills last at MATE ≥ 800. Cap is 1000, so
+ * at full Materiel all four sheds read "full". With Materiel = 0 the
+ * row reads "all sheds empty" — quick visual cue that the chain is
+ * starved.
+ */
 spritelayout sl_barracks_hut_a {
     ground { sprite: GROUNDSPRITE_CLEARED; }
     building {
-        sprite:  spr_hut_full_mirror;
-        xoffset: 1;  yoffset: 1;  zoffset: 0;
-        xextent: 14; yextent: 14; zextent: 24;
+        sprite:  spr_auz_hut_brick_right;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
     }
 }
-spritelayout sl_barracks_hut_b {
+
+/* Barracks shed spritelayouts — same Auz shed sprites as the Outpost
+ * uses on its perimeter, so the player learns one visual vocabulary
+ * for "Materiel storage". */
+spritelayout sl_barracks_shed_empty {
     ground { sprite: GROUNDSPRITE_CLEARED; }
     building {
-        sprite:  spr_hut_full_mirror;
-        xoffset: 1;  yoffset: 1;  zoffset: 0;
-        xextent: 14; yextent: 14; zextent: 24;
+        sprite:  spr_auz_shed_empty_right_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
     }
+}
+spritelayout sl_barracks_shed_full_crates {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_crates_right_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+spritelayout sl_barracks_shed_full_materiel {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_barrels_right_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+
+/* Pick which "full" variant a back-row tile shows. Alternates by
+ * tile parity so the four sheds read as a mix of crates + barrels
+ * rather than four identical buildings. SELF scope because
+ * relative_x is a SELF-tile value. */
+switch (FEAT_INDUSTRYTILES, SELF, sw_barracks_shed_full_pick,
+        relative_x % 2) {
+    0: sl_barracks_shed_full_crates;
+    1: sl_barracks_shed_full_materiel;
+}
+
+/* State gate. PARENT scope so incoming_cargo_waiting reads the
+ * Barracks-industry stockpile, not the per-tile resolver. Threshold
+ * comes from temp register 0x43 (set by sw_barracks_shed_rank below)
+ * and is per-tile rank × 200, against the 1000-unit Materiel cap. */
+switch (FEAT_INDUSTRYTILES, PARENT, sw_barracks_shed_state,
+        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 200) {
+    0: sl_barracks_shed_empty;
+    sw_barracks_shed_full_pick;
+}
+
+/* Per-tile rank 1..4 keyed on column (relative_x ∈ {0,1,2,3}).
+ * Stored in 0x43 then handed off to the state gate above. SELF
+ * scope because relative_x is a SELF-tile value; the PARENT scope
+ * read in sw_barracks_shed_state still sees this register because
+ * the temp-register file is shared across scopes within one
+ * resolver chain (same behaviour the Outpost shed chain relies on). */
+switch (FEAT_INDUSTRYTILES, SELF, sw_barracks_shed_rank,
+        STORE_TEMP(relative_x + 1, 0x43)) {
+    sw_barracks_shed_state;
 }
 
 item (FEAT_INDUSTRYTILES, barracks_hut_a) {
@@ -1342,13 +1887,6 @@ item (FEAT_INDUSTRYTILES, barracks_hut_a) {
     }
     graphics { default: sl_barracks_hut_a; }
 }
-item (FEAT_INDUSTRYTILES, barracks_hut_b) {
-    property {
-        substitute:      0x07;
-        accepted_cargos: [[MATE, 8], [PASS, 8]];
-    }
-    graphics { default: sl_barracks_hut_b; }
-}
 item (FEAT_INDUSTRYTILES, barracks_parade) {
     property {
         substitute:      0x07;
@@ -1356,20 +1894,27 @@ item (FEAT_INDUSTRYTILES, barracks_parade) {
     }
     graphics { default: sl_barracks_parade; }
 }
+item (FEAT_INDUSTRYTILES, barracks_shed) {
+    property {
+        substitute:      0x07;
+        accepted_cargos: [[MATE, 8], [PASS, 8]];
+    }
+    graphics { default: sw_barracks_shed_rank; }
+}
 
 tilelayout barracks_layout {
-    0, 0: barracks_hut_a;
-    1, 0: barracks_hut_a;
-    2, 0: barracks_hut_a;
-    3, 0: barracks_hut_a;
-    0, 1: barracks_parade;
-    1, 1: barracks_parade;
-    2, 1: barracks_parade;
-    3, 1: barracks_parade;
-    0, 2: barracks_hut_b;
-    1, 2: barracks_hut_b;
-    2, 2: barracks_hut_b;
-    3, 2: barracks_hut_b;
+    0, 0: barracks_shed;
+    1, 0: barracks_shed;
+    2, 0: barracks_shed;
+    3, 0: barracks_shed;
+    0, 1: barracks_hut_a;
+    1, 1: barracks_hut_a;
+    2, 1: barracks_hut_a;
+    3, 1: barracks_hut_a;
+    0, 2: barracks_parade;
+    1, 2: barracks_parade;
+    2, 2: barracks_parade;
+    3, 2: barracks_parade;
 }
 
 /* Barracks conversion (§11 — Materiel-reserve model):
@@ -1463,9 +2008,7 @@ switch (FEAT_INDUSTRIES, SELF, sw_barracks_more_text,
     return string(STR_BARRACKS_MORE_TEXT);
 }
 
-switch (FEAT_INDUSTRIES, SELF, barracks_location_ok, 1) {
-    return CB_RESULT_LOCATION_ALLOW;
-}
+/* barracks_location_ok switch removed — engine-default allow. */
 
 item (FEAT_INDUSTRIES, barracks) {
     property {
@@ -1505,7 +2048,6 @@ item (FEAT_INDUSTRIES, barracks) {
 
     graphics {
         produce_cargo_arrival: sw_barracks_arrival;   // chains to produce_barracks
-        location_check:        barracks_location_ok;
         extra_text_industry:   sw_barracks_more_text;
         cargo_subtype_display: sw_no_cargo_suffix;    // bare cargo names, no "X units waiting"
     }
@@ -1541,9 +2083,9 @@ item (FEAT_INDUSTRIES, barracks) {
 spritelayout sl_hq_construction {
     ground { sprite: GROUNDSPRITE_CLEARED; }
     building {
-        sprite:   spr_tower;
-        xoffset:  2;  yoffset: 2;  zoffset: 0;
-        xextent:  12; yextent: 12; zextent: 56;
+        sprite:   spr_auz_guard_tower;
+        xoffset:  0; yoffset: 0; zoffset: 0;
+        xextent:  16; yextent: 16; zextent: 50;
     }
 }
 
@@ -1564,92 +2106,898 @@ item (FEAT_OBJECTS, hq_construction_site, 0) {
     }
 }
 
-/* ── Steel Wagon refit: also accept Military Supplies ──────────
+/* ── Chroma Pink Backdrop (Stage 1.8 art tooling) ─────────────
  *
- * Vanilla rail Steel Wagon ("Steel Truck") engine IDs:
- *   36 = temperate, 66 = arctic, 98 = tropical (block offset +32).
+ * 1×1 placeable FEAT_OBJECTS whose ground sprite is a solid
+ * magenta diamond and whose building sprite is a solid magenta
+ * tall slab. NOT a gameplay object — exists so the player can
+ * surround a target Auz / FIRS / third-party object on the map,
+ * screenshot the world, and chroma-key the magenta background
+ * out in any image editor (Photoshop, GIMP, Affinity, etc).
  *
- * `cargo_allow_refit` ADDS MATE to that wagon's allowed-refit set
- * without removing its native Steel capability. Player buys the
- * stock Steel Wagon and refits it to Military Supplies — gives a
- * thematically-appropriate carrier with zero new sprite art.
- * (Dedicated MATE wagon visuals deferred to the Stage 1.7 wagon
- * art pass, backlog #61.)
+ * Source pixel index 226 in the DOS palette — the brightest
+ * magenta the runtime offers. Renders at `(212, 0, 212)` on
+ * screen (OpenTTD's blitter clamps max component slightly
+ * below 255). Chroma keyers should target that exact RGB:
  *
- * Only the refit property is overridden; name/graphics/stats stay
- * vanilla so this is a minimal, low-risk extension.
- */
-item (FEAT_TRAINS, steel_wagon_temperate, 36) {
-    property { cargo_allow_refit: [MATE, TRPS]; }
-}
-item (FEAT_TRAINS, steel_wagon_arctic, 66) {
-    property { cargo_allow_refit: [MATE, TRPS]; }
-}
-item (FEAT_TRAINS, steel_wagon_tropical, 98) {
-    property { cargo_allow_refit: [MATE, TRPS]; }
-}
-
-/* ════════════════════════════════════════════════════════════════
- * Artillery Train ("Gustav") — Stage: artillery-train feasibility
+ *     magenta = (R, G, B) == (212, 0, 212)
  *
- * First-pass GRAPHICS ONLY (design/concept.artillerytrain.md §12):
- * the gun as ONE oversize, non-articulated vehicle part. Sprites are
- * a Blender render of the CC-BY Schwerer Gustav mesh (Milo Schnack),
- * quantised to the DOS palette — see sprites/_source/gustav/ and the
- * render_gun.py / quantise_gun.py pipeline there.
+ * v2 (Stage 1.8 playtest revision): flat diamond only, no tall
+ * slab. The slab covered too much screen area — placing one
+ * chroma object occluded most of the camera frame, not just the
+ * target's background. New shape exactly matches the isometric
+ * tile footprint; place multiple side-by-side to cover the
+ * ground plane around the extraction target.
  *
- * Sheet sprites/gustav.png: 8 frames packed left→right at render
- * azimuths 0,45,90,135,180,225,270,315 (each 226×134). The spriteset
- * below re-orders them into OpenTTD's Direction enum (N,NE,E,SE,S,SW,
- * W,NW) using the muzzle-facing analysis in quantise_gun notes:
- *     N=az135 NE=az270 E=az045 SE=az000 S=az315 SW=az090 W=az225 NW=az180
- * If the gun faces backwards on an axis in the depot, swap that pair.
+ * Place 8-9 of these around a target object: ground tiles
+ * underneath / beside cover the grass; walls placed behind
+ * (north / west of the camera-facing target) occlude
+ * background buildings, water, and skyline.
  *
- * NOTE: movement constraints (§3: near-zero curve speed, slope stall)
- * and the ammo/firing model (§4) are NOT implemented here — this pass
- * only makes the engine buildable and correctly drawn. Stats below are
- * placeholders chosen so it is heavy + slow in spirit.
+ * Source PNG: `sprites/chroma_pink.png` (129×80 — diamond at
+ * (0,49,64,31), slab at (65,0,64,80)).
  *
- * Company-colour region (§12.2) deferred: the render currently has no
- * CC1-painted zone, so no 2cc flag yet.
- * ════════════════════════════════════════════════════════════════ */
-spriteset (spriteset_artillery_gun, "sprites/gustav.png") {
-    [ 684, 0, 226, 134, -113, -112, WHITE]   /* dir 0  N   (az135) */
-    [1368, 0, 226, 134, -113, -112, WHITE]   /* dir 1  NE  (az270) */
-    [ 228, 0, 226, 134, -113, -112, WHITE]   /* dir 2  E   (az045) */
-    [   0, 0, 226, 134, -113, -112, WHITE]   /* dir 3  SE  (az000) */
-    [1596, 0, 226, 134, -113, -112, WHITE]   /* dir 4  S   (az315) */
-    [ 456, 0, 226, 134, -113, -112, WHITE]   /* dir 5  SW  (az090) */
-    [1140, 0, 226, 134, -113, -112, WHITE]   /* dir 6  W   (az225) */
-    [ 912, 0, 226, 134, -113, -112, WHITE]   /* dir 7  NW  (az180) */
-}
-spriteset (spriteset_artillery_gun_purchase, "sprites/gustav.png") {
-    [ 228, 0, 226, 134, -113, -100, WHITE]   /* broadside (E) for buy menu */
+ * Stage 1.9: this object exists only for the building-swap
+ * sprite extraction workflow (see design/stage1.9_tasks.md
+ * Phase 0 option B). Safe to leave shipped — it's a small
+ * NewGRF artefact and players can also use it for screenshot
+ * dioramas if they want.
+ * ────────────────────────────────────────────────────────────── */
+spriteset (spr_chroma_pink_ground, "sprites/chroma_pink.png") {
+    [0, 0, 64, 31, -31, 0]
 }
 
-item (FEAT_TRAINS, artillery_gun) {
+/* Flat-only spritelayout — no building sprite. The chroma diamond
+ * fits one isometric tile exactly; tile multiple side-by-side to
+ * cover the ground plane around a target sprite. If you need to
+ * occlude vertical background sprites too, drop additional chroma
+ * tiles on the cells behind the target along the camera axis. */
+spritelayout sl_chroma_pink {
+    ground   { sprite: spr_chroma_pink_ground; }
+}
+
+/* ── Auz Fence — placeable test object (Stage 1.8) ──────────────
+ *
+ * Single 1×1 FEAT_OBJECTS that cycles through all 8 Auz fence
+ * pieces via the view index (0..7). Press Ctrl+R while placing to
+ * rotate through pieces. Lets the user verify each fence sprite
+ * renders correctly and is anchored as expected before we bake any
+ * automatic per-tile wiring into the Outpost compound spritelayouts.
+ *
+ * View index → fence sprite mapping matches the Outpost-perimeter
+ * scheme documented next to the spritesets above:
+ *   0 NW corner   1 N side     2 NE corner   3 W side
+ *   4 E side      5 SW corner  6 S side      7 SE corner
+ *
+ * Stage 1.9 task: pick a wiring strategy for per-tile compound
+ * fences (multi-building spritelayout vs GS-placed FEAT_OBJECTS vs
+ * fence-as-ground-overlay) and bake it into the Outpost item.
+ * ────────────────────────────────────────────────────────────── */
+spritelayout sl_auz_fence_nw_corner {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_auz_fence_corner_north;
+               xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+spritelayout sl_auz_fence_n_side {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_auz_fence_northeast;
+               xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+spritelayout sl_auz_fence_ne_corner {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_auz_fence_corner_east;
+               xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+spritelayout sl_auz_fence_w_side {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_auz_fence_northwest;
+               xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+spritelayout sl_auz_fence_e_side {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_auz_fence_southeast;
+               xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+spritelayout sl_auz_fence_sw_corner {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_auz_fence_corner_west;
+               xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+spritelayout sl_auz_fence_s_side {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_auz_fence_southwest;
+               xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+spritelayout sl_auz_fence_se_corner {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: spr_auz_fence_corner_south;
+               xoffset: 0; yoffset: 0; zoffset: 0;
+               xextent: 16; yextent: 16; zextent: 16; }
+}
+
+/* Dispatch view → spritelayout. view index supplied by engine via
+ * variable 0x48 = "view of the object" (NewGRF object var 0x40 +
+ * view bits). NML exposes it as the `view` builtin. */
+switch (FEAT_OBJECTS, SELF, sw_auz_fence_view, view) {
+    0: sl_auz_fence_nw_corner;
+    1: sl_auz_fence_n_side;
+    2: sl_auz_fence_ne_corner;
+    3: sl_auz_fence_w_side;
+    4: sl_auz_fence_e_side;
+    5: sl_auz_fence_sw_corner;
+    6: sl_auz_fence_s_side;
+    7: sl_auz_fence_se_corner;
+    sl_auz_fence_nw_corner;   /* fallback */
+}
+
+/* ── Border flag (Stage 1.8 — replaces Phase 6 Wire Mesh fence) ──
+ *
+ * GS-placed 1×1 flag marking every perimeter tile of the company's
+ * territory. The flag fabric is mapped to CC1 palette indices
+ * (198..207) during sprite extraction, so OBJ_FLAG_2CC makes the
+ * engine recolour it to the OWNING company's primary livery at
+ * render time — replaces the SCC-coloured dot signs that came before.
+ *
+ * OBJ_FLAG_IRREMOVABLE prevents the player from bulldozing border
+ * flags (concept: territory marker must be authoritative; player
+ * builds inside the territory, not on the perimeter). The GS still
+ * removes flags as the border shifts: it calls GSTile.DemolishTile
+ * OUTSIDE any GSCompanyMode so the demolish runs as deity (the
+ * engine bypasses the IRREMOVABLE check for deity).
+ *
+ * Placeholder visual uses Flag_ConcreteBase (tall pole + concrete
+ * pad). The pad covers the tile's ground neatly so the perimeter
+ * reads as deliberate; player-infra tiles (rail / road / station /
+ * industry) are still skipped by MainGS::HasPlayerInfra so the
+ * flag never blocks an existing build. */
+spritelayout sl_border_flag {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:        spr_auz_flag_nobase;
+        /* RECOLOUR_REMAP + PALETTE_USE_DEFAULT opts the sprite into
+         * the engine's 2CC palette remap path. With OBJ_FLAG_2CC on
+         * the border_flag object (below), the engine then remaps
+         * CC1 palette indices (198..207) — where the flag fabric
+         * pixels were placed by scripts/extract-flag.py — onto the
+         * owning company's primary livery at draw time. Without
+         * the explicit recolour_mode the spritelayout stays at
+         * RECOLOUR_NONE and the flag renders as the raw mid-CC1
+         * colour (looks bluish-grey on the default palette — the
+         * "doesn't reflect company colour" symptom from playtest). */
+        recolour_mode: RECOLOUR_REMAP;
+        palette:       PALETTE_USE_DEFAULT;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+
+item (FEAT_OBJECTS, border_flag, 3) {
     property {
-        name:                         string(STR_VEH_ARTILLERY_GUN);
-        climates_available:           ALL_CLIMATES;
-        introduction_date:            date(1936,1,1);
-        model_life:                   VEHICLE_NEVER_EXPIRES;
-        vehicle_life:                 40;
-        reliability_decay:            10;
-        loading_speed:                1;            /* §4: slow shell drain (visual) */
-        cost_factor:                  200;
-        running_cost_factor:          80;
-        running_cost_base:            RUNNING_COST_DIESEL;
-        speed:                        50 km/h;
-        power:                        3000 hp;
-        weight:                       350 ton;      /* §3: very heavy (slope stall, later) */
-        tractive_effort_coefficient:  0.15;         /* §3: low TE */
-        air_drag_coefficient:         0.5;
-        engine_class:                 ENGINE_CLASS_DIESEL;
-        visual_effect_and_powered:    visual_effect_and_powered(VISUAL_EFFECT_DISABLE, 0, DISABLE_WAGON_POWER);
-        cargo_capacity:               0;
+        class:                 "WWBF";
+        classname:             string(STR_OBJCLASS_BORDER_FLAG);
+        name:                  string(STR_OBJ_BORDER_FLAG);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 0;
+        /* OBJ_FLAG_ANYTHING_REMOVE = engine's ObjectFlag::Autoremove
+         * (bit 2 — NML and engine use different names for the same
+         * flag). Required alongside IRREMOVABLE so the GS can
+         * demolish flags as the border shifts: the engine's
+         * ClearTile_Object skips the CannotRemove check when both
+         * flags are set (object_cmd.cpp line 575:
+         * `CannotRemove && !Autoremove`). The player's bulldoze tool
+         * still hits CheckTileOwnership / CannotRemove on the manual
+         * path, so the flag stays protected against direct removal.
+         * Bonus UX: a player overbuilding with rail/road also gets
+         * the auto-removal path, so border flags don't block
+         * legitimate infra placement. Discovered Stage 1.9 — border-
+         * flag fade-out was silently broken before this flag was
+         * added (deity-mode demolish failed CheckTileOwnership, and
+         * even owner-mode demolish would have failed CannotRemove
+         * without Autoremove). */
+        object_flags:          bitmask(OBJ_FLAG_2CC, OBJ_FLAG_IRREMOVABLE,
+                                       OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                4;
+        num_views:             1;
     }
     graphics {
-        default:  spriteset_artillery_gun;
-        purchase: spriteset_artillery_gun_purchase;
+        default: sl_border_flag;
     }
 }
+
+item (FEAT_OBJECTS, auz_fence_test, 2) {
+    property {
+        class:                 "WWFT";
+        classname:             string(STR_OBJCLASS_FENCE_TEST);
+        name:                  string(STR_OBJ_AUZ_FENCE);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                4;
+        num_views:             8;
+    }
+    graphics {
+        default: sw_auz_fence_view;
+    }
+}
+
+item (FEAT_OBJECTS, chroma_pink_backdrop, 1) {
+    property {
+        class:                 "WWCK";
+        classname:             string(STR_OBJCLASS_CHROMA);
+        name:                  string(STR_OBJ_CHROMA_PINK);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ON_WATER, OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                10;
+        num_views:             1;
+    }
+    graphics {
+        default: sl_chroma_pink;
+    }
+}
+
+/* ── Stage 1.9 — Auz cut-out decoratives (placeable, for testing) ──
+ *
+ * The user cut out a batch of sprites from the AuzObjects sprite
+ * sheets on 2026-05-30 (`SpritesCutOut/` on the Unraid documents
+ * share). Each is a one-PNG-per-sprite source with magenta
+ * (255, 0, 255) chroma where present and pre-existing alpha
+ * elsewhere. Processed through scripts/chroma-extract.py with
+ * `--chroma pink --scale 1`, output goes into mod/newgrf/sprites/
+ * as DOS-paletted auz_<name>.png.
+ *
+ * Each cut-out gets shipped as a placeable 1×1 FEAT_OBJECTS so
+ * the player can drop them anywhere on the map for layout
+ * experiments. Object class "WWAD" groups them in the Object
+ * picker.
+ *
+ * First: Tower_short — the smaller of the two guard towers.
+ * Used to validate the chroma + class wiring end-to-end before
+ * we batch-process the rest of SpritesCutOut/.
+ */
+spritelayout sl_auz_tower_short {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_tower_short;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 50;
+    }
+}
+
+item (FEAT_OBJECTS, auz_tower_short_obj, 4) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_TOWER_SHORT);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                6;
+        num_views:             1;
+    }
+    graphics {
+        default: sl_auz_tower_short;
+    }
+}
+
+spritelayout sl_auz_shed_barrels_left {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_barrels_left;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+
+item (FEAT_OBJECTS, auz_shed_barrels_left_obj, 5) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_SHED_BARRELS_L);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                3;
+        num_views:             1;
+    }
+    graphics {
+        default: sl_auz_shed_barrels_left;
+    }
+}
+
+/* ── Stage 1.9 v4 — placeable decoratives for the rest of the
+ * SpritesCutOut/ batch. All share class WWAD ("Auz decoratives").
+ * Heights are eyeballed from the source sprite dimensions;
+ * `height` in the engine controls how the bounding box clips
+ * neighbour rendering, not how the sprite is drawn. */
+spritelayout sl_auz_tower_tall {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_tower_tall;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 60;
+    }
+}
+item (FEAT_OBJECTS, auz_tower_tall_obj, 6) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_TOWER_TALL);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                10;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_tower_tall; }
+}
+
+spritelayout sl_auz_shed_barrels_right_v2 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_barrels_right_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+item (FEAT_OBJECTS, auz_shed_barrels_right_v2_obj, 7) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_SHED_BARRELS_R);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                3;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_shed_barrels_right_v2; }
+}
+
+spritelayout sl_auz_shed_crates_left_v2 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_crates_left_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+item (FEAT_OBJECTS, auz_shed_crates_left_v2_obj, 8) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_SHED_CRATES_L);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                3;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_shed_crates_left_v2; }
+}
+
+spritelayout sl_auz_shed_crates_right_v2 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_crates_right_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+item (FEAT_OBJECTS, auz_shed_crates_right_v2_obj, 9) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_SHED_CRATES_R);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                3;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_shed_crates_right_v2; }
+}
+
+spritelayout sl_auz_shed_empty_left_v2 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_empty_left_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+item (FEAT_OBJECTS, auz_shed_empty_left_v2_obj, 10) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_SHED_EMPTY_L);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                3;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_shed_empty_left_v2; }
+}
+
+spritelayout sl_auz_shed_empty_right_v2 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_shed_empty_right_v2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+item (FEAT_OBJECTS, auz_shed_empty_right_v2_obj, 11) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_SHED_EMPTY_R);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                3;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_shed_empty_right_v2; }
+}
+
+spritelayout sl_auz_tent_ne {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_tent_ne;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_tent_ne_obj, 12) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_TENT_NE);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                2;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_tent_ne; }
+}
+
+spritelayout sl_auz_tent_nw {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_tent_nw;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_tent_nw_obj, 13) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_TENT_NW);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                2;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_tent_nw; }
+}
+
+spritelayout sl_auz_tent_se {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_tent_se;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_tent_se_obj, 14) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_TENT_SE);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                2;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_tent_se; }
+}
+
+spritelayout sl_auz_tent_sw {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_tent_sw;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_tent_sw_obj, 15) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_TENT_SW);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                2;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_tent_sw; }
+}
+
+spritelayout sl_auz_radar_left {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_radar_left;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+item (FEAT_OBJECTS, auz_radar_left_obj, 16) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_RADAR_L);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                3;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_radar_left; }
+}
+
+spritelayout sl_auz_radar_right {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_radar_right;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 24;
+    }
+}
+item (FEAT_OBJECTS, auz_radar_right_obj, 17) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_RADAR_R);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                3;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_radar_right; }
+}
+
+/* Troops also exposed as placeable decoratives so the user can
+ * drop each level on its own tile for visual inspection. Uses the
+ * same spritesets the Outpost SW-edge cascade reads, so any anchor
+ * tuning applied here propagates to the in-Outpost rendering. */
+spritelayout sl_auz_troops_lvl1 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_troops_lvl1;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_troops_lvl1_obj, 18) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_TROOPS_LVL1);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                1;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_troops_lvl1; }
+}
+
+spritelayout sl_auz_troops_lvl2 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_troops_lvl2;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_troops_lvl2_obj, 19) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_TROOPS_LVL2);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                1;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_troops_lvl2; }
+}
+
+spritelayout sl_auz_troops_lvl3 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_troops_lvl3;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_troops_lvl3_obj, 20) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_TROOPS_LVL3);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                1;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_troops_lvl3; }
+}
+
+spritelayout sl_auz_troops_lvl4 {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_troops_lvl4;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_troops_lvl4_obj, 21) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_TROOPS_LVL4);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                1;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_troops_lvl4; }
+}
+
+/* Border flag exposed as a separate placeable decorative under the
+ * WWAD class. Reuses `sl_border_flag` (same 2CC recolour pipeline)
+ * but drops OBJ_FLAG_IRREMOVABLE so the player can place AND remove
+ * test flags freely. The GS-placed perimeter version (object id 3,
+ * class WWBF) is unchanged. */
+item (FEAT_OBJECTS, auz_flag_deco_obj, 22) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_FLAG_DECO);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_2CC,
+                                       OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                4;
+        num_views:             1;
+    }
+    graphics { default: sl_border_flag; }
+}
+
+spritelayout sl_auz_hut_brick_left {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_hut_brick_left;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_hut_brick_left_obj, 23) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_HUT_BRICK_L);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                2;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_hut_brick_left; }
+}
+
+spritelayout sl_auz_hut_brick_right {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_hut_brick_right;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_hut_brick_right_obj, 24) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_HUT_BRICK_R);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                2;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_hut_brick_right; }
+}
+
+spritelayout sl_auz_hut_tin_left {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_hut_tin_left;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_hut_tin_left_obj, 25) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_HUT_TIN_L);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                2;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_hut_tin_left; }
+}
+
+spritelayout sl_auz_hut_tin_right {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building {
+        sprite:  spr_auz_hut_tin_right;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+item (FEAT_OBJECTS, auz_hut_tin_right_obj, 26) {
+    property {
+        class:                 "WWAD";
+        classname:             string(STR_OBJCLASS_AUZ_DECO);
+        name:                  string(STR_OBJ_AUZ_HUT_TIN_R);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 1;
+        object_flags:          bitmask(OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                2;
+        num_views:             1;
+    }
+    graphics { default: sl_auz_hut_tin_right; }
+}
+
+/* ── Vanilla wagon refit overrides (Stage 1.9 wagon revert) ────
+ *
+ * Stage 1.9 reverted the bespoke half-length passenger coach
+ * (#78) — extracting Iron Horse sprites cleanly proved too much
+ * work for the time available, and the player can already use
+ * vanilla wagons fine. Instead we add Materiel + Troops to the
+ * refit sets of the two vanilla wagons we want to repurpose:
+ *
+ *   Passenger Carriage   carries Civilians (default = PASS) AND
+ *                        Troops (TRPS, refit). Vanilla engine
+ *                        IDs 27 (temperate), 57 (arctic),
+ *                        89 (tropical) — climate stride 30 from
+ *                        the OpenTTD engines table.
+ *   Goods Van            carries Goods (default = GOOD) AND
+ *                        Materiel (MATE, refit). IDs 32, 62, 94.
+ *
+ * `cargo_allow_refit` ADDS to the wagon's allowed-refit set
+ * without disturbing the default cargo or any other refit option
+ * already present. Vanilla still loads the wagon with its native
+ * cargo when first bought; the player refits via the standard
+ * vehicle window. Zero new sprite art.
+ *
+ * Tropical climate has no Goods Van in vanilla (engine table
+ * landscape mask is {T, A, S} only, no Y), so the tropical Goods
+ * Van refit is a no-op at game time — declared here for
+ * symmetry and so the climate detection logic in our code paths
+ * doesn't need to special-case it.
+ *
+ * The Steel Wagon refit override that lived here in Stage 1.2..1.8
+ * is gone — it was always a fallback for when no flatbed/hopper
+ * NewGRF was installed. Vanilla Goods Van plus Iron Horse / Road
+ * Hog (soft deps) cover the MATE-carrier role between them now.
+ */
+/* Stage 1.9 v6 — wagon refit overrides REMOVED.
+ *
+ * Claiming an `item` override on a vanilla engine moves the engine
+ * into our GRF's scope, and EnginePreSort sorts our scope after
+ * all vanilla engines — pushing our wagons to the bottom of the
+ * purchase list, defeating the v5 attempt to put them at the top.
+ *
+ * Instead we rely on cargo-class auto-refit:
+ *   - Passenger Carriage's refittable_cargo_classes includes
+ *     CC_PASSENGERS, and our TRPS cargo is declared CC_PASSENGERS
+ *     (see the trps item block above). The engine auto-refits
+ *     TRPS without any explicit allowlist on our side.
+ *   - Goods Van's refittable_cargo_classes includes CC_PIECE_GOODS
+ *     + CC_COVERED, and our MATE cargo is now declared as both
+ *     (see the mate item block above where CC_COVERED was added
+ *     back in v6). Goods Van auto-refits MATE.
+ *
+ * Result: vanilla wagons stay in their default purchase-list
+ * positions (Passenger Carriage is the FIRST wagon in each
+ * climate, Goods Van sits a few rows down) and BOTH refit our
+ * mod cargoes without us touching the engine spec. */
+
+/* The Stage 1.9 Phase 4c bespoke half-length passenger coach has
+ * been REVERTED. Iron Horse sprite extraction proved too fiddly
+ * for the time available (variable per-cell heights, symmetric-
+ * vehicle convention, no per-direction extraction). The vanilla
+ * Passenger Carriage + Goods Van refits above cover the carrier
+ * role between them with zero new sprite art. Bespoke wagon
+ * types deferred to Stage 3 or 4. */
+
+/* Artillery Train ("Gustav") REMOVED from warworks.grf in Stage 1.9.
+ * The standalone development GRF at mod/newgrf/artillery_train/
+ * iterates on the artillery unit independently and is the live home
+ * for that work. Merge back here once the sprite + mechanics work
+ * lands per design/concept.artillerytrain.md. */

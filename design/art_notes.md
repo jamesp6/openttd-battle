@@ -206,3 +206,173 @@ differently from both a finished HQ and an Outpost. Same height
 ceiling as the rest of the compound set (≤ OpenGFX theatre height,
 per the Outpost scale revision above). Tracked for the Stage 1.7+ art
 pass alongside the MATE wagon visuals.
+
+---
+
+## Stage 1.8 — locked decisions (2026-05-29)
+
+The Stage 1.8 "art pass" stage shipped a partial set of visual
+swaps. The decisions below are LOCKED for Stage 1.9 continuation
+unless playtest evidence flips them.
+
+### Munitions Works visual (Phase 4, #76) — FIRS Body Plant sprites
+
+- **Source:** `body_plant.png` from `andythenorth/firs`
+  (`src/graphics/industries/body_plant.png`). GPLv2.
+- **In-tree path:** `mod/newgrf/sprites/firs_bodyplant.png`.
+- **Used sub-sprites:** four corners of the 2×2 Munitions Works
+  tile layout get distinct buildings from FIRS spritesets 1/3/4/5
+  via the `sw_muniworks_dispatch` switch keyed on
+  `relative_y * 2 + relative_x`.
+- **NOT used:** FIRS's `asphalt` ground spriteset. We keep the
+  engine's `GROUNDSPRITE_CLEARED` so the Munitions Works ground
+  reads the same as the rest of the Outpost compound.
+- **Attribution:** `mod/newgrf/LICENSES.md`.
+
+### Border markers (Phase 6, #59) — Auz Fences via GS
+
+- **Source:** `AuzObjects Fences` pack (BaNaNaS / GarryG, GPLv2)
+  loaded as a soft runtime dependency. Specific object: **Wire
+  Mesh** (local id `0x24`, GRF id `0x47477002`).
+- **Placement path:** Game Script. The GS resolves the in-game
+  ObjectType via `GSObjectType.ResolveNewGRFID(grfid, local_id)`
+  every tick until success, then calls
+  `GSObjectType.BuildObject(type, view, tile)` for every tile on
+  the territory perimeter. The Stage 1.1 dot-sign placer is kept
+  as a fallback when the Auz pack isn't installed.
+- **No 2CC tinting.** Auz Fences are not 2CC-ready. Per the
+  task-doc fallback rule we accept the loss of company-coloured
+  borders in exchange for the real-fence visual. The perimeter
+  IS still identifiable by its position relative to each company's
+  Outposts; this matches the situation the older procedural-fence
+  branch already lived with.
+- **Player infra skip:** boundary tiles that already carry a
+  rail / road / station / industry are skipped (see
+  `MainGS::HasPlayerInfra` in `mod/gs/main.nut`).
+
+### MATE wagon visuals (Phase 7, #61, #78) — Iron Horse + Road Hog
+
+Phase 7 was the survey only; Phase 8 (implementation) carries to
+Stage 1.9. Locked candidates:
+
+- **Rail (MATE):** `iron-horse` (andythenorth, GPLv2). Gen 1
+  (~1850-1900) + Gen 2 (~1900-1950) flatbeds / hoppers cover the
+  pre-1950 era. The `GestaltGraphicsPrecompositedCargo` pipeline
+  shows staged fill levels — meeting the "load is visible on the
+  vehicle" requirement.
+- **Road (MATE):** `road-hog` (andythenorth, GPLv2). Pre-1950
+  flatbed trucks: `stakebeck_flat` (1860), `rackwood_flat`
+  (1900), `chainburn_flat` (1910), `windergill_flat` (1939),
+  `stancliffe_flat` (1940). Same staged-fill pipeline.
+- **Troops + Civilians wagons: DROPPED from scope.** No vehicle
+  set meaningfully visualises a passenger fill level; we ride
+  whatever passenger coach the player picks. Saves the entire
+  bespoke-or-reuse branch for passenger stock.
+- **Soft-dep pattern (mirrors Phase 6):** declare both packs in
+  `LICENSES.md` + `mod/README.md`. Graceful fallback to OpenGFX
+  default flatbeds when not installed.
+- **One mechanic-adjacent change needed for Phase 8:** drop
+  `CC_COVERED` from the MATE cargo class in `warworks.nml` so
+  open flatbeds refit. Verify refit against the default OpenGFX
+  fleet AND Iron Horse + Road Hog before flipping.
+- **Backup if Iron Horse isn't Euro enough at playtest:** DB Set
+  XL. Era purity stronger; fill-viz weaker. Survey doc:
+  `design/stage1.8_notes.md`.
+
+### Outpost tower / hut / Barracks (Phases 2/3/5) — deferred to 1.9
+
+The original Stage 1.8 task doc planned all three swaps via the
+`AuzObjects Military` pack. License gate passed (GPLv2) in
+Phase 0 and the pack is acquired and decoded locally under
+`mod/newgrf/sprites/_auz_source/` (gitignored). What blocked the
+swaps:
+
+- Auz GRFs use the **advanced varact-2 spritelayout chain** that
+  our `auz_extract.py` parser only handles down to action-00 /
+  action-04. Following the chain to sprite-id lookups would take
+  another half-day of parser work.
+- The chroma-key-screenshot workaround discussed in this session
+  needs OpenTTD's GUI viewport to render. Dedicated mode under
+  Xvfb (the soak rig's path) refuses with `Screenshot failed!`.
+  GUI mode under Xvfb is plumbable but not trivial; the path is
+  documented as a Stage 1.9 follow-up.
+- Falling back to bespoke procedural (the original `art_notes.md`
+  direction) is always available via `build_sprites.py`. Pure
+  cost-of-time tradeoff against the Auz route's quality.
+
+Decision for Stage 1.9: **pick ONE of**:
+1. Finish the `auz_extract.py` action-02 walker, extract the
+   target spritelayouts cleanly. Highest quality, highest cost.
+2. GUI-mode-Xvfb chroma-key route. Loses 2CC tinting (acceptable
+   for tower/hut, debatable for Barracks), medium cost.
+3. Stay bespoke via `build_sprites.py`. Lowest cost, lowest
+   quality ceiling.
+
+No locked-in winner yet — Stage 1.9 planning session picks.
+
+---
+
+## Outpost storage display — design intent (locked 2026-05-30)
+
+Replaces the current 4-way perimeter rotation (Stage 1.8 #24:
+crates / pallets / hut / shed with 2 MATE + 2 TRPS tiles). The
+user has specific plans for what the Outpost should communicate
+visually about its Materiel and Troops stockpiles.
+
+### Materiel display — multiple "in shed" + "on the ground" states
+
+Materiel appears on a subset of perimeter tiles, shown either:
+- **In sheds** — using the Auz shed sprites we already have:
+  - `auz_shed_crates_right` (shed full of crates)
+  - `auz_shed_materiel_right` (shed full of Materiel barrels)
+  - `auz_shed_empty_right` (shed drained)
+- **On the ground** — using uncovered cargo sprites:
+  - existing procedural `spr_crates` / `spr_pallets`
+  - or new Auz "stacked materiel on grass" if extracted later.
+
+Drain state per tile via the per-tile rank mechanism we already
+have (`sw_compute_tile_rank` → `incoming_cargo_waiting("MATE") >=
+rank * 125`).
+
+Open question for implementation: which subset of perimeter tiles
+get sheds vs. uncovered ground stockpile? Random per-Outpost via
+`random_bits`, or deterministic by perimeter index?
+
+### Troops display — 3 tiles on a southern edge only
+
+Troops appear ONLY on three perimeter tiles, on **one of the
+southern edges** of the 3×3 compound (south-west or south-east —
+designer's choice or per-Outpost flip; the other 5 perimeter
+tiles never show troops, even if TRPS is full).
+
+The three troop-display tiles cycle through **many different
+sprites** to indicate troop count granularly — not just full /
+empty. Likely sprite ladder (to be confirmed at implementation):
+
+- 0 troops          → empty grass
+- low count         → single sentry or 1-2 marchers
+- medium count      → small column (e.g. `auz_army_grass_left`)
+- high count        → larger marching formation
+- at-cap / surplus  → maximum visible deployment
+
+Sprites needed beyond what we have:
+- Sentries / 1-2 soldiers (small group).
+- Multiple marching column variants (different sizes).
+- Possibly "stationary parade" vs "in formation" variants.
+
+(Existing `auz_army_grass_left` + `_right` mirrored covers the
+middle of the ladder; rest comes from future captures.)
+
+### Compound fence ring (Stage 1.8) — coexists
+
+The 8 GS-placed fence pieces on the 1-tile ring AROUND the 3×3
+compound (PlaceCompoundFence in mod/gs/main.nut) sit OUTSIDE the
+storage display and stay regardless. Storage display lives ON the
+compound's perimeter tiles; fence lives OUTSIDE.
+
+### Implementation hooks
+
+Most of this is a Stage 1.9 task. Captured here so the design
+intent doesn't get lost. See `design/stage1.9_tasks.md` Phase 1/2
+for the touch points (Outpost spritelayout chain, perimeter
+state-pick switches).
