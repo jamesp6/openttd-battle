@@ -31,15 +31,13 @@ function RunTests(t) {
 	// populate them with empty tables. We test the slots EXIST (so the
 	// class layout carries them) and then mimic the Start() init path.
 	t.Case("state_slots_declared");
-	t.AssertTrue(("outpost_mate_in"      in gs) &&
-	             ("outpost_owner"        in gs) &&
-	             ("ownership_matrix"     in gs) &&
-	             ("outpost_mate_damage"  in gs),
-		"MainGS declares outpost_mate_in / outpost_owner / ownership_matrix / outpost_mate_damage");
-	gs.outpost_mate_in     = {};
-	gs.outpost_owner       = {};
-	gs.ownership_matrix    = {};
-	gs.outpost_mate_damage = {};
+	t.AssertTrue(("outpost_mate_in"  in gs) &&
+	             ("outpost_owner"    in gs) &&
+	             ("ownership_matrix" in gs),
+		"MainGS declares outpost_mate_in / outpost_owner / ownership_matrix");
+	gs.outpost_mate_in  = {};
+	gs.outpost_owner    = {};
+	gs.ownership_matrix = {};
 
 	// --- OutpostOwner fallback ---------------------------------------
 	gs.human_company = 0;

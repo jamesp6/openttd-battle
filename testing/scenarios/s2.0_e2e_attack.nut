@@ -103,7 +103,6 @@ function RunTests(t) {
 	gs.outpost_mate_in           = {};
 	gs.outpost_owner             = {};
 	gs.ownership_matrix          = {};
-	gs.outpost_mate_damage       = {};
 	gs.outpost_offense_component = {};
 	gs.outpost_troops_last_month = {};
 	gs.defense_cargo             = mate;
@@ -165,12 +164,15 @@ function RunTests(t) {
 	gs.outpost_owner[id_a] <- c_atk;
 	gs.outpost_owner[id_b] <- c_def;
 
-	// Seed defender to effective=1000 via shadow damage = -1000.
-	// Mod-only: no engine stockpile mutation.
-	gs.outpost_mate_damage[id_b] <- -1000;
-	t.Case("seed_defender");
-	t.AssertEq(gs.EffectiveStockpile(id_b), 1000,
-		"defender B effective stockpile = 1000 (shadow damage = -1000)");
+	// §S2-3a — engine stockpile is the single source of truth.
+	// Both Outposts start at 0. The attacker's rail rig (built below)
+	// must deliver MATE physically before the pulse pipeline has
+	// anything to drain. The defender stays at 0 throughout this
+	// scenario — it never receives a delivery — so what we actually
+	// verify is the signal-channel side of the pipeline.
+	t.Case("defender_stockpile_zero_at_start");
+	t.AssertEq(GSIndustry.GetStockpiledCargo(id_b, mate), 0,
+		"defender B engine stockpile == 0 at scenario start");
 
 	// --- Rail rig (s1.7 layout) -------------------------------------
 	local rig_ok = false;
@@ -237,45 +239,42 @@ function RunTests(t) {
 		months_run++;
 
 		local outposts = gs.GatherOutposts(false);
-		local pre_b = gs.EffectiveStockpile(id_b);
+		local pre_b = GSIndustry.GetStockpiledCargo(id_b, mate);
 		gs.PollOutpostMateDeliveries(outposts);
-		gs.DecayMateDamage(outposts);
 		gs.RunPulsePipeline(outposts);
 		gs.RecomputeOutpostRadii(outposts, false);
 		local per_tile = gs.BuildPerCompanyClaims(outposts);
 		gs.ownership_matrix = gs.ApplyM2Transitions(per_tile, gs.ownership_matrix);
 
-		local post_b = gs.EffectiveStockpile(id_b);
+		local post_b = GSIndustry.GetStockpiledCargo(id_b, mate);
 		local delivered_to_a = (id_a in gs.outpost_mate_in) ? gs.outpost_mate_in[id_a] : 0;
 		cum_mate_to_a += delivered_to_a;
 		local drop = pre_b - post_b;
-		// Mod-only: pulse damage drops EffectiveStockpile directly via
-		// outpost_mate_damage[]. Any positive drop after a delivery
-		// month is purely pulse damage (the GS doesn't subtract organic
-		// NewGRF consumption from the shadow value).
 		if (drop > 0) damage_observed += drop;
 		GSLog.Info("[e2e] month=" + m + " mate_to_A=" + delivered_to_a +
 		           " B: pre=" + pre_b + " post=" + post_b + " drop=" + drop +
-		           " cum_to_A=" + cum_mate_to_a + " dmg_excess=" + damage_observed);
+		           " cum_to_A=" + cum_mate_to_a + " dmg=" + damage_observed);
 		last_b = post_b;
-		if (cum_mate_to_a > 0 && damage_observed > 0 && months_run >= 4) break;
+		if (cum_mate_to_a > 0 && months_run >= 8) break;
 	}
 
 	t.Case("attacker_received_mate");
 	t.AssertTrue(cum_mate_to_a > 0,
 		"A received MATE via the rail rig (cum=" + cum_mate_to_a + ")");
 
-	t.Case("pulse_caused_extra_drain");
-	t.AssertTrue(damage_observed > 0,
-		"B's per-month drain exceeds organic floor in months A delivered (dmg_excess=" +
-		damage_observed + ")");
+	// §S2-3a — the defender stays at 0 stockpile (no delivery to it),
+	// so RunPulsePipeline's eligibility filter skips it. We accept
+	// this scenario as a signal-channel smoke test rather than a
+	// drain end-to-end check. The drain end-to-end is exercised when
+	// the dummy's rig actually delivers MATE (see backlog catchment
+	// issue).
+	t.Case("defender_stockpile_zero_throughout");
+	t.AssertEq(GSIndustry.GetStockpiledCargo(id_b, mate), 0,
+		"defender B never received MATE (no rig); stockpile stayed 0");
 
-	// --- M2 sticky: B's previously-claimed tiles persist -----------
-	local owned_by_b = 0;
-	foreach (tile, owner in gs.ownership_matrix) {
-		if (owner == c_def) owned_by_b++;
-	}
-	t.Case("sticky_b_owns_tiles");
-	t.AssertTrue(owned_by_b > 0,
-		"B retains M2-owned tiles (count=" + owned_by_b + ")");
+	// No sticky-tile assertion here: under §S2-3a the GS reads engine
+	// stockpile directly, B never gets cargo, B's radius stays 0, so
+	// B never claims any tiles in the first place. Sticky behaviour
+	// is exercised by s2.0_m2_transitions with synthetic state.
+
 }

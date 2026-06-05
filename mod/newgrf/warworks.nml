@@ -1082,7 +1082,7 @@ produce (produce_outpost_arrival,
  * to zero this fire. On all other fires 0x50 = 0 and Troops are left
  * to keep accumulating (the live tally shown in the window). */
 produce (produce_outpost_periodic,
-    [MATE: min(incoming_cargo_waiting("MATE"), 10);
+    [MATE: min(incoming_cargo_waiting("MATE"), 10 + LOAD_TEMP(0x51));
      TRPS: (LOAD_TEMP(0x50) == 1) ? incoming_cargo_waiting("TRPS") : 0;],
     [],
     0
@@ -1115,6 +1115,35 @@ switch (FEAT_INDUSTRIES, SELF, sw_outpost_periodic,
         /* Record the current month so the next fire compares against
          * it. */
         STORE_PERM(current_month, 0x01),
+        /* ── Stage 2.0 §S2-3a — pulse-damage drain signal ─────────
+         *
+         * The GS encodes per-defender pulse damage into the engine's
+         * production_level field via GSIndustry.SetProductionLevel.
+         * Idle/baseline is prod_level=4 (PRODLEVEL_MINIMUM). To apply
+         * D MATE of damage, the GS sets prod_level = 4 + ceil(D / 9),
+         * waits Config.drain_sleep_ticks (≥ 1 periodic callback fire),
+         * then resets back to 4. The drain itself happens here: on
+         * the first periodic fire after the GS raises the signal we
+         * subtract (prod_level - 4) * 9 MATE from the input buffer
+         * (engine-clamped at the available stockpile via the produce
+         * action's `min`), then record the signal in perm 0x04 so
+         * subsequent fires at the SAME signal do not re-drain
+         * (idempotent — the GS's sleep window can legitimately span
+         * multiple periodic fires).
+         *
+         * Reset path: GS sets prod_level back to 4. Next callback
+         * fires with production_level == 4, the drain expression
+         * collapses to 0, and perm 0x04 also lands at 4.
+         *
+         * DRAIN_QUANTUM constant = 9 MATE per prod_level step. Must
+         * stay in sync with Config.drain_quantum_mate in
+         * mod/gs/config.nut. */
+        STORE_TEMP(
+            (production_level != 4 && production_level != LOAD_PERM(0x04))
+                ? (production_level - 4) * 9
+                : 0,
+            0x51),
+        STORE_PERM(production_level, 0x04),
     ]) {
     produce_outpost_periodic;
 }

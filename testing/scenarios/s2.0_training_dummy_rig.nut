@@ -53,7 +53,6 @@ function RunTests(t) {
 	gs.outpost_mate_in           = {};
 	gs.outpost_owner             = {};
 	gs.ownership_matrix          = {};
-	gs.outpost_mate_damage       = {};
 	gs.outpost_offense_component = {};
 	gs.outpost_troops_last_month = {};
 	gs.defense_cargo             = mate;
@@ -97,10 +96,9 @@ function RunTests(t) {
 	t.AssertEq(gs.outpost_owner[gs.training_dummy_iid], company,
 		"outpost_owner[dummy] == dummy_company id");
 
-	t.Case("seeded_effective_topup");
-	t.AssertEq(gs.EffectiveStockpile(gs.training_dummy_iid),
-		Config.training_dummy_topup,
-		"dummy EffectiveStockpile == Config.training_dummy_topup (shadow seed)");
+	t.Case("engine_stockpile_zero_at_spawn");
+	t.AssertEq(GSIndustry.GetStockpiledCargo(gs.training_dummy_iid, mate), 0,
+		"dummy engine MATE stockpile == 0 at spawn (no shadow seed)");
 
 	// --- Phase 2: BuildTrainingDummyRig under the dummy's mode. -----
 	local rig_ok = gs.BuildTrainingDummyRig(company);
@@ -182,8 +180,10 @@ function RunTests(t) {
 		local src_trans = (src_iid != -1)
 			? GSIndustry.GetLastMonthTransported(src_iid, mate) : -1;
 		if (src_trans > max_src_trans) max_src_trans = src_trans;
+		local dummy_stock = GSIndustry.GetStockpiledCargo(gs.training_dummy_iid, mate);
 		GSLog.Info("[rig-test] month=" + m + " delivered=" + d +
 		           " cum=" + cum_delivered + " src_trans=" + src_trans +
+		           " dummy_stock=" + dummy_stock +
 		           " train: " + v_state);
 		if (cum_delivered > 0) break;
 		if (max_src_trans > 0 && m - 23400 > 5) break;   // train working, no need to keep polling

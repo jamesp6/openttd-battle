@@ -235,16 +235,6 @@ class MainGS extends GSController {
     outpost_owner                  = null;
     ownership_matrix               = null;
 
-    // Stage 2.0 — shadow stockpile damage (mod-only, no engine patch).
-    //   outpost_mate_damage : industry_id -> cumulative pulse damage
-    //     (MATE units). EffectiveStockpile() reads this and subtracts
-    //     from the engine stockpile (or the dummy's virtual constant)
-    //     to give the radius/eligibility reads a damaged-down value.
-    //     Decays each month by mate_delivered_this_month (for human
-    //     Outposts) or by Config.training_dummy_regen (for the dummy).
-    //     Cleared when an Outpost is destroyed/removed.
-    outpost_mate_damage            = null;
-
     // Stage 2.0 — manual combat test "training dummy" state.
     //   training_dummy_iid       : industry id of the auto-spawned enemy
     //                              Outpost when Config.training_dummy_
@@ -512,7 +502,6 @@ function MainGS::Start() {
     if (this.outpost_mate_in            == null) this.outpost_mate_in            = {};
     if (this.outpost_owner              == null) this.outpost_owner              = {};
     if (this.ownership_matrix           == null) this.ownership_matrix           = {};
-    if (this.outpost_mate_damage        == null) this.outpost_mate_damage        = {};
     // Stage 2.0 manual-test dummy: -1 sentinel = not yet spawned /
     // not yet detected. All three are idempotent on this slot.
     if (this.training_dummy_iid       == null) this.training_dummy_iid       = -1;
@@ -2686,7 +2675,12 @@ function MainGS::FindRigBaseNearCenter() {
     local cx = GSMap.GetMapSizeX() / 2;
     local cy = GSMap.GetMapSizeY() / 2;
     local max_r = Config.training_dummy_search_radius;
-    // Expanding-ring scan from center.
+    // Region: 18 wide × 7 tall to fit the Stage 2.0 dummy rig layout
+    // (PLEN=5 source + PLEN=5 dest stations + depot + 5-tile track
+    // gap + a buffer column). The 3×3 Outpost footprint sits in the
+    // lower-right of the region, source [TEST] All Supplies in the
+    // lower-left.
+    local W = 18, H = 7;
     for (local r = 0; r <= max_r; r++) {
         for (local dx = -r; dx <= r; dx++) {
             for (local dy = -r; dy <= r; dy++) {
@@ -2694,13 +2688,12 @@ function MainGS::FindRigBaseNearCenter() {
                 local ady = (dy < 0) ? -dy : dy;
                 if (r > 0 && adx != r && ady != r) continue;
                 local ox = cx + dx, oy = cy + dy;
-                // Bounds + region flatness check (14 wide × 7 tall).
                 if (ox < 1 || oy < 1) continue;
-                if (ox + 14 >= GSMap.GetMapSizeX()) continue;
-                if (oy +  7 >= GSMap.GetMapSizeY()) continue;
+                if (ox + W >= GSMap.GetMapSizeX()) continue;
+                if (oy + H >= GSMap.GetMapSizeY()) continue;
                 local flat = true;
-                for (local x = 0; x < 14 && flat; x++) {
-                    for (local y = 0; y < 7 && flat; y++) {
+                for (local x = 0; x < W && flat; x++) {
+                    for (local y = 0; y < H && flat; y++) {
                         local t = GSMap.GetTileIndex(ox + x, oy + y);
                         if (!GSMap.IsValidTile(t))          { flat = false; break; }
                         if (!GSTile.IsBuildable(t))         { flat = false; break; }
@@ -2736,14 +2729,21 @@ function MainGS::SpawnTrainingDummy() {
 
     local rig_base = this.FindRigBaseNearCenter();
     if (rig_base == GSMap.TILE_INVALID) {
-        GSLog.Warning("[dummy] No flat 14x7 region within " +
+        GSLog.Warning("[dummy] No flat 18x7 region within " +
                       Config.training_dummy_search_radius +
                       " tiles of map center — dummy NOT spawned.");
         return false;
     }
     local bx = GSMap.GetTileX(rig_base);
     local by = GSMap.GetTileY(rig_base);
-    local outpost_tile = GSMap.GetTileIndex(bx + 10, by + 4);   // R+2
+    // Layout (R = by + 2 = rail row):
+    //   depot at (bx,   R), front (bx+1, R)
+    //   source station: 5 tiles, (bx+2..bx+6, R)
+    //   track gap:      (bx+7..bx+11, R)
+    //   dest station:   5 tiles, (bx+12..bx+16, R)
+    //   source industry [TEST] All Supplies at (bx+2, R+2)
+    //   Outpost (3x3) NW at (bx+12, R+2) — within dest station catchment
+    local outpost_tile = GSMap.GetTileIndex(bx + 12, by + 4);   // R+2
 
     // Build Outpost in deity scope (industries can be built without
     // a company under GSCompanyMode).
@@ -2773,16 +2773,19 @@ function MainGS::SpawnTrainingDummy() {
                     ? this.training_dummy_company
                     : Config.training_dummy_owner;
     this.outpost_owner[best_iid] <- tag;
-    // Stage 2.0 shadow-stockpile — seed the dummy's virtual MATE by
-    // setting damage to -topup (effective = engine - damage = 0 - (-topup)
-    // = topup). No engine mutation needed; the EffectiveStockpile helper
-    // reads this and reports the dummy as fully stocked.
-    this.outpost_mate_damage[best_iid] <- -Config.training_dummy_topup;
     this.EnsureNoClosure(best_iid);
+    // §S2-3a — the dummy starts at 0 MATE in its engine stockpile.
+    // It becomes targetable only once its companion train (built by
+    // BuildTrainingDummyRig under GSCompanyMode(dummy)) starts
+    // physically delivering MATE from the supply source. Until then
+    // its radius is 0 and FindNearestEligibleEnemy skips it. This
+    // is intentional: the manual playtest sees the dummy come on
+    // line organically once its rig settles, mirroring how a
+    // player's own Outpost would behave.
     GSLog.Info("[dummy] Training-dummy Outpost #" + best_iid +
                " spawned at tile " + outpost_tile + " (base=" + rig_base +
-               "), owner=" + tag + ", MATE seeded to " +
-               Config.training_dummy_topup + ".");
+               "), owner=" + tag + " (engine MATE stockpile = 0 " +
+               "until rig delivery).");
     return true;
 }
 
@@ -2815,25 +2818,31 @@ function MainGS::BuildTrainingDummyRig(dummy_company) {
     if (rig_base == GSMap.TILE_INVALID) return false;
     local bx = GSMap.GetTileX(rig_base);
     local by = GSMap.GetTileY(rig_base);
-    local R = by + 2, PLEN = 3;
+    local R = by + 2, PLEN = 5;
 
-    // s1.7 layout — source at bx+2, sink (the Outpost, already built
-    // by SpawnTrainingDummy) at bx+10. Stations sit on the row R, two
-    // tiles north of each industry's anchor.
+    // Stage 2.0 layout (PLEN=5, 18x7 region, dummy plays a 5-tile
+    // train + full-load source):
+    //
+    //   depot at (bx,    R) facing (bx+1, R)
+    //   source station   (bx+2..bx+6, R), 5 tiles
+    //   track gap        (bx+7..bx+11, R), 5 tiles
+    //   dest station     (bx+12..bx+16, R), 5 tiles
+    //   source industry  [TEST] All Supplies at (bx+2, R+2)
+    //   Outpost          NW corner (bx+12, R+2), 3x3 footprint
     local src_type = this.FindIndustryTypeByName("[TEST] All Supplies");
     if (src_type == -1) {
         GSLog.Warning("[dummy] [TEST] All Supplies type not resolved — " +
                       "rail rig NOT built. (Did you load the warworks GRF?)");
         return false;
     }
-    local srcT  = GSMap.GetTileIndex(bx + 2,  R + 2);
-    local stSrc = GSMap.GetTileIndex(bx + 2,  R);
-    local stA   = GSMap.GetTileIndex(bx + 10, R);
-    local depotT = GSMap.GetTileIndex(bx + 0, R);
-    local depotF = GSMap.GetTileIndex(bx + 1, R);
+    local srcT   = GSMap.GetTileIndex(bx +  2, R + 2);
+    local stSrc  = GSMap.GetTileIndex(bx +  2, R);
+    local stA    = GSMap.GetTileIndex(bx + 12, R);
+    local depotT = GSMap.GetTileIndex(bx +  0, R);
+    local depotF = GSMap.GetTileIndex(bx +  1, R);
 
-    // The supply source is also deity-built (the source is "neutral"
-    // — the dummy company doesn't own its industry, only its rail).
+    // The supply source is deity-built (neutral). Dummy company owns
+    // the rail + train below it; the source itself is open-market.
     if (!GSIndustryType.BuildIndustry(src_type, srcT)) {
         GSLog.Warning("[dummy] BuildIndustry refused for [TEST] All " +
                       "Supplies at " + srcT + " — rig NOT built.");
@@ -2859,29 +2868,59 @@ function MainGS::BuildTrainingDummyRig(dummy_company) {
         local NE = GSRail.RAILTRACK_NE_SW;
         local sS = GSRail.BuildRailStation(stSrc, NE, 1, PLEN, GSStation.STATION_NEW);
         local sA = GSRail.BuildRailStation(stA,   NE, 1, PLEN, GSStation.STATION_NEW);
+        // Lay the connecting track. Stations have their own implicit
+        // rail; we only need bx+1 (depot front) and bx+7..bx+11 (gap
+        // between source and dest stations).
         local track = true;
-        for (local x = bx + 1; x <= bx + 9; x++) {
-            if (x >= bx + 2 && x <= bx + 4) continue;
-            if (x >= bx + 10) continue;
+        for (local x = bx + 1; x <= bx + 11; x++) {
+            if (x >= bx + 2 && x <= bx + 6) continue;   // source station
             if (!GSRail.BuildRailTrack(GSMap.GetTileIndex(x, R), NE)) track = false;
         }
         local dep = GSRail.BuildRailDepot(depotT, depotF);
 
         local veh_ok = false;
         local lv = -1;
+        // 5-tile train: loco + 4 MATE-refitted wagons. Source order
+        // uses OF_FULL_LOAD so the train waits at the supply for a
+        // full payload before departing — keeps each delivery chunky
+        // enough to make the cargo monitor pick it up.
+        local wagons_built = 0;
         if (loco != -1 && mwagon != -1 && dep) {
             lv = GSVehicle.BuildVehicle(depotT, loco);
-            local wm = GSVehicle.BuildVehicleWithRefit(depotT, mwagon, this.defense_cargo);
-            if (GSVehicle.IsValidVehicle(lv) && GSVehicle.IsValidVehicle(wm)) {
-                GSVehicle.MoveWagon(wm, 0, lv, 0);
-                GSOrder.AppendOrder(lv, stSrc, GSOrder.OF_NONE);
-                GSOrder.AppendOrder(lv, stA,   GSOrder.OF_UNLOAD | GSOrder.OF_NO_LOAD);
-                veh_ok = GSVehicle.StartStopVehicle(lv);
+            if (GSVehicle.IsValidVehicle(lv)) {
+                // Build + attach each wagon one at a time. Attaching
+                // (MoveWagon) clears the depot slot, otherwise the
+                // engine refuses the next BuildVehicleWithRefit with
+                // ERR_NONE.
+                for (local i = 0; i < 4; i++) {
+                    GSController.Sleep(1);
+                    local w = GSVehicle.BuildVehicleWithRefit(depotT, mwagon, this.defense_cargo);
+                    if (!GSVehicle.IsValidVehicle(w)) {
+                        GSLog.Warning("[dummy] Wagon #" + (i + 1) +
+                                      "/4 BuildVehicleWithRefit refused — " +
+                                      GSError.GetLastErrorString());
+                        break;
+                    }
+                    if (!GSVehicle.MoveWagon(w, 0, lv, 0)) {
+                        GSLog.Warning("[dummy] MoveWagon for wagon #" +
+                                      (i + 1) + " refused — " +
+                                      GSError.GetLastErrorString());
+                        break;
+                    }
+                    wagons_built++;
+                }
+                if (wagons_built > 0) {
+                    GSOrder.AppendOrder(lv, stSrc, GSOrder.OF_FULL_LOAD);
+                    GSOrder.AppendOrder(lv, stA,   GSOrder.OF_UNLOAD | GSOrder.OF_NO_LOAD);
+                    veh_ok = GSVehicle.StartStopVehicle(lv);
+                }
             }
         }
         GSLog.Info("[dummy] Rig builder: sS=" + sS + " sA=" + sA +
                    " track=" + track + " depot=" + dep + " loco=" + loco +
-                   " mwagon=" + mwagon + " veh_ok=" + veh_ok);
+                   " mwagon=" + mwagon + " wagons_built=" + wagons_built +
+                   " veh_ok=" + veh_ok + " (PLEN=" + PLEN +
+                   ", target 4 wagons, OF_FULL_LOAD)");
         rig_ok = sS && sA && track && dep && veh_ok;
     }
     if (rig_ok) {
@@ -2908,48 +2947,15 @@ function MainGS::_WorkingRailType() {
     return 0xFF;
 }
 
-// Stage 2.0 — monthly shadow-stockpile damage decay.
-//
-// Drops damage on each Outpost by either (a) the amount of MATE
-// physically delivered to it this month (real Outposts; comes from
-// PollOutpostMateDeliveries), or (b) Config.training_dummy_regen
-// per month for the training dummy (which has no real cargo flow).
-// Clamped at MinDamageFor(iid) — 0 for real Outposts, -topup for the
-// dummy (so the dummy's "virtual base" stays at topup but no higher).
-//
-// Order matters: this runs AFTER PollOutpostMateDeliveries (so we know
-// each Outpost's delivered tally) but BEFORE RunPulsePipeline (so the
-// pulse compute reads the post-decay EffectiveStockpile when picking
-// targets and computing damage). This means a defender that took
-// MATE delivery this month sees its past damage restored before the
-// next pulse lands.
-function MainGS::DecayMateDamage(outposts) {
-    foreach (op in outposts.list) {
-        local regen;
-        if (op.id == this.training_dummy_iid) {
-            regen = Config.training_dummy_regen;
-        } else {
-            regen = ("mate_delivered" in op) ? op.mate_delivered : 0;
-        }
-        if (regen <= 0) continue;
-        local prior = (op.id in this.outpost_mate_damage)
-                          ? this.outpost_mate_damage[op.id] : 0;
-        local new_damage = prior - regen;
-        local min_damage = this.MinDamageFor(op.id);
-        if (new_damage < min_damage) new_damage = min_damage;
-        this.outpost_mate_damage[op.id] <- new_damage;
-    }
-}
-
-// Stage 2.0 manual-test compat shim. The old TopUpTrainingDummy used
-// the engine-patch SetStockpiledCargo to refill the dummy each month.
-// The mod-only shadow stockpile replaces that with DecayMateDamage
-// (the dummy's damage decays toward -topup every month). This stub
-// stays so existing callsites + the ProcessMonthEnd wiring keep
-// working without conditional checks.
-function MainGS::TopUpTrainingDummy() {
-    // no-op — see DecayMateDamage for the regen path.
-}
+// Stage 2.0 §S2-3a — no-op stubs (shadow-stockpile removed). The
+// monthly ProcessMonthEnd flow still references these so they stay
+// as zero-cost shims; pulse-driven drain now goes through the engine
+// stockpile directly via GSIndustry.SetProductionLevel signalling
+// (see RunPulsePipeline below). The dummy Outpost is restocked by
+// its companion train, not by a GS-side refill — same path a real
+// player's Outpost takes.
+function MainGS::DecayMateDamage(outposts) {}
+function MainGS::TopUpTrainingDummy() {}
 
 // Integer square root (deterministic; avoids float sqrt and any
 // Squirrel math-lib sandbox concerns). Returns floor(sqrt(n)) for
@@ -3019,13 +3025,13 @@ function MainGS::GatherOutposts(in_grace) {
 
     foreach (industry_id, _ in all) {
         if (GSIndustry.GetIndustryType(industry_id) != this.outpost_type) continue;
-        // Stage 2.0 — radius uses EFFECTIVE stockpile (engine value
-        // minus cumulative pulse damage in outpost_mate_damage). Real
-        // engine stockpile drains via the NewGRF produce callback and
-        // is still readable via the Outpost's industry window for
-        // cosmetic purposes; the radius below tracks the damaged-down
-        // value.
-        local s      = this.EffectiveStockpile(industry_id);
+        // Stage 2.0 §S2-3a — radius reads the engine stockpile
+        // directly. Pulse damage subtracts from this stockpile via
+        // the NewGRF production callback (driven by SetProductionLevel
+        // signalling from RunPulsePipeline), so a single source of
+        // truth carries the post-pulse value.
+        local s      = GSIndustry.GetStockpiledCargo(industry_id, this.defense_cargo);
+        if (s < 0) s = 0;
         local centre = GSIndustry.GetLocation(industry_id);
 
         // #67 — centre the territory claim on the visible tower, not the
@@ -3141,43 +3147,6 @@ function MainGS::GatherOutposts(in_grace) {
         seen[industry_id] <- true;
     }
     return { list = list, seen = seen };
-}
-
-// Stage 2.0 shadow stockpile (mod-only, no engine patch).
-//
-// Pulse damage cannot mutate the engine's accepted-cargo waiting field
-// from a Game Script. Instead the GS tracks SIGNED damage per Outpost
-// in outpost_mate_damage[iid]: positive damage drops the effective
-// stockpile; negative damage acts as a baseline "bonus" used to seed
-// the training dummy without needing real cargo deliveries.
-//
-//   effective_stockpile = max(0, engine_stockpile - damage)
-//
-// All gameplay reads (radius, eligibility, win check) go through
-// EffectiveStockpile so the damage is reflected in territory + combat
-// behaviour. The engine UI keeps showing the raw cargo waiting count
-// (cosmetic drift; matches the real NewGRF cargo flow).
-//
-// Returns the effective MATE units (>= 0). Returns 0 for invalid ids.
-function MainGS::EffectiveStockpile(iid) {
-    if (this.defense_cargo == -1) return 0;
-    if (!GSIndustry.IsValidIndustry(iid)) return 0;
-    local damage = (iid in this.outpost_mate_damage)
-                       ? this.outpost_mate_damage[iid] : 0;
-    local raw = GSIndustry.GetStockpiledCargo(iid, this.defense_cargo);
-    if (raw < 0) raw = 0;
-    local eff = raw - damage;
-    return (eff < 0) ? 0 : eff;
-}
-
-// Stage 2.0 — minimum damage value for an Outpost. The training dummy
-// has no real cargo delivery to refill it, so its damage is allowed to
-// go as negative as -Config.training_dummy_topup; that gives it a
-// virtual baseline equal to topup. Real Outposts can only have damage
-// >= 0 (no bonus from over-delivery).
-function MainGS::MinDamageFor(iid) {
-    if (iid == this.training_dummy_iid) return -Config.training_dummy_topup;
-    return 0;
 }
 
 // Stage 2.0 helper — claim_centre tile for an Outpost from its anchor
@@ -3296,7 +3265,7 @@ function MainGS::FindNearestEligibleEnemy(attacker_iid) {
         if (tgt_owner == attacker_owner) continue;
         if (tgt_owner == -1) continue;
 
-        local stock = this.EffectiveStockpile(iid);
+        local stock = GSIndustry.GetStockpiledCargo(iid, this.defense_cargo);
         if (stock <= 0) continue;
 
         local tgt_centre = this.OutpostClaimCentre(iid);
@@ -3348,9 +3317,11 @@ function MainGS::RecomputeOutpostRadii(outposts, in_grace) {
 
     foreach (op in outposts.list) {
         if (!GSIndustry.IsValidIndustry(op.id)) continue;
-        // Stage 2.0 — read POST-pulse effective stockpile (engine
-        // value minus accumulated damage in outpost_mate_damage).
-        local s = this.EffectiveStockpile(op.id);
+        // Stage 2.0 §S2-3a — re-read the engine stockpile (now
+        // post-pulse-drain since RunPulsePipeline ran SetProductionLevel
+        // signalling + sleep + reset just before this).
+        local s = GSIndustry.GetStockpiledCargo(op.id, this.defense_cargo);
+        if (s < 0) s = 0;
         local frac = s.tofloat() / plateau;
         if (frac > 1.0) frac = 1.0;
         local def_component = (max_radius.tofloat() * frac).tointeger();
@@ -3516,26 +3487,55 @@ function MainGS::RunPulsePipeline(outposts) {
         fire_log.append({ atk = op.id, tgt = target, d = d, dmg = dmg });
     }
 
-    // Apply phase. Per §S2-3 "Damage capped at the defender's CURRENT
-    // (pre-pulse) Materiel stockpile — excess wasted", cap each
-    // applied damage at the defender's pre-pulse EffectiveStockpile.
-    // Then accumulate into the GS-side outpost_mate_damage[] dict
-    // (engine stockpile is NOT mutated — see EffectiveStockpile).
-    local applied = 0;
+    // Apply phase — §S2-3a signal-based drain.
+    //
+    // For each defender with positive pending damage, encode the
+    // damage amount as a production_level signal:
+    //
+    //     signal = 4 + min(124, ceil(damage / drain_quantum_mate))
+    //
+    // The signal range 5..128 covers 9..1116 MATE per pulse with
+    // drain_quantum_mate = 9. SetProductionLevel(iid, signal) marks
+    // each defender simultaneously. We then sleep drain_sleep_ticks
+    // (>= one 256-tick produce callback fire) so the Outpost NewGRF's
+    // periodic callback observes the new prod_level, computes the
+    // drain via (prod_level - 4) * 9, calls subtract_input(MATE)
+    // (engine-clamped at the pre-pulse stockpile), and records the
+    // signal in perm 0x04. After sleep we reset prod_level to 4 on
+    // every touched defender so the next month's signal landing is
+    // detectable (current != last_drain_signal at signal time).
+    //
+    // The simultaneity from §S2-4 step 3 is preserved by computing
+    // ALL pulses against pre-pulse GetStockpiledCargo above, then
+    // raising every defender's signal before sleeping.
+    local touched = [];
     foreach (tgt_iid, dmg in pending) {
         if (!GSIndustry.IsValidIndustry(tgt_iid)) continue;
-        local pre = this.EffectiveStockpile(tgt_iid);
-        local applied_dmg = (dmg > pre) ? pre : dmg;
-        if (applied_dmg <= 0) continue;
-        local prior = (tgt_iid in this.outpost_mate_damage)
-                          ? this.outpost_mate_damage[tgt_iid] : 0;
-        this.outpost_mate_damage[tgt_iid] <- prior + applied_dmg;
-        applied++;
+        if (dmg <= 0) continue;
+        local steps = (dmg + Config.drain_quantum_mate - 1) / Config.drain_quantum_mate;
+        if (steps < 1)   steps = 1;
+        if (steps > 124) steps = 124;
+        local signal = 4 + steps;
+        if (GSIndustry.SetProductionLevel(tgt_iid, signal, false, null)) {
+            touched.append(tgt_iid);
+        } else {
+            GSLog.Warning("[pulse] SetProductionLevel(#" + tgt_iid +
+                          ", " + signal + ") refused — " +
+                          GSError.GetLastErrorString());
+        }
+    }
+
+    if (touched.len() > 0) {
+        GSController.Sleep(Config.drain_sleep_ticks);
+        foreach (tgt_iid in touched) {
+            if (!GSIndustry.IsValidIndustry(tgt_iid)) continue;
+            GSIndustry.SetProductionLevel(tgt_iid, 4, false, null);
+        }
     }
 
     if (Config.verbose_logging) {
         GSLog.Info("[pulse] " + fire_log.len() + " pulse(s) fired, " +
-                   applied + " defender(s) damaged");
+                   touched.len() + " defender(s) signalled for drain");
         foreach (row in fire_log) {
             GSLog.Info("  - Outpost #" + row.atk + " -> #" + row.tgt +
                        " d=" + row.d + " dmg=" + row.dmg + " MATE");
@@ -4375,13 +4375,6 @@ function MainGS::ProcessMonthEnd() {
     // these values directly as T_alloc.
     this.PollOutpostMateDeliveries(outposts);
 
-    // Stage 2.0 shadow-stockpile decay — drop accumulated damage by
-    // mate_delivered_this_month for real Outposts (cargo arrivals
-    // restore past damage) and by Config.training_dummy_regen for
-    // the training dummy (which has no real cargo flow). Runs BEFORE
-    // the pulse compute so pulses see the post-decay state.
-    if (!in_grace) this.DecayMateDamage(outposts);
-
     // Stage 2.0 §S2-4 steps 2-3 — pulse pipeline. Compute every pulse
     // against pre-pulse stockpiles, sum incoming damage per defender,
     // then apply all damages simultaneously (clamped at 0). No-op in
@@ -4961,7 +4954,6 @@ function MainGS::Load(version, data) {
     this.outpost_mate_in                = {};
     this.outpost_owner                  = {};
     this.ownership_matrix               = {};
-    this.outpost_mate_damage            = {};
     // Training dummy state — persisted across save/load so the dummy
     // doesn't lose its identity (especially the rig_built guard).
     this.training_dummy_iid             = -1;

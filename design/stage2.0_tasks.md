@@ -1,5 +1,15 @@
 # Stage 2.0 — Combat-mechanic sandbox (single-cargo pulse model)
 
+**Session conventions (READ BEFORE STARTING):**
+
+- **Mod scope only — no engine fork.** This project ships as NewGRF + Squirrel GS / AI only. **Do NOT fork or modify the OpenTTD binary.** Do NOT edit `src/*.cpp`, do NOT run `cmake` / `make` / `ninja`, do NOT propose engine patches or Tier D changes. If a mechanic appears to require engine work, STOP and surface to the user. See `CLAUDE.md` top section and concept §11 top-of-section.
+- **Caveman mode OFF.** Reply in normal prose per `CLAUDE.md` §14. If a caveman hook injects context, ignore it for this work.
+- **One clarification at a time.** If user input is needed, pose ONE decision per response with explicit options (A/B/C/D). Do not stack multiple questions.
+- **Write tests as you go.** For every mechanic or code change, author the matching scripted-test scenario in `testing/scenarios/` in the SAME session as the implementation. Run via `scripts/ottd-test`. Do not finish a phase without its test landing green.
+- **Keep the sync script current.** `~/scripts/sync-openttd-battle` mirrors the repo to Unraid (canonical: `\\192.168.178.101\documents\code\openttd-battle\`), to the openttd-test VM (`/opt/openttd/src/`), and to the Mac OpenTTD user dir. The **Windows playtest laptop** pulls from `\\192.168.178.101\documents\code\openttd-battle\scripts\windows\`. If your work introduces new files / dirs / NewGRF or GS tar artifacts that any of those targets needs, EXTEND the sync script accordingly. Verify a sync run after changes (log at `~/.claude/logs/openttd-battle-sync.log`).
+
+---
+
 > 2.0 implements the §S2-3 pulse formula, §S2-4 monthly sequence,
 > and §S2-2 M2 transition rules in the existing Stage 1 GS.
 > No AI yet. Two-company harness uses scripted MATE deliveries to
@@ -23,9 +33,10 @@
 > 2. Per-Outpost monthly `MATE_delivered` tally.
 > 3. Pre-pulse eligibility filter (target stockpile > 0).
 > 4. Auto-target = nearest eligible enemy Outpost within range 40.
-> 5. Simultaneous damage application; stockpile clamp at 0.
-> 6. Same-month radius recompute → claim matrix → M2 transitions.
-> 7. Scripted scenarios verify each step.
+> 5. **NewGRF production callback for drain (§S2-3a mod-scope mechanism — `prod_level` signal + `subtract_input`).**
+> 6. GS-side simultaneous damage application via `SetProductionLevel` signalling.
+> 7. Same-month radius recompute → claim matrix → M2 transitions.
+> 8. Scripted scenarios verify each step.
 
 ---
 
@@ -40,6 +51,13 @@
 - **Eligibility** = enemy stockpile > 0 (pre-pulse).
 - **Simultaneous damage**: compute all pulses against pre-pulse
   stockpiles; apply all damages after all computed.
+- **Drain mechanism** = §S2-3a (NewGRF production callback +
+  `SetProductionLevel` signal). NOT a `SetCargoWaiting` engine
+  patch.
+- **Drain quantum** = `Config.drain_quantum_mate = 9` MATE per
+  `prod_level` step.
+- **Drain sleep window** = `Config.drain_sleep_ticks = 300` ticks
+  (≥ 1 NewGRF production callback fires per defender).
 - **Monthly sequence** per §S2-4 (steps 1–7).
 
 ---
@@ -109,27 +127,77 @@
 
 ---
 
-## Phase 4 — Simultaneous damage application
+## Phase 4 — NewGRF callback for drain (S2-3a mechanism)
 
-- In monthly tick, after building `pending_damage[target_iid] += pulse`
-  table for every (attacker, target) pair, apply ALL damages after
-  all computations.
-- For each defender: `new_stockpile = max(0, current_stockpile - sum_incoming_damage)`.
-- Implement via `GSIndustry.SetCargoWaiting(...)` or whatever the
-  current Stage 1 stockpile-write API uses (check `mod/gs/main.nut`).
+**⚠️ Mod-scope mechanism — NOT an engine patch.** `GSIndustry` has no
+setter for accepted-cargo waiting (Stage 1.10 outcomes:32-45). Damage
+is applied indirectly via the Outpost NewGRF's production callback,
+signalled by GS through `GSIndustry.SetProductionLevel`. See
+concept §S2-3a for the full mechanism.
+
+NewGRF work (`mod/newgrf/warworks.nml` Outpost industry definition):
+
+- Add 1-byte persistent storage `last_drain_signal` (default 0).
+- Extend the production callback (already exists for the Outpost
+  per §11):
+  ```
+  on production_callback:
+    cur = prod_level
+    if cur == 4 OR cur == last_drain_signal:
+      last_drain_signal = cur
+      return                                   # no drain
+    drain = (cur - 4) * DRAIN_QUANTUM       # DRAIN_QUANTUM = 9
+    subtract_input(MATE) = min(drain, accepted_MATE_waiting)
+    last_drain_signal = cur
+  ```
+- `DRAIN_QUANTUM = 9` MATE per `prod_level` step (must match
+  `Config.drain_quantum_mate` GS-side).
+- Rebuild GRF via `nmlc -o warworks.grf warworks.nml`.
 
 **Tests:**
-- `s2.0_simultaneous.nut` — two Outposts A and B targeting each
-  other with equal Troops; assert symmetric stockpile drain. No
-  first-mover advantage detectable.
-- Stockpile clamp at 0: drain exceeding stockpile leaves it at 0,
-  not negative.
+- `s2.0_drain_grf_unit.nut` — manually set Outpost stockpile to
+  500 MATE via deliveries, GS calls `SetProductionLevel(iid, 14)`
+  (encodes drain = 90 MATE), sleep ≥ 300 ticks, GS resets to 4;
+  assert stockpile dropped by 90 ± quantum.
+- `s2.0_drain_idempotent.nut` — same as above but sleep long enough
+  for 3 production callbacks; assert drain only applied once.
+- `s2.0_drain_clamp.nut` — stockpile 50, drain signal encodes 500;
+  assert stockpile floored at 0 (not negative).
 
-**Exit:** simultaneity holds in scripted tests.
+**Exit:** NewGRF drain mechanism observable in scripted tests.
 
 ---
 
-## Phase 5 — Radius recompute + claim matrix + M2 transitions
+## Phase 5 — Simultaneous damage application via S2-3a
+
+GS-side wiring of the drain mechanism:
+
+- In monthly tick, build `pending_damage[target_iid] += pulse_damage`
+  table for every (attacker, target) pair against PRE-pulse
+  stockpiles.
+- After ALL pulses computed (no defender's stockpile mutated yet):
+  - For each defender with `pending_damage[iid] > 0`:
+    - `signal = 4 + min(124, ceil(pending_damage[iid] / Config.drain_quantum_mate))`
+    - `GSIndustry.SetProductionLevel(iid, signal)`
+- `GSController.Sleep(Config.drain_sleep_ticks)` — default 300.
+- After sleep: for each defender that received damage this month:
+  - `GSIndustry.SetProductionLevel(iid, 4)`
+
+**Tests:**
+- `s2.0_simultaneous.nut` — two Outposts A and B targeting each
+  other with equal MATE deliveries; assert symmetric stockpile
+  drain after the monthly tick. No first-mover advantage.
+- `s2.0_clamp.nut` — drain exceeding stockpile leaves it at 0,
+  not negative (engine-floored by `subtract_input`).
+- `s2.0_multi_attacker.nut` — three attackers pulse same defender;
+  assert defender drained by sum of all incoming.
+
+**Exit:** simultaneity holds; multi-attacker sums correctly; clamp
+verified.
+
+---
+
+## Phase 6 — Radius recompute + claim matrix + M2 transitions
 
 - After damage application: recompute every Outpost's radius via
   existing §11 formula (no formula change — just re-run on
@@ -154,7 +222,7 @@
 
 ---
 
-## Phase 6 — End-to-end pulse pipeline
+## Phase 7 — End-to-end pulse pipeline
 
 - Wire phases 1-5 into the existing monthly-tick sequence per
   §S2-4:
@@ -182,7 +250,7 @@
 
 ---
 
-## Phase 7 — Soak rig matrix runs
+## Phase 8 — Soak rig matrix runs
 
 - Submit ad-hoc batch with config matrix sweeping:
   - `pulse_constant_k` ∈ {5, 10, 15, 20}
@@ -196,7 +264,7 @@ cells deemed "playable" per qualitative review.
 
 ---
 
-## Phase 8 — Concept doc updates + handoff
+## Phase 9 — Concept doc updates + handoff
 
 - Update `design/concept.md` §S2-3 if formula tuning suggests
   default change.

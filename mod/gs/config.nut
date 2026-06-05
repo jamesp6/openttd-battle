@@ -336,6 +336,30 @@ Config <- {
     pulse_constant_k = 10,
     pulse_auto_range = 40,
 
+    // Stage 2.0 §S2-3a — NewGRF-callback drain mechanism.
+    //
+    // Pulse damage is applied by the GS encoding the damage amount
+    // into the engine's production_level field via
+    // GSIndustry.SetProductionLevel. The Outpost NewGRF's periodic
+    // production callback detects the prod_level change and
+    // subtracts (level - 4) * drain_quantum_mate MATE from the
+    // accepted-cargo buffer; idempotent via the perm-register signal
+    // tracker (mod/newgrf/warworks.nml sw_outpost_periodic).
+    //
+    //   drain_quantum_mate  : MATE units subtracted per prod_level
+    //                         step above the baseline of 4. 9 MATE
+    //                         per step gives a workable encoding
+    //                         range of 9..1116 MATE per pulse
+    //                         (signal values 5..128).
+    //   drain_sleep_ticks   : how long the GS waits between setting
+    //                         the drain signal and resetting to 4.
+    //                         Must be > 256 (one full produce_256_ticks
+    //                         period) so the NewGRF callback is
+    //                         guaranteed to see and act on the signal.
+    //                         300 ticks ≈ 4 seconds at default speed.
+    drain_quantum_mate = 9,
+    drain_sleep_ticks  = 300,
+
     // ---------------------------------------------------------------
     // Stage 2.0 — manual combat test / "training dummy" opponent
     // ---------------------------------------------------------------
@@ -368,15 +392,6 @@ Config <- {
     //                              the dummy starts at 100% radius.
     training_dummy_enabled = true,
     training_dummy_owner   = 99,
-    training_dummy_topup   = 1000,
-
-    // Stage 2.0 — dummy's virtual stockpile regen rate in MATE per
-    // month. The dummy's effective stockpile = training_dummy_topup -
-    // accumulated_damage; each month the damage shrinks by this rate
-    // (clamped at 0). 200 MATE/month means roughly the same drain
-    // rate as a Stage 1.7 train and produces a satisfying "attack
-    // -> defender weakens -> defender recovers" loop over 5-10 months.
-    training_dummy_regen   = 200,
 
     // Stage 2.0 — name of the bundled AI we look for to identify
     // the dummy's company slot. The AI sets its company name to

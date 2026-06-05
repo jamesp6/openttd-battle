@@ -14,7 +14,7 @@
  *   2. training_dummy_iid is set to that Outpost's id.
  *   3. outpost_owner[iid] == Config.training_dummy_owner (the
  *      sentinel that satisfies the enemy-eligibility check).
- *   4. The dummy's MATE stockpile == Config.training_dummy_topup
+ *   4. The dummy's engine MATE stockpile starts at 0 (no shadow seed)
  *      immediately after spawn.
  *   5. SpawnTrainingDummy is idempotent (second call no-ops).
  *   6. TopUpTrainingDummy restores stockpile after damage. We drain
@@ -37,7 +37,6 @@ function RunTests(t) {
 	gs.outpost_mate_in           = {};
 	gs.outpost_owner             = {};
 	gs.ownership_matrix          = {};
-	gs.outpost_mate_damage       = {};
 	gs.outpost_offense_component = {};
 	gs.outpost_troops_last_month = {};
 	gs.defense_cargo             = mate;
@@ -90,17 +89,12 @@ function RunTests(t) {
 		Config.training_dummy_owner,
 		"dummy's owner is Config.training_dummy_owner");
 
-	// Effective stockpile = topup. Mod-only shadow stockpile: damage
-	// initialised to -topup so EffectiveStockpile = 0 - (-topup) = topup.
-	local seeded_dmg = (gs.training_dummy_iid in gs.outpost_mate_damage)
-	                      ? gs.outpost_mate_damage[gs.training_dummy_iid] : 0;
-	t.Case("dummy_seeded_damage");
-	t.AssertEq(seeded_dmg, -Config.training_dummy_topup,
-		"dummy outpost_mate_damage seeded to -Config.training_dummy_topup");
-	t.Case("dummy_effective_topup");
-	t.AssertEq(gs.EffectiveStockpile(gs.training_dummy_iid),
-		Config.training_dummy_topup,
-		"dummy EffectiveStockpile == Config.training_dummy_topup");
+	// §S2-3a — engine stockpile starts at 0; the dummy comes online
+	// after its companion train delivers MATE physically. Verify the
+	// engine stockpile is what we expect at spawn.
+	t.Case("dummy_engine_stockpile_zero");
+	t.AssertEq(GSIndustry.GetStockpiledCargo(gs.training_dummy_iid, mate),
+		0, "dummy engine stockpile == 0 at spawn (no shadow seed)");
 
 	// OutpostOwner resolution.
 	t.Case("OutpostOwner_returns_sentinel");
@@ -123,35 +117,20 @@ function RunTests(t) {
 	t.AssertEq(after2_outposts, after_outposts,
 		"no second Outpost added by repeat spawn call");
 
-	// --- Phase 3: damage + monthly regen via DecayMateDamage --------
-	// Simulate damage by raising outpost_mate_damage; effective drops.
-	// Then call DecayMateDamage with the dummy in outposts.list; the
-	// dummy's damage should reduce by Config.training_dummy_regen each
-	// call, clamped at -Config.training_dummy_topup.
-	gs.outpost_mate_damage[gs.training_dummy_iid] = -100;  // effective = 100
-	t.Case("damaged_effective");
-	t.AssertEq(gs.EffectiveStockpile(gs.training_dummy_iid), 100,
-		"after damage = -100, effective = 100");
+	// --- Phase 3: SetProductionLevel signaling reaches the dummy ----
+	// Verify the §S2-3a drain channel: SetProductionLevel(iid, 13)
+	// should encode a 9*(13-4) = 81 MATE drain attempt; GS reads back
+	// the new prod_level. The actual stockpile drain depends on
+	// engine cargo flow (verified in s2.0_drain_grf* + e2e tests).
+	GSIndustry.SetProductionLevel(gs.training_dummy_iid, 13, false, null);
+	t.Case("signal_raised");
+	t.AssertEq(GSIndustry.GetProductionLevel(gs.training_dummy_iid), 13,
+		"SetProductionLevel raised dummy's prod_level to 13");
 
-	local synth_outposts = { list = [{ id = gs.training_dummy_iid }], seen = {} };
-	gs.DecayMateDamage(synth_outposts);
-
-	local expected_after_regen = -100 - Config.training_dummy_regen;
-	if (expected_after_regen < -Config.training_dummy_topup) {
-		expected_after_regen = -Config.training_dummy_topup;
-	}
-	t.Case("regen_applied");
-	t.AssertEq(gs.outpost_mate_damage[gs.training_dummy_iid],
-		expected_after_regen,
-		"DecayMateDamage applied training_dummy_regen toward -topup");
-
-	// Force damage well below the floor to verify clamp.
-	gs.outpost_mate_damage[gs.training_dummy_iid] = -Config.training_dummy_topup;
-	gs.DecayMateDamage(synth_outposts);
-	t.Case("regen_clamped");
-	t.AssertEq(gs.outpost_mate_damage[gs.training_dummy_iid],
-		-Config.training_dummy_topup,
-		"regen clamps at -Config.training_dummy_topup");
+	GSIndustry.SetProductionLevel(gs.training_dummy_iid, 4, false, null);
+	t.Case("signal_reset");
+	t.AssertEq(GSIndustry.GetProductionLevel(gs.training_dummy_iid), 4,
+		"SetProductionLevel reset dummy's prod_level to 4 (baseline)");
 
 	// --- Phase 4: dummy is targetable by an attacker ----------------
 	// Synthetic attacker: a fake Outpost id with a different owner.
