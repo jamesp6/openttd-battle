@@ -30,13 +30,60 @@ Config <- {
     // Player economy
     // ---------------------------------------------------------------
 
-    // One-off cash bonus granted to the human company at game start
-    // (on ET_COMPANY_NEW). Default OpenTTD start is ~£100,000 with
-    // the standard loan; 100_000_000 = £100M. Stage 1.2 raised this
-    // from £10M because the new Materiel Plant + longer
-    // supply chains under continuous radius eat budget faster than
-    // the Stage 1.0/1.1 fixed-radius prototype.
-    starter_cash_bonus = 100000000,
+    // Stage 1.10 (revised 2026-06-03, Option 1) — pre-HQ cash is
+    // intentionally minimal: enough to cover the engine's HQ build
+    // fee plus a small buffer for retries, too small to fund any
+    // meaningful infrastructure or industry. The real budget unlocks
+    // when the player places their HQ inside the corner radius —
+    // see `hq_placement_reward` below.
+    //
+    // Pre-HQ industry funding is GS-refunded (HandleIndustryOpen
+    // gate); pre-HQ relocation fees are also refunded by the GS
+    // until the HQ-corner-validity check passes, so a misplaced
+    // HQ doesn't self-bankrupt the player.
+    starting_cash = 10000,
+
+    // Stage 1.10 — borrowing ceiling, in pounds. Written into the
+    // engine's `difficulty.max_loan` setting at GS start. 0 disables
+    // loans entirely (current model). Note: starting_cash +
+    // max_loan_amount is the player's total opening spend capacity.
+    max_loan_amount = 0,
+
+    // Stage 1.10 — one-shot reward credited to the company the first
+    // time the GS sees a HQ inside the corner radius
+    // (PollHQRelocationFor). Replaces the previous "set balance to
+    // £1M up front" approach: now the player has to place their HQ
+    // CORRECTLY to unlock the real budget. Idempotent via
+    // hq_reward_paid flag.
+    hq_placement_reward = 500000,
+
+    // RETIRED (Stage 1.10 L6) — kept defined at 0 so old save data
+    // that still references `bonus_pending` does not blow up. The
+    // RegisterCompany hook no longer reads this; the £1M target is
+    // ApplyStartingFinances above. Delete after a couple of stages
+    // if no straggler save files reference it.
+    starter_cash_bonus = 0,
+
+    // Stage 1.10 L2 — Chebyshev-tile radius around the nearest map
+    // corner within which the HQ must be placed. The GS validates on
+    // first HQ sighting and on every relocation; an invalid target is
+    // snapped to the nearest corner-area land tile via
+    // BuildCompanyHQ + a news entry.
+    hq_corner_max_distance = 10,
+
+    // Stage 1.10 — match length in in-game months, used to compute the
+    // "victory decided on the first day of year ####" wording in the
+    // welcome briefing. Concept §11 "(c) Time limit fallback" sets the
+    // baseline at 30 months. The actual end-of-match enforcement still
+    // lives in CheckVictory / time-limit logic (Stage 2+); this knob
+    // is currently only consumed by the briefing text builder.
+    match_months = 30,
+
+    // Stage 1.10 — number of Outposts each company funds for free.
+    // The cost charged at industry-open is refunded for the first N.
+    // After the count exceeds N, the player pays `outpost_build_cost_
+    // production` each time. Pairs with the welcome briefing rule #2.
+    outpost_free_count = 5,
 
     // ---------------------------------------------------------------
     // Post-gen starter setup (Stage 1.5 Phase 5)
@@ -105,14 +152,16 @@ Config <- {
     //     "production" — charge outpost_build_cost_production (£100k).
     //     "testing"    — charge nothing. Used during 1.x feature work.
     //
-    // STAGE 1.5 AUDIT GATE: this MUST be flipped to "production" before
-    // any competitive match. Stage 1.5 Phase 8 verifies it. The flip
-    // needs no recompile — edit this value and restart OpenTTD.
-    outpost_cost_mode = "testing",
+    // STAGE 1.5 AUDIT GATE: flipped to "production" by Stage 1.10
+    // (2026-06-01) as part of the £50k starter + £1M HQ-reward +
+    // £500k Outpost economy. Stage 1.5 Phase 8 verification stands.
+    outpost_cost_mode = "production",
 
-    // Production-mode Outpost build cost, in pounds. Concept §11 v1
-    // baseline = £100,000. Demolition refund is floor(0.5 * this).
-    outpost_build_cost_production = 100000,
+    // Production-mode Outpost build cost, in pounds. Bumped 2026-06-01
+    // from £100,000 to £500,000 to match the Stage 1.10 economy
+    // (post-HQ-reward budget = £1.05M; first 5 Outposts free; further
+    // ones cost £500k each). Demolition refund is floor(0.5 * this).
+    outpost_build_cost_production = 500000,
 
     // ---------------------------------------------------------------
     // Terraform rate-limit (Stage 1.3 Phase 3)
@@ -265,6 +314,90 @@ Config <- {
     border_fence_view            = 0,
 
     // ---------------------------------------------------------------
+    // Stage 2.0 — pulse damage system (combat sandbox)
+    // ---------------------------------------------------------------
+    //
+    // Concept §S2-3 pulse formula:
+    //   damage = min(int(MATE_delivered * pulse_constant_k / d),
+    //                MATE_delivered / 2)
+    // with d = Chebyshev distance between attacker and target Outpost
+    // claim_centres.
+    //
+    //   pulse_constant_k   : proximity-leverage constant (numerator).
+    //                        At k=10 the cap T_alloc/2 is hit at d <= 20.
+    //                        Raising k flattens the cap further out
+    //                        (more damage at longer range); lowering it
+    //                        pulls the cap closer. Soak-rig Phase 7
+    //                        sweep is k in {5, 10, 15, 20}.
+    //   pulse_auto_range   : Chebyshev range cap for the auto-targeting
+    //                        modes. Enemy Outposts outside this radius
+    //                        are skipped (no target). Phase 7 sweep is
+    //                        range in {20, 40, 60}.
+    pulse_constant_k = 10,
+    pulse_auto_range = 40,
+
+    // ---------------------------------------------------------------
+    // Stage 2.0 — manual combat test / "training dummy" opponent
+    // ---------------------------------------------------------------
+    //
+    // When training_dummy_enabled = true, the GS auto-spawns one
+    // enemy Outpost at the opposite map corner from the human's
+    // starter, tags it with a sentinel owner id (training_dummy_owner),
+    // and tops up its MATE stockpile to training_dummy_topup every
+    // month so it stays alive as a stable attack target. The player
+    // can then build a supply line + their own Outpost in range and
+    // attack the dummy through the pulse pipeline.
+    //
+    // The dummy NEVER fires back — it has no MATE delivered (the
+    // monthly top-up bypasses GSCargoMonitor) so its mate_delivered
+    // is always 0, so RunPulsePipeline skips it as an attacker. Pure
+    // target practice.
+    //
+    // No second AI / second human is required. The sentinel owner id
+    // is just a number that doesn't match the human's company id,
+    // which is enough to satisfy FindNearestEligibleEnemy's
+    // "tgt_owner != attacker_owner" filter.
+    //
+    //   training_dummy_enabled   : master switch. Default false so
+    //                              normal play is unaffected.
+    //   training_dummy_owner     : sentinel company id for the dummy.
+    //                              99 = far outside any real
+    //                              ScriptCompany id range.
+    //   training_dummy_topup     : MATE units re-applied every month.
+    //                              1000 matches defense_cap_units so
+    //                              the dummy starts at 100% radius.
+    training_dummy_enabled = true,
+    training_dummy_owner   = 99,
+    training_dummy_topup   = 1000,
+
+    // Stage 2.0 — dummy's virtual stockpile regen rate in MATE per
+    // month. The dummy's effective stockpile = training_dummy_topup -
+    // accumulated_damage; each month the damage shrinks by this rate
+    // (clamped at 0). 200 MATE/month means roughly the same drain
+    // rate as a Stage 1.7 train and produces a satisfying "attack
+    // -> defender weakens -> defender recovers" loop over 5-10 months.
+    training_dummy_regen   = 200,
+
+    // Stage 2.0 — name of the bundled AI we look for to identify
+    // the dummy's company slot. The AI sets its company name to
+    // exactly this string in mod/ai/warworks_dummy/main.nut; the GS
+    // matches on that string in RegisterCompany. If the player loads
+    // a different AI (e.g. AAAHogEx or a custom one), the GS won't
+    // detect a dummy and the rig won't build.
+    //
+    // To use a different AI, change BOTH the string the AI sets via
+    // AICompany.SetName(...) AND this knob.
+    training_dummy_ai_name = "Warworks Dummy",
+
+    // Stage 2.0 — rig placement. The GS searches for a flat 14x7
+    // region within `training_dummy_search_radius` Chebyshev tiles
+    // of map center, then builds the s1.7-style rig (depot + 2
+    // stations + track + train) on it. Smaller radius = closer to
+    // exact center but may fail on hilly maps; larger = more chance
+    // of finding flat land.
+    training_dummy_search_radius = 90,
+
+    // ---------------------------------------------------------------
     // Stage 1 enforcement
     // ---------------------------------------------------------------
 
@@ -278,12 +411,13 @@ Config <- {
     // Victory
     // ---------------------------------------------------------------
 
-    // Fraction of buildable map tiles the player must claim (cover
-    // with stocked Outpost territory) to trigger Stage 1 victory.
-    // 0.5 = 50%. Stage 1 has only the human company so this is
-    // essentially "dominate half the map". Stage 2+ replaces this
-    // with a competitive condition.
-    victory_tile_ratio = 0.5,
+    // Fraction of buildable map tiles a company must claim (cover
+    // with stocked Outpost territory) to trigger sudden-death
+    // victory. 0.75 = 75% (raised 2026-06-02 from 0.5). The threshold
+    // is also rendered into the welcome briefing intro paragraph
+    // (BuildWelcomeBody) so the player always sees the live number.
+    // Stage 2+ keeps the same knob but evaluates per company.
+    victory_tile_ratio = 0.75,
 
     // ---------------------------------------------------------------
     // HQ relocation (Stage 1.6)

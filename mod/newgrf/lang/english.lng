@@ -1,8 +1,8 @@
 ##grflangid 0x01
 ##plural 0
 
-STR_GRF_NAME            :Battle mod — Warworks (Stage 1.9 v9)
-STR_GRF_DESC            :Stage 1.9 — Outpost storage redesign (north-edge sheds + W/E ground stockpiles + SW-edge troops cascade), Barracks Materiel-storage display, raw-output pin, deterministic corner founding, Materiel refit on vanilla Goods Van + Troops refit on vanilla Passenger Carriage.{}Munitions Works = vanilla inputs → Materiel; Barracks = Materiel + Civilians → Troops; HQ Construction Site marks a pending HQ relocation.{}Civilians = relabelled Passengers.{}Artillery Train (formerly bundled here as "Gustav") moved to standalone development GRF mod/newgrf/artillery_train/.
+STR_GRF_NAME            :Warworks (V1.10)
+STR_GRF_DESC            :Warworks (V1.10) — single-player opening: mandatory HQ placement gate, HQ-sustained first Outpost (within 10 tiles), first-time briefing on HQ build, raw producers removed from the fund dialog, starting balance £1M cash with loans disabled.{}Munitions Works = vanilla inputs → Materiel; Barracks = Materiel + Civilians → Troops; HQ Construction Site marks a pending HQ relocation.{}Civilians = relabelled Passengers.{}Artillery Train (formerly bundled here as "Gustav") moved to standalone development GRF mod/newgrf/artillery_train/.
 STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
 
 STR_IND_OUTPOST         :Outpost

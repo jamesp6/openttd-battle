@@ -29,61 +29,78 @@ territory at time-limit.
 
 ## 3. Stage order (build & test sequence)
 
-Stages ordered by **risk-first**, not conceptual difficulty. Prove the
-core loop in single-player before touching multiplayer demolition;
-validate the highest-risk mechanic before asset work; layer demand last;
-polish last of all.
+**SCOPE CUT 2026-06-04.** Stages 3 (custom industry chain) and 4
+(dual-cargo consumption) **dropped**. Vanilla familiarity is the
+"easy-pickup" feel target — Food/Petrol/Weps/Ammo and the
+Materiel/Troops split add complexity without proportional
+gameplay gain. Single-cargo model carries forward. Polish
+renumbers from old Stage 5. See §11 "Stage 2 scope reduction
+(2026-06-04)" for the lock-set.
 
-1. Single-player territory loop (placeholder art, default cargo)
-2. Two-player + AI, ownership flip — **highest technical risk**
-3. Custom industry chain (Food/Petrol/Weps/Ammo → Supplies)
-4. Dual cargo (Materiel stockpile + Troops throughput)
-5. Polish: animations, fog of war
+Active stages:
 
-## 4. Core mechanic: dual cargo, logistics-as-combat (LOCKED)
+1. Single-player territory loop (Stage 1 — shipped, single
+   cargo, single Outpost size, no targeting UI).
+2. Two-player + AI, ownership flip, minimum combat (Stage 2 —
+   single cargo, single `nearest` targeting, single Outpost
+   size, M2 hold-until-claimed territory, AI strategy layer).
+   See `design/stage2_plan.md` for the 2.x sub-stage breakdown.
+3. Polish (was old Stage 5) — animations, multi-target UI,
+   Outpost size tiers, optional fog of war (parked per §11),
+   any features deferred from Stage 2.
+
+Old §7 (Stage 3 industry chain) and §8 (Stage 4 dual cargo)
+retained below as deprecated reference for design archaeology
+only — do not implement from them.
+
+## 4. Core mechanic: single-cargo logistics-as-combat (LOCKED 2026-06-04)
 
 Original "build more depots to apply more pressure" model turned the
 core decision into busy-work. Planting buildings is not fun; choosing
 where to commit force is.
 
-Every Outpost interacts with two front-line cargoes:
+Every Outpost handles **a single front-line cargo, `MATE`** (Materiel —
+name retained from Stage 1; functionally just "supplies"):
 
-- **Materiel** (stockpiled, capped per Outpost). Drained each month by
-  incoming pressure from adjacent enemy Outposts. Defends territory.
-- **Troops** (unstockpiled, consumed monthly). Every unit delivered
-  to an Outpost during the month contributes to that Outpost's
-  end-of-month offensive pulse against a chosen enemy. Excess is
-  wasted. Projects pressure.
+- **MATE** (stockpiled, capped per Outpost). Drained each month by
+  incoming enemy pulses (and a small placeholder passive monthly
+  consumption — §11:99 knob). Defends territory.
+- **The same MATE flow projects offensive pressure.** Every unit of
+  MATE delivered to an Outpost during the month tops up the
+  stockpile AND counts toward that Outpost's end-of-month offensive
+  pulse against the nearest eligible enemy Outpost. Single cargo,
+  single flow, double duty. Excess delivered is wasted (above cap).
 - **No player-set tier or operational knob.** Combat strength is
-  directly proportional to how much Troops the player's rail
-  network can land at the right Outpost. There is no button to
-  click — only trains to dispatch.
+  proportional to MATE delivered. Only trains to dispatch.
+- **No player-chosen targeting in Stage 2 v1.** Every Outpost's
+  pulse fires at the **nearest eligible enemy Outpost** within
+  range 40 (§S2-3). Five-mode targeting UI deferred to polish.
+- **Single Outpost size in Stage 2 v1.** Medium 3×3 only.
+  Small/Large size tiers deferred to polish.
 
-**Radius of influence is dynamic** and computed from the Outpost's
-current Materiel stockpile, monthly Troops delivered, and footprint
-altitude (full formula locked in §11). Where you build = what you
-claim; what you ship = how hard you push. Geography decides what
-you can reach; logistics decides how hard you press.
+**Radius of influence is dynamic** — formula in §11 unchanged
+(`defensive_component + offensive_component + altitude_level`); under
+the single-cargo model both components read off MATE deliveries +
+stockpile. Where you build = what you claim; what you ship = how
+hard you push.
 
-How opponent feels pressure: trains of Troops arriving at one of my
-Outposts fire a monthly pulse at a targeted enemy Outpost, draining
-its Materiel stockpile. If the defender cannot keep their stockpile
-above the supply curve, their radius shrinks and territory reverts to
-neutral. Not direct damage — pressure expressed as cargo flows.
+How opponent feels pressure: trains of MATE arriving at one of my
+Outposts fuel a monthly pulse at the nearest enemy Outpost in range,
+draining its MATE stockpile. M2 hold-until-claimed (§S2-2) decides
+territory; pulses suppress enemy radii by draining their stockpile.
 
-Anti-exploit: every Outpost pays its own Materiel cost against
-incoming pressure, so spamming Outposts in a contested sector
-increases total drain rather than diluting it. Each new Outpost is a
-new logistical burden to feed.
+Anti-exploit: every Outpost pays its own MATE cost against incoming
+pressure (and against the passive drain), so spamming Outposts in
+a contested sector increases total drain rather than diluting it.
 
 ### Cross-stage implications
 
-- S1: Outposts have a Materiel cap and a monthly stockpile decrement
-  from day one. No tier mechanic — Stage 1 uses placeholder Goods as
-  the single front-line cargo while the dual-cargo split lands in S4.
-- S2: AI must understand monthly Troops throughput allocation and
-  targeting-mode selection as strategic levers — not just "build
-  more Outposts."
+- S1: Outposts have a MATE cap and a monthly placeholder passive
+  drain from day one. No tier mechanic. Shipped.
+- S2: minimum combat + AI. Single cargo, single targeting mode,
+  single Outpost size, M2 sticky territory. See §S2 lock set.
+- S3 (polish): multi-mode targeting UI, size tiers, animations,
+  any features deferred from S2.
 - S4: implements the actual dual-cargo consumption rules per §11
   (Materiel stockpile drain + Troops end-of-month pulse + targeting
   modes + altitude multipliers).
@@ -175,10 +192,15 @@ following the pivot to AAAHogEx. To be re-done.
   reads via `AISignList` / `AISign.GetName`. No engine patch, no new
   `ScriptOutpost` class. Stays inside Tier A+B+C; vanilla binary
   remains usable; BaNaNaS distribution remains possible.
-- **Format:** `OUTPOST|<industry_id>|<owner>|<radius>|<stock>|<mode>`.
-  Long prefix to survive collisions with player-authored signs; AI
-  ignores malformed entries silently. Schema version bump = new prefix
-  (`OUTPOST2|...`) so old and new can coexist during transition.
+- **Format (locked 2026-06-04):** `OUTPOST2|<industry_id>|<owner>|<mode>`.
+  Trimmed from the earlier `OUTPOST|id|owner|radius|stock|mode` shape;
+  `stock` is readable directly via `GSIndustry.GetStockpiledCargo` and
+  `radius` is derivable from `§11` formula inputs, so neither needs to
+  ride the sign channel. Long prefix to survive collisions with player-
+  authored signs; AI ignores malformed entries silently. Schema bumped
+  to `OUTPOST2|...` for the trim; older `OUTPOST|...` parsers and signs
+  are ignored — no coexistence period needed because the channel is not
+  yet in production. Future bumps follow the same `OUTPOSTn|...` pattern.
 - **Refresh cadence:** GS rewrites the sign set on the monthly
   boundary update (same tick as territory recompute) and on Outpost
   state changes (founded, depleted, demolished, mode-change). AI
@@ -223,14 +245,17 @@ land ownership for industries. If pure-script proves unable to
 demolish a specific tile class cross-company, the affected mechanic
 must be redesigned around the gap — not patched.
 
-## 7. Stage 3 — Military industry chain
+## 7. Stage 3 — Military industry chain — DROPPED 2026-06-04
 
-> **SUPERSEDED** by the §11 "Munitions Works — milsup production
-> chain" lock. The two-level Food/Petrol/Weps/Ammo → Materiel /
-> Troops chain below is replaced by a single Munitions Works
-> converting many inputs → single `Materiel` cargo, immediate
-> per-delivery conversion. Section kept for history only. Do not
-> implement from here — see §11.
+> **DROPPED.** Stage 3 removed entirely per 2026-06-04 scope cut
+> (§3 + §11 "Stage 2 scope reduction (2026-06-04)"). Vanilla
+> cargo familiarity carries the early-pickup feel; custom chain
+> is deferred indefinitely. Section kept below for design
+> archaeology only — do NOT implement from here.
+>
+> Earlier note: this section had already been SUPERSEDED by the
+> §11 "Munitions Works — milsup production chain" lock; that
+> lock too is now obsolete under the single-cargo scope cut.
 
 Replace default chains with custom two-level chain.
 
@@ -282,7 +307,13 @@ NewGRF asset + balance pass; game logic mostly unchanged from S1
 placeholder. Doing this earlier risks burning art time on a game that
 doesn't yet exist.
 
-## 8. Stage 4 — Two-cargo consumption model
+## 8. Stage 4 — Two-cargo consumption model — DROPPED 2026-06-04
+
+> **DROPPED.** Stage 4 removed per 2026-06-04 scope cut. The
+> Materiel/Troops split is replaced by single-cargo `MATE` that
+> simultaneously stockpiles AND fuels pulses. See §4 (rewritten)
+> and §11 "Stage 2 scope reduction (2026-06-04)". Section kept
+> below for design archaeology only — do NOT implement from here.
 
 Implements the locked core mechanic (§4 and §11).
 
@@ -293,9 +324,13 @@ Implements the locked core mechanic (§4 and §11).
   if pressure exceeds available stockpile the excess pressure is
   wasted that month — there is no cliff event, no depletion flag.
   The Outpost's radius simply recomputes to whatever the current
-  (now-zero) stockpile plus Troops + altitude yield, and any
-  claimed territory outside the new radius reverts to neutral on
-  the next tick. Continuous slope, no discrete depletion event.
+  (now-zero) stockpile plus Troops + altitude yield. Continuous
+  slope, no discrete depletion event. **Territory persistence:**
+  shrunken radius does NOT revert previously-claimed tiles to
+  neutral — the M2 (hold-until-claimed) transition rules in
+  §11 "Stage 2 territory + combat locks (2026-06-04)" keep
+  tiles owned by their previous owner unless another player's
+  claim ring reaches in.
 - **Troops flow:** GS each month sums Troops delivered to each
   Outpost during the previous month. Calls `GSIndustry.SetProductionLevel`
   on the Outpost to encode that month's offensive output (using the
@@ -324,31 +359,42 @@ Both cargo flows depend on:
 - NewGRF production callback configured to drain the Troops waiting
   field to zero each month, so excess truly is wasted.
 
-## 9. Stage 5 — Polish & deferred features
+## 9. Stage 3 (Polish & deferred features) — renumbered from old Stage 5
 
-- **Animation:** explosion rolling across landscape as border retreats.
-  NewGRF animation triggers or `effectvehicle.cpp` precedent.
-- **Fog of war:** enemy territory & Outposts not fully visible until
-  scouted. Adds recon; hides enemy Troops flow until pulses land on
-  your side of the line. OpenTTD has no native fog-of-war and the
+> Renumbered 2026-06-04 from "Stage 5" to "Stage 3" after the
+> drop of old §7 (Stage 3 industry chain) and §8 (Stage 4 dual
+> cargo). Heading numbering retained as "§9" for stable section
+> anchors.
+
+- **Multi-mode targeting UI.** Five modes (nearest/furthest/newest/
+  distributed/specific) + Story Page console per §11:728-742.
+  Deferred from Stage 2 v1; v1 ships single mode = `nearest`.
+- **Outpost size tiers.** Small 1×1 + Large 5×5 per §11:773-784.
+  v1 ships Medium 3×3 only.
+- **Animation:** explosion rolling across landscape as border
+  retreats. NewGRF animation triggers or `effectvehicle.cpp`
+  precedent.
+- **Fog of war:** enemy territory & Outposts not fully visible
+  until scouted. OpenTTD has no native fog-of-war and the
   mod-only constraint (§11) rules out a Tier D patch — so this is
-  **permanently parked** unless the project scope is widened to
-  allow engine work. Listed here for design completeness; not on
-  the v1 critical path either way.
+  **permanently parked** unless the project scope is widened.
+- **AI targeting-mode write-back** (sign channel `AI_INTENT|...`)
+  per §S2 deferred locks. v1 AI Outposts permanent `nearest`.
 
-Pure polish or significant research. Both depend on lower stages being
-solid. No investment here until everything underneath works.
+Pure polish or significant research. All depend on Stage 2 being
+solid.
 
 ## 10. Implementation order (TL;DR)
 
-1. Outpost entity (industry, accepts Goods, monthly stockpile decrement).
-2. Territory GS (border draw, build-block, demolish on shrink).
-3. Stage 2 spike — DO NOT skip. Validate cross-company flip before
-   committing to S2 design.
-4. Swap in custom Food/Petrol/Weps/Ammo industry chain (S3).
-5. Layer threat-based dual demand (S4).
-6. Animation polish (S5a).
-7. Fog of war research (S5b).
+1. **Stage 1** — Outpost entity + territory GS (shipped).
+2. **Stage 2** — minimum combat + AI, two-player, ownership flip,
+   M2 hold-until-claimed, single-cargo pulse mechanic. Detailed
+   2.x sub-stages in `design/stage2_plan.md`.
+3. **Stage 3** — polish (targeting UI, size tiers, animations,
+   anything deferred from Stage 2).
+
+Old order had S3 (industry chain) and S4 (dual cargo); both
+DROPPED 2026-06-04.
 
 ## 11. Locked design parameters
 
@@ -503,9 +549,13 @@ solid. No investment here until everything underneath works.
       that point feeds resilience against incoming pressure, not
       radius.
     - A starved Outpost (empty stockpile, no Troops, no altitude)
-      has radius 0. Its claimed territory reverts to neutral on the
-      next tick. Outpost building persists; only its territory
-      dies.
+      has radius 0. Outpost building persists. **Territory
+      persistence:** previously-claimed tiles do NOT revert to
+      neutral — the M2 (hold-until-claimed) transition rules in
+      §11 "Stage 2 territory + combat locks (2026-06-04)" keep
+      those tiles owned by their previous owner until another
+      player's claim ring reaches in. (Supersedes the older
+      "territory dies on supply loss" rule that was here.)
   - **Death-spiral warning (playtest watch):** the continuous radius
     rule (radius scales with stockpile-vs-cap, plateauing at P × cap)
     interacts violently with the supply chain. A defender whose
@@ -674,30 +724,34 @@ solid. No investment here until everything underneath works.
   higher tier. Removing the discrete-tier knob means there is no
   button to click — only trains to dispatch. This is the cleanest
   expression of the "logistics-as-combat" design principle.
-- **Troops → Materiel pressure conversion (half-rate, targeted):**
-  Total pressure projected by an Outpost each month equals (Troops
-  delivered that month) ÷ 2. The pressure is directed at a single
-  enemy Outpost chosen by the player-set **targeting mode** (see
-  below), draining that enemy's Materiel stockpile.
+- **Troops → Materiel pressure conversion (distance-attenuated,
+  capped, targeted):** the per-pulse damage formula was relocated
+  out of this paragraph in 2026-06-04 — see §11 "Stage 2 territory
+  + combat locks (2026-06-04)" §S2-3 for the authoritative
+  `damage = min(int(T_alloc × 10 / d), T_alloc / 2)` formula and
+  for the eligibility filter (target must have Materiel stockpile
+  > 0). The five targeting modes below still apply; they choose
+  WHICH eligible enemy Outpost(s) receive the pulse.
   - **Targeting modes per Outpost (player-configurable):**
-    - **nearest** *(default)* — full pulse hits the closest enemy
-      Outpost in range.
-    - **furthest** — full pulse hits the most distant enemy Outpost
-      in range. Useful for reaching deep into enemy territory past
-      a frontline cluster.
-    - **newest** — full pulse hits the most-recently-built enemy
-      Outpost in range. Punishes recent enemy expansion.
-    - **distributed** — half-rate pulse split equally across all
-      enemy Outposts in range (the pre-targeting rule). Rewards
-      pinning multiple enemies at once at reduced per-target effect.
-    - **specific ID** — player names an exact enemy Outpost (by its
-      label, e.g. "Blue-3"). Full pulse goes there if in range. If
-      that Outpost is out of range or destroyed, mode reverts to
-      **nearest** for that month.
-  - **Targeting fallback:** if no valid target exists for the chosen
-    mode (no enemy in range), the pulse is wasted. **nearest** is
-    the universal fallback when a specific target is no longer
-    valid.
+    - **nearest** *(default)* — pulse hits the closest eligible
+      enemy Outpost within range 40.
+    - **furthest** — pulse hits the most distant eligible enemy
+      Outpost within range 40.
+    - **newest** — pulse hits the most-recently-built eligible
+      enemy Outpost within range 40.
+    - **distributed** — Troops split equally across all eligible
+      enemy Outposts within range 40; each fragment attenuates
+      independently per the §S2-3 formula.
+    - **specific ID** — player names an exact enemy Outpost. **No
+      range cap for specific mode** (player may name a target at
+      any distance; formula's natural attenuation does the work).
+      If the named Outpost is destroyed OR has stockpile = 0 this
+      month, mode falls back to **nearest** for the month.
+  - **Targeting eligibility:** a target Outpost is eligible only
+    if its Materiel stockpile is strictly > 0 (pre-pulse). All
+    five modes filter against this. If no eligible target exists
+    for the chosen mode, the pulse is wasted. **nearest** remains
+    the universal fallback when a specific target loses validity.
   - **Outpost labels:** every Outpost has an auto-assigned ID of the
     form `<CompanyColor>-<N>` (e.g., "Red-1", "Blue-2"), where N is
     a per-company sequence. Labels are **visible to all players**
@@ -840,41 +894,49 @@ solid. No investment here until everything underneath works.
     - Raw resources (corn, oil, copper, coal) pay vanilla rates —
       they are dual-purpose and one of them might also feed civilian
       industry chains.
-  - Each player gets their HQ in their corner.
+  - Each player gets their HQ in their corner — but the HQ is
+    **player-placed**, not GS-placed. See Stage 1.10 L4 below.
   - The HQ has no inherent territory radius. It is just a building.
     All player territory comes from supplied Outposts.
-  - One starter Outpost is placed adjacent to the HQ, pre-stocked
-    with its Materiel cap fully topped up (so it can absorb early
-    enemy pressure while the player builds out their chain). No
-    Troops pre-stocked. This is the only source of player territory
-    at game start.
+  - **Opening loop (UPDATED Stage 1.10):** the GS no longer
+    auto-places a starter Outpost. Instead the player follows a
+    strict opening sequence:
+      1. Place the HQ (vanilla "Build company HQ" button). Until
+         this is done, every other industry-funding attempt is
+         demolished and refunded with a news entry (L4).
+      2. Fund the FIRST Outpost within `first_outpost_max_distance`
+         Chebyshev tiles of the HQ (L2; default 10). Funding
+         outside the radius is demolished and refunded.
+      3. The HQ then injects a small monthly trickle of Materiel
+         directly into that first Outpost — "just enough to sustain
+         one Outpost on its own" (L1). The player can survive
+         without any external supply chain, but only with that one
+         Outpost. Every additional Outpost needs a real chain.
+      4. The free supply is permanently cut on ANY of: the first
+         Outpost being lost / leaving the player's own territory /
+         the HQ being relocated (L3). Relocation is a one-way
+         trade — the trickle does not resume.
   - **Player-built Outposts start at zero Materiel stockpile.**
-    Unlike the starter Outpost, every Outpost the player funds
-    during the match spawns with empty storage. Under the
+    Every Outpost the player funds during the match spawns with
+    empty storage (the first Outpost gets its Materiel from the GS
+    injection, not from a pre-stock). Under the
     continuous-evolution model this means the new Outpost projects
     radius 0 (no defensive_component, no altitude bonus per the
-    "alive" gate) until the player delivers the first units of
-    Materiel. "Fund, then feed before pressure arrives" is a real
-    opening puzzle for every new Outpost. Spam-build to soak
-    pressure is toothless (empty Outposts claim nothing and have
-    nothing to drain). Open texture caveat: an over-grief player
-    could fund many empty Outposts across the map as cheap
-    denial-of-tiles markers; however, since empty Outposts project
-    no radius they don't actually deny anything — they just sit as
-    inert buildings on tiles. The £100k baseline cost discourages
-    casual spam.
-  - **Starter Outpost placement: closest valid tile to the HQ.**
-    GS scans outward from the HQ and places the starter on the first
-    flat tile that satisfies the NewGRF tile-slope check for the
-    Outpost industry. Natural map altitude is inherited — a player
-    whose HQ corner sits on a height-5 plateau gets a free altitude
-    bonus on their opening Outpost. Map gen variance becomes a
-    strategic input. Consistent with the "geography matters" frame
-    locked above (natural high ground gives bonus). Accepted
-    asymmetry — players read the map at match start and adapt.
-    If playtest reveals starter-altitude variance is wildly
-    snowballing, revisit (option: equalise across companies via a
-    GS levelling pass).
+    "alive" gate) until Materiel arrives. "Fund, then feed before
+    pressure arrives" is a real opening puzzle for every new
+    Outpost. Spam-build to soak pressure is toothless (empty
+    Outposts claim nothing and have nothing to drain). Open-texture
+    caveat: an over-grief player could fund many empty Outposts
+    across the map as cheap denial-of-tiles markers; however, since
+    empty Outposts project no radius they don't actually deny
+    anything — they just sit as inert buildings on tiles. The £100k
+    baseline cost discourages casual spam.
+  - **Altitude inheritance.** Whatever ground the player chooses
+    for the first Outpost determines its altitude bonus permanently
+    (engine constraint — see "Altitude is locked at placement"
+    above). Map-gen variance plus player choice combine to set
+    the opening altitude. Accepted asymmetry — players read the
+    map at match start and adapt.
   - **Processing-facility placement — player-funded (UPDATED
     2026-05-24):** the GS does **NOT** pre-place Munitions Works or
     Barracks. Players fund them via the vanilla industry dialog. The
@@ -954,7 +1016,13 @@ solid. No investment here until everything underneath works.
     immediately via the same path as HQ-engulfment. Single click,
     no confirmation. Removes the "wait to be killed" trap for
     hopeless positions.
-  - **(c) Time limit fallback.** If the 30-month timer expires
+  - **(c) Sudden-death tile ratio.** Any company that claims
+    `Config.victory_tile_ratio` (Stage 1.10 = **0.75** = 75%) of the
+    buildable map area wins immediately. The GS evaluates this on
+    every month-end (`CheckVictory` against the freshly recomputed
+    `claim_matrix`). Threshold is rendered into the welcome briefing
+    intro paragraph so the player always knows the live number.
+  - **(d) Time limit fallback.** If the 30-month timer expires
     before a single winner emerges, the company with the **largest
     territory** at that moment wins. Most-territory is the single
     deciding metric — no secondary criteria layered on top. In the
@@ -963,6 +1031,34 @@ solid. No investment here until everything underneath works.
     deterministic fallback of **lowest company ID** (i.e. the
     company that joined the match earliest). No extra state needed,
     no coin flip drama, reproducible across replays.
+  - **Pop-ups, win + loss.** Every condition fires a `GSGoal.
+    Question` modal (QT_INFORMATION, OK button) per affected company,
+    falling back to a `GSNews` ticker if Question refuses. Two
+    primitives: `MainGS::ShowVictoryPopup(cid, label, body)` and
+    `MainGS::ShowLossPopup(cid, label, body)`. Q-ID ranges are
+    distinct (welcome 1000+cid, victory 2000+cid, loss 3000+cid)
+    so event-correlation stays simple.
+    Per-condition orchestrators wire winner + loser surfaces:
+    - (a) Sudden-death tile ratio →
+      `AnnounceTileRatioVictory(winner, pct)` — winner gets victory,
+      every other live company gets a loss popup naming the threshold.
+    - (b) HQ engulfed → `AnnounceHQEngulfment(loser)` — loser only;
+      the survivors will be notified by (d) if the engulfment
+      reduces the field to one.
+    - (b2) Voluntary surrender →
+      `AnnounceVoluntarySurrender(cid)` — surrenderer only.
+    - (c) Last standing → `AnnounceLastStanding(winner)` — winner
+      only; the eliminated company already saw its own loss popup
+      when it fell.
+    - (d) Time-limit fallback → `AnnounceTimeLimit(winner)` —
+      winner gets victory, every other live company gets a loss
+      popup naming the metric.
+    Stage 1.10 only wires (a) through `CheckVictory`. (b)'s
+    announcement is wired ahead of the still-stubbed bankruptcy
+    in `TriggerCompanyLoss` so the popup reaches the player even
+    in the engine-side stub path. (b2) / (c) / (d) are
+    infrastructure ready for Stage 2.x to wire when those triggers
+    land.
 - **Time limit:** 30 game months (~90 real-time minutes at default
   speed). Knob — tune in playtest. Allows roughly 12 months of chain
   bootstrap + 18 months of active warfare. Forces decisive play.
@@ -1350,6 +1446,499 @@ solid. No investment here until everything underneath works.
     and even then would land via a separate locked decision, not
     as a default escape hatch.
 
+### Stage 1.10 — single-player opening locks (2026-06-01)
+
+Locked during the Stage 1.10 planning + implementation session.
+These supersede the older "starter Outpost adjacent to HQ,
+pre-stocked" model captured in the Stage 1 opening paragraphs
+above.
+
+- **L1 — Player places the HQ; no GS pre-place.** The Game Script
+  does NOT auto-place a company HQ at game start. The player must
+  click the vanilla "Build company HQ" toolbar button. Until they
+  do, every other industry-funding attempt is blocked (L4).
+- **L1a — HQ does NOT produce / supply Materiel.** An earlier
+  Stage-1.10 lock had the HQ injecting a small monthly MATE trickle
+  into the first Outpost. ABANDONED 2026-06-01. The supply-cut
+  interaction with HQ relocation was clumsy, the public
+  `GSIndustry` API has no setter for incoming stockpile, and the
+  realistic implementation (a new "HQ Supply Depot" industry plus
+  a spawn-and-respawn-on-relocate dance) would not survive HQ
+  moves cleanly. The opening Outpost has to be supplied via the
+  normal Munitions Works chain like every subsequent one.
+- **L2 — HQ within 10 tiles of a corner (INITIAL placement only).**
+  Replaces the abandoned "first Outpost within 10 of HQ" rule. The
+  GS validates the first HQ placement against
+  `Config.hq_corner_max_distance` (default 10) Chebyshev tiles to
+  the nearest of the four `CornerAnchors`. Invalid placement on
+  first sighting is UNDONE: the 2x2 HQ object is demolished under
+  owner-mode and a news warning fires; the player must click
+  "Build company HQ" again. No snap.
+  **Relocation is NOT subject to the corner rule.** Relocation
+  enforcement falls back to the existing Stage 1.6 territory rule
+  (in `BeginRelocation`): during the founding grace period the HQ
+  may move anywhere neutral; after grace it may only relocate into
+  the company's own territory (the monthly `claim_matrix`). The
+  Stage 1.10 corner check on `BeginRelocation` was tried and
+  removed 2026-06-02 — the territory rule alone is what governs
+  relocation. Tested by `s1.6_hq_territory_rule.nut`.
+- **L3 — (removed)**. The L3 supply-cut conditions only existed to
+  service the abandoned L1a supply mechanic. Gone.
+- **L4 — HQ-first gate strictness.** Hard block. Any Outpost or
+  facility funded while `GetCompanyHQ() == TILE_INVALID` is
+  best-effort razed + refunded on the next industry-open event.
+  (Engine refuses `GSTile.DemolishTile` on industry tiles, so the
+  practical effect is refund + production zeroed + INDCTL_NO_CLOSURE
+  cleared + "DECOMMISSIONED" label; the engine reclaims the building
+  after ~5 years. Recorded as the honest fallback in
+  `design/stage1.10_notes.md`.)
+- **L5 — Welcome surface.** Three layers, sharing one canonical
+  body text (user-composed; see `BuildWelcomeBody`).
+  - Pre-HQ: a `GSNews` nudge on `RegisterCompany` first sight —
+    "Build your headquarters within 10 tiles of a map corner to
+    begin."
+  - Post-HQ: a modal `GSGoal.Question` (QT_INFORMATION, OK button)
+    rendering the full briefing copy. Falls back to a `GSNews`
+    pointer at the Story Book toolbar if Question is refused.
+  - Persistent: a `GSStoryPage` titled "Warworks Briefing" with
+    the same body, openable any time from the Story Book toolbar.
+  - The body text includes runtime substitutions for the version
+    string ("V1.10") and the end-of-match year (founding date +
+    `Config.match_months`, default 30).
+- **L6 — Economy: £500k starting cash, no loans, £1M HQ reward,
+  £500k Outposts (5 free).** Revised twice on 2026-06-02; final
+  shape: £500k liquid from the start, loan mechanic disabled
+  (UX-driven — the loan was just extra clicks for any experienced
+  player). Knobs:
+  - `Config.starting_cash` = £500,000. `ApplyStartingFinances`
+    forces the bank balance to this on first sighting and clears
+    any vanilla starting loan.
+  - `Config.max_loan_amount` = £0. Written into the engine's
+    `difficulty.max_loan` setting at GS start by
+    `ConfigureMaxLoan`. Player cannot borrow.
+  - `Config.hq_placement_reward` = £1,000,000. One-shot, credited
+    by `PayHQPlacementReward` on first valid HQ sighting via
+    `PollWelcomeBriefing`. Invalid placements that get undone pay
+    nothing.
+  - `Config.outpost_build_cost_production` = £500,000 (was £100k),
+    with `outpost_cost_mode = "production"`.
+  - `Config.outpost_free_count` = 5. The GS tracks an
+    `outpost_count` per company and skips the cost charge for the
+    first N. After N, every additional Outpost costs the full
+    £500k.
+  Net effect: opening spend bounded at £500k cash until the HQ is
+  placed; the £1M reward unlocks once HQ goes down (combined
+  £1.5M); first five Outposts come free; subsequent Outposts must
+  be earned via cargo revenue.
+- **Raw-producer fund-list removal.** Vanilla raw producers (Coal
+  Mine, Oil Wells, Oil Rig, Iron Ore Mine, Farm, Forest, Power
+  Station) cannot be player-funded — the GS refuses the fund event
+  with refund + best-effort raze + news. World gen and
+  `EnsureResourceCoverage` still spawn them; only the player's
+  Fund-Industry dialog path is blocked.
+
+### Stage 2 territory + combat locks (2026-06-04)
+
+Locked during the 2026-06 planning session that pulled combat
+mechanics forward so the Stage 2 AI's utility function could be
+designed against a settled spec. Bundle of nine sub-locks
+(S2-1..S2-9). Every prior §11 / §4 / §8 line saying "territory
+reverts to neutral on supply loss" is superseded by S2-2.
+
+#### S2-1. Outpost ownership is derived, not stored
+
+- The owner of an Outpost at any moment is whichever player's
+  claim matrix currently covers the tile at the Outpost's
+  footprint centre. Neutral if no claim covers it.
+- No explicit `owner` field on the Outpost. Reads are cheap (one
+  matrix lookup) and there is no cache to invalidate.
+- **Founder-identity audit row** stored alongside each Outpost:
+  `{ founder_company_id, last_capture_tick, capture_count }`.
+  Founder is set at construction and never changes. The other
+  two fields update whenever the derived current owner moves
+  from one player to a different player.
+- Powers Outpost labels — "Blue-3" stays "Blue-3" through every
+  capture; labels are by founder, not current owner. Powers
+  capture news ("Red captured Blue-3").
+
+#### S2-2. Territory transitions — M2 hold-until-claimed
+
+Monthly territory recompute. The matrix overlay rules:
+
+| Previous owner | This-month claimants on tile | New owner |
+|---|---|---|
+| neutral | 0 | neutral |
+| neutral | 1 | that claimant |
+| neutral | > 1 | uniform-random claimant (seeded `Random()`) |
+| owned by X | 1 (any player Y, including X) | Y |
+| owned by X | 0 | X (sticky — hold-until-claimed) |
+| owned by X | > 1 | uniform-random claimant |
+
+- **Hold-until-claimed half** is the rule "owned + 0 claimants →
+  previous owner". A player keeps territory until some other
+  player's Outpost radius reaches in and claims it. Supersedes
+  the older "reverts to neutral on supply loss" rule.
+- **Read order** to avoid circularity: the current-owner read at
+  the start of the month uses the PREVIOUS month's resolved
+  ownership matrix. Eligibility checks (S2-3) also use the
+  previous month's stockpile values.
+- **Random tiebreak** under multi-claimant contest is uniform
+  across claimants. Use the seeded `Random()` for replay safety
+  (multiplayer lockstep + soak-rig determinism).
+- **Outpost footprint NOT auto-claimed.** Bootstrap covered by
+  the existing `Config.grace_months` window during which radius
+  is pinned at max (Stage 1.2 implementation), so footprint
+  tiles always belong to the founder while the company is in
+  grace. After grace, the §11 radius formula governs whether
+  the footprint stays claimed (radius ≥ 1 covers it).
+- **Overrun-persist falls out for free.** An Outpost stripped
+  of supply has radius 0, claims nothing, but the sticky rule
+  keeps its previously-claimed land — including its own footprint
+  — owned by the previous owner until another player's radius
+  reaches in. No special-case code needed.
+
+#### S2-3. Pulse damage formula
+
+For each pulse fired by an attacking Outpost at a single target
+Outpost:
+
+```
+damage = min(int(T_alloc × 10 / d), T_alloc / 2)
+```
+
+- `T_alloc` = Troops allocated to this target this month.
+  - For single-target modes (nearest, furthest, newest,
+    specific): `T_alloc = T_delivered_to_attacker_this_month`.
+  - For **distributed** mode: `T_alloc = T_delivered / N_eligible`,
+    where `N_eligible` = count of eligible enemy Outposts in
+    range. Each fragment runs the formula with its own `d`.
+- `d` = tile distance attacker-Outpost-centre ↔ target-Outpost-
+  centre. **Chebyshev** distance recommended (cheapest;
+  matches the existing radius helpers). Spike may revisit.
+- `10` is the proximity-leverage constant (config knob,
+  `Config.pulse_constant_k = 10` default).
+- `T_alloc / 2` cap flattens the proximity cliff at break-even
+  `d = 20`. Closer than that, all pulses do `T_alloc / 2`.
+  Further, the formula attenuates.
+- Damage capped at the defender's CURRENT (pre-pulse) Materiel
+  stockpile — excess wasted.
+- No hard range cutoff in the math; at large `d`, `int(.)`
+  truncates to 0 naturally.
+
+**Range cap = 40 tiles** for the auto-targeting modes' "in
+range" scan (nearest, furthest, newest, distributed all ignore
+enemies > 40 away). **specific** mode bypasses the cap — players
+may name a target at any distance and rely on the formula's
+natural attenuation. `Config.pulse_auto_range = 40` default.
+
+**Targeting eligibility:** an enemy Outpost is a valid target
+in any mode only if its Materiel stockpile is strictly > 0
+(pre-pulse). Specific mode targeting an ineligible Outpost (out
+of stock OR destroyed) falls back to nearest-eligible for that
+month, per the §11:697 extension.
+
+**Sanity at v1 stockpile cap 1000:**
+- T=200, d=5: `min(400, 100) = 100`.
+- T=200, d=20: `min(100, 100) = 100` (break-even).
+- T=200, d=40: `min(50, 100) = 50`.
+- T=200, d=100: `min(20, 100) = 20`.
+- Distributed N=4, T=200, d=[5,10,20,40] all stocked:
+  per-target `T_alloc = 50`; per-target damages 25, 25, 25, 12;
+  total = 87.
+
+Focused beats distributed in most geometries; distributed pays
+only when forced by cluster geometry.
+
+#### S2-4. Monthly sequence of operations
+
+1. Sum Troops delivered to each Outpost during this month.
+2. Compute all pulses using pre-pulse stockpiles for eligibility
+   AND targeting AND distance, against last-month's resolved
+   ownership matrix.
+3. Apply all pulse damages **simultaneously**; clamp each
+   defender's stockpile at 0 after summing inbound damages.
+4. Recompute every Outpost's radius from its updated stockpile,
+   this month's Troops, and altitude per the §11 formula
+   (unchanged by this lock-set).
+5. Build the per-tile claim matrix from the new radii.
+6. Apply the S2-2 transition rules to update the ownership
+   matrix.
+7. Run the S2-5 foreign-infrastructure sweep.
+
+Pulse damage and territorial effect both surface IN the same
+month (no one-month lag). Simultaneous resolution in step 3
+avoids first-mover advantage when two Outposts fire at each
+other.
+
+#### S2-5. Foreign-infrastructure sweep
+
+Monthly. For each company A, for each company-A-owned tile that
+sits on any other company B's territory under the current
+ownership matrix:
+
+**In scope:**
+- Rail tiles, signals, waypoints.
+- Rail bridges, rail tunnels.
+- All depots (rail, ship, road, air hangars).
+- Airports (all tiles).
+- Rail stations, bus/truck stations, dock stations.
+
+**Out of scope (co-optable infrastructure):**
+- Road tiles, road bridges, road tunnels.
+- Waterway tiles (canals, locks, rivers), aqueduct bridges.
+- Industries — handled by §11 overrun-persist (Outposts
+  indestructible per engine constraints; non-Outpost industries
+  follow vanilla closure).
+- **HQ 2×2 tiles** — engine refuses `GSTile.DemolishTile` on HQ
+  tiles per Stage 1.10 outcomes:47, 166. HQ on foreign territory
+  stays put. Practically: HQ has no radius (§11:944) and pays no
+  production, so this is mostly cosmetic — a stranded HQ in
+  enemy land.
+
+**Mechanics:**
+- Full sweep every month — every foreign tile attempted; no
+  per-tile budget.
+- Sweep skips infra owned by any company still within
+  `Config.grace_months` of founding (consistent with the
+  existing "no enforcement during grace" convention,
+  `config.nut:320–324`).
+- Tile demolition under `GSCompanyMode(A)` (owner-mode);
+  bridge/tunnel-span demolition similar. Full refund of tile
+  build cost to A via `ChangeBankBalance(EXPENSES_CONSTRUCTION)`.
+
+**Train handling — sacrificial-crash mechanism.**
+
+1. Trains in foreign rail depots → puppet A, `SellVehicle(vid)`,
+   full refund.
+2. Attempt rail removal across all foreign rail tiles. Vanilla
+   refuses occupied tiles; empty tiles refunded.
+3. Trains still on foreign rail after 1–2 → puppet A, build a
+   rail depot adjacent to the train's tile. If no adjacent
+   buildable site exists, lay extension rail outward from the
+   train's track to a buildable location and build the depot
+   there. Build the cheapest available locomotive in the new
+   depot. Refund all build costs to A.
+4. Sacrificial loco exits the depot. Direction of travel is
+   irrelevant — the trapped train's own rail is being
+   progressively demolished elsewhere this same month, so the
+   train hits a dead end and bounce-reverses (vanilla auto-
+   reverse on lost path). Sacrificial and trapped train
+   eventually collide.
+5. Crashed vehicles do not refund (vanilla collision = total
+   loss).
+6. Wreckage and remaining tiles cleaned up by subsequent monthly
+   passes.
+
+Trains at foreign stations follow the same sacrificial-crash
+path (only depot-parked trains get the clean sell-and-refund).
+
+**Spike unknowns** for trains (resolved by Stage 2.1 spike):
+cross-co rail extension on foreign territory; signal blocking
+on residual foreign rail between sacrificial depot and trapped
+train; bridge/tunnel-only-trapped trains (leave + revisit if
+unreachable); whether any pure-script path forces a vehicle to
+ignore signals on depot exit.
+
+**Ship handling — build-depot-and-sell.**
+
+1. Ships in foreign ship depots → puppet A, `SellVehicle`, full
+   refund.
+2. Ships at foreign docks → puppet A, build a transient ship
+   depot on the nearest available water tile (cross-co build on
+   foreign water — spike-verifies), `SendVehicleToDepot(vid)`,
+   `SellVehicle` on arrival, refund all costs.
+3. Ships in transit on water (water exempt) — untouched. They
+   will be processed on a later sweep when they next dock at a
+   foreign facility.
+
+**Road-vehicle handling — no sweep treatment.**
+
+Sweep attempts to demolish foreign road depots and bus/truck
+stations as normal. Engine refuses tiles occupied by vehicles;
+blocked tiles revisit next pass. RVs in transit on foreign
+roads are untouched (roads exempt). Vanilla lost-orders behaviour
+handles in-transit RVs whose destination station was demolished.
+**Known low-leverage loophole:** parking an RV in a foreign road
+depot blocks that tile until the RV is moved. Accepted at RV
+cost.
+
+**Plane handling — sell-in-hangar then send-to-depot.**
+
+1. Planes in foreign airport hangars → puppet A, `SellVehicle`,
+   full refund.
+2. Attempt to demolish all foreign airport tiles. Engine refuses
+   tiles occupied by planes (taxiing, loading, runway).
+3. Planes still on foreign airport tiles after step 2 → puppet
+   A, `SendVehicleToDepot(vid)`. Engine routes to nearest
+   reachable own hangar.
+4. Planes in flight: no sweep action. Vanilla lost-orders /
+   auto-redirect handles future arrivals at demolished airports.
+5. Edge case: plane sent to depot in step 3 with no reachable
+   own hangar becomes vanilla "lost". No additional refund
+   handling.
+
+#### S2-6. Distance metric
+
+Distance used in S2-3 pulse formula and for nearest / furthest
+mode resolution: **Chebyshev tile distance between attacker
+Outpost's footprint centre and target Outpost's footprint
+centre**, recommended for cheapness and consistency with the
+radius helpers. The 2.1 spike may flip to Euclidean if Chebyshev
+produces unintuitive UX (e.g. diagonal hits feel "wrong").
+
+#### S2-7. Founding an Outpost on foreign territory
+
+OpenTTD has no pre-placement gate; the engine builds and
+charges before any GS event fires. On `ScriptEventIndustryOpen`
+for a new Outpost the GS reads territory at the footprint centre:
+
+- Owner = founder OR neutral: pass. Charge normal fund cost.
+  Record the audit row (S2-1). Outpost lives.
+- Owner = enemy: charge a **fine equal to 1× the standard
+  purchase price** via `ChangeBankBalance` (founder total out-
+  of-pocket = 2× cost). News.
+  - **No decommissioning attempt** — `SetProductionLevel(0)`
+    is outside the engine's legal `prod_level` range
+    (MIN=4=25%, per Stage 1.9 finding); the "DECOMMISSIONED"
+    SetText was dropped in Stage 1.10 outcomes as visually
+    ugly; `GSTile.DemolishTile` refuses industry tiles per
+    Stage 1.10 outcomes:47.
+  - Outpost stands. Current owner is territory-derived (=
+    enemy). Founder recorded in the audit row.
+  - Enemy may choose to develop the Outpost; usually it sits
+    unused on their land.
+- `Config.foreign_outpost_fine_mult = 1` (knob; multiplier on
+  standard purchase price).
+
+#### S2-8. Cross-company demolition feasibility (spike-resolved)
+
+The 2.1 spike's purpose is to verify the per-tile-class
+demolition paths assumed above. Specifically:
+
+- Cross-co `GSTile.DemolishTile` under `GSCompanyMode(A)` for
+  every in-scope tile class (rail, signal, waypoint, rail
+  bridge head, rail tunnel head, depot, airport tile, station
+  tile). Per-class verdict matrix.
+- Cross-co `BuildRailDepot`, `BuildShipDepot` on foreign
+  territory (S2-5 train and ship handling depend on it).
+- Cross-co `BuildVehicle` under puppeted mode (sacrificial
+  loco).
+- Whether any pure-script path forces "ignore signals on depot
+  exit" — if not, the bounce-on-dead-end fallback covers it.
+- Cross-co `SendVehicleToDepot`, `SellVehicle`.
+
+Spike findings land in `design/stage2.1_notes.md` (to be
+created) and may revise S2-5 mechanics if a class refuses
+across the board. Locks above are the intended policy; spike
+resolves implementation.
+
+#### S2-9. Engine-blocked items (consolidated)
+
+Items confirmed impossible within the mod-only scope (§11
+constraint at top of section):
+
+- Outposts indestructible — no engine path. (`GSTile.DemolishTile`
+  refused on industry tiles; `SetProductionLevel(0)` outside
+  legal range.)
+- HQ 2×2 tiles undemolishable by GS — engine refuses.
+- No GS API to push cargo into an industry's stockpile (no
+  Materiel-seed primitive).
+- No GS event for "rail built / road built / station built /
+  terraform performed" — no event-driven foreign-build intercept;
+  the monthly sweep is the only enforcement opportunity.
+
+These are accepted constraints, not open questions. Any future
+mechanic that would require any of them needs either a Tier D
+patch (out of current scope per §11 top) or a redesign.
+
+### Stage 2 scope reduction (2026-06-04)
+
+Mid-flight scope cut. Earlier roadmap envisioned five stages
+(S1 territory, S2 two-player+AI, S3 custom industry chain, S4
+dual-cargo consumption, S5 polish). After settling combat
+mechanics in detail during the 2026-06 planning session the
+user concluded that vanilla cargo familiarity already supports
+"exciting gameplay that is easy to pick up", and the custom
+industry chain + dual-cargo split add complexity without
+proportional gain. Stages 3 + 4 dropped. Polish renumbers to
+Stage 3 (heading anchors preserved).
+
+#### What carries forward
+
+- **§4 core mechanic** rewritten to single-cargo. `MATE` is the
+  one front-line cargo; deliveries simultaneously top up
+  stockpile AND fuel that month's offensive pulse. No separate
+  Troops cargo. No Munitions Works chain. No Barracks.
+- **§11 Outpost territory radius formula** stays:
+  `defensive_component + offensive_component + altitude_level`,
+  but both components read off the single MATE flow.
+  `defensive_component` = `f(stockpile)` per existing formula.
+  `offensive_component` = `f(MATE delivered this month)` —
+  same shape as the existing offensive formula, just sourced
+  from MATE instead of a separate Troops cargo.
+- **§S2 Stage 2 territory + combat locks** (the big block
+  immediately above this sub-section) all stay. M2 hold-until-
+  claimed, pulse formula, sweep, foreign-Outpost fine, audit
+  row, monthly sequence — all unchanged.
+
+#### What is deferred to Stage 3 (polish)
+
+- **Targeting modes UI.** §11:728-742 Story-Page-based mode
+  picker is deferred. Stage 2 v1 every Outpost (player and AI)
+  fires at the **nearest eligible enemy Outpost within range
+  40** automatically. `specific`, `furthest`, `newest`,
+  `distributed` and the tile-pick UI all wait for polish.
+- **Outpost size tiers.** §11:773-784 Small + Large variants
+  deferred. Stage 2 v1 ships **Medium 3×3 only** (the Stage 1
+  shape).
+- **AI sign write-back** (`AI_INTENT|...`) for mode change.
+  Deferred. v1 AI Outposts permanently `nearest`.
+- **News fan-out beyond vanilla.** Deferred — vanilla news
+  only in Stage 2 v1.
+
+#### What is permanently dropped
+
+- **Custom industry chain (old §7 / S3).** Food, Petrol, Weps,
+  Ammo, Munitions Works, supplier hierarchy — DROPPED.
+  Section §7 retained as deprecation reference only.
+- **Dual-cargo consumption model (old §8 / S4).** Materiel
+  stockpile + Troops throughput as separate cargoes — DROPPED.
+  Section §8 retained as deprecation reference only.
+- **Barracks industry.** Was the Troops producer in the dropped
+  chain. Gone.
+
+#### Status of mid-Stage-1 / Stage 1.x build artefacts
+
+Some Stage 1.x sessions built NewGRF + GS for the dropped
+chain (Munitions Works, Barracks, supplier chains) before the
+scope cut. These ARE retained in tree for now — they don't
+hurt anything, and ripping them out is its own bounded sub-task.
+A future cleanup pass should:
+
+- Decide whether to keep `military_supplies_plant` as a generic
+  MATE supplier (renamed) or fully remove.
+- Remove the Barracks industry definition + sprites (§11
+  references to Troops production).
+- Update `mod/gs/main.nut` to drop Troops-flow code paths.
+- Update NewGRF cargo definitions — keep MATE only; remove
+  TRPS.
+- Update the welcome-briefing text and Story Page copy
+  references to "Troops" / "Materiel + Troops" → just "MATE"
+  or just "supplies".
+
+This cleanup is **not on the Stage 2 critical path** — the
+single-cargo model can be implemented over the existing
+NewGRF + GS by ignoring the TRPS cargo and Barracks where
+they appear. File the cleanup as a backlog item.
+
+#### Stage 2 sub-stage plan
+
+See `design/stage2_plan.md` for the 2.x sub-stage breakdown:
+2.0 sandbox, 2.1 cross-co demolition spike, 2.2 territory rules
++ win condition, 2.3 sweep + vehicle handling, 2.4 QMTR fork,
+2.5 GS→AI sign channel (read-only), 2.6 battle-strategy
+skeleton, 2.7 AI utility function, 2.8 soak + exit.
+
 ## 12. Art notes
 
 Sprite requirements gathered during design. Art is downstream of
@@ -1422,6 +2011,15 @@ mechanics; this list grows as decisions land.
   per-map scenario, or encoded in the map seed. Implementation
   detail rather than design question. Punt until mod is being built.
   See backlog #56 (built-in GS parameter editor) for one candidate.
+- **Pre-HQ infrastructure gate enforcement (Stage 1.10, 2026-06-01)
+  — RESOLVED via cash clamp.** Initial decision was the per-Tick
+  demolish sweep; reversed the same day as too costly
+  (O(map_area) on every pre-HQ Tick). Replaced with the £50k
+  starter cash + £1M HQ-placement reward + £500k Outpost model
+  (see L6 above). Result: the player physically cannot afford
+  meaningful infrastructure or any Outpost until the HQ is
+  placed; once placed, the budget unlocks. No map scan, no
+  demolish noise.
 
 - **Barracks conversion ratio (Troops production).** Inputs LOCKED
   as Materiel + Passengers (§11). Open: the conversion ratio —

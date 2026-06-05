@@ -212,6 +212,57 @@ class MainGS extends GSController {
     outpost_offense_component      = null;
     outpost_troops_last_month      = null;
 
+    // Stage 2.0 — pulse system state.
+    //   outpost_mate_in   : industry_id -> MATE units delivered to this
+    //     Outpost during the most-recently-polled month. Polled once
+    //     per ProcessMonthEnd via GSCargoMonitor.GetIndustryDelivery-
+    //     Amount(owner, MATE, iid, true) — same windowing pattern as
+    //     the existing Troops poll. Pre-pulse: this is the T_alloc the
+    //     pulse formula reads. Reset implicitly each month by the
+    //     keep_monitoring=true reset on the call.
+    //   outpost_owner     : industry_id -> company_id. Stage 1 falls
+    //     back to this.human_company when an entry is missing.
+    //     Multi-company tests set this directly after building an
+    //     Outpost under GSCompanyMode(c). Stage 2.4+ will derive this
+    //     from the territory matrix at the Outpost's claim_centre tile
+    //     (per the user's design call: "owner = tile owner under the
+    //     Outpost"). The fallback keeps every Stage 1 test green.
+    //   ownership_matrix  : tile_index -> company_id. Built in Phase 5;
+    //     read by OutpostOwner when populated. Persisted across
+    //     monthly ticks (this is the M2 sticky record), rebuilt at
+    //     post-load tick.
+    outpost_mate_in                = null;
+    outpost_owner                  = null;
+    ownership_matrix               = null;
+
+    // Stage 2.0 — shadow stockpile damage (mod-only, no engine patch).
+    //   outpost_mate_damage : industry_id -> cumulative pulse damage
+    //     (MATE units). EffectiveStockpile() reads this and subtracts
+    //     from the engine stockpile (or the dummy's virtual constant)
+    //     to give the radius/eligibility reads a damaged-down value.
+    //     Decays each month by mate_delivered_this_month (for human
+    //     Outposts) or by Config.training_dummy_regen (for the dummy).
+    //     Cleared when an Outpost is destroyed/removed.
+    outpost_mate_damage            = null;
+
+    // Stage 2.0 — manual combat test "training dummy" state.
+    //   training_dummy_iid       : industry id of the auto-spawned enemy
+    //                              Outpost when Config.training_dummy_
+    //                              enabled is true. -1 until spawned (or
+    //                              if disabled).
+    //   training_dummy_company   : company id of the Warworks Dummy AI
+    //                              once detected by RegisterCompany via
+    //                              name match. -1 until detected. Owns
+    //                              the rail rig + train; also the
+    //                              Outpost's logical owner (via
+    //                              outpost_owner override).
+    //   training_dummy_rig_built : true once BuildTrainingDummyRig has
+    //                              completed for the dummy company.
+    //                              Stops re-runs.
+    training_dummy_iid             = -1;
+    training_dummy_company         = -1;
+    training_dummy_rig_built       = false;
+
     // Company / founding tracking
     human_company    = -1;     // FIRST company; drives Stage-1 single-company features
     founding_date    = -1;     // founding date of human_company (legacy)
@@ -319,6 +370,75 @@ class MainGS extends GSController {
     boundary_fence_type            = -1;
     boundary_use_objects           = false;
 
+    // --- Stage 1.10 — single-player opening state -------------------
+    //
+    //   welcome_shown           : company_id -> true once the welcome
+    //                             modal has fired for that company.
+    //   welcome_nudge_sent      : company_id -> true once the pre-HQ
+    //                             "build your headquarters first" news
+    //                             entry has been sent (one-shot per
+    //                             company at RegisterCompany).
+    //   hq_seen                 : company_id -> true on first valid
+    //                             GetCompanyHQ sighting (drives the
+    //                             one-shot welcome trigger).
+    //   raw_industry_types      : { type_id -> true } — vanilla raw
+    //                             producers (Coal Mine, Oil Wells/Rig,
+    //                             Iron Ore Mine, Farm, Forest, Power
+    //                             Plant). Resolved lazily by name
+    //                             match; players cannot fund these
+    //                             (Phase 5 — refund + demolish-best-
+    //                             effort + news).
+    //   raw_industry_types_resolved : true once the resolver has run
+    //                             at least once after the GRF + vanilla
+    //                             industry types are loaded.
+    //   gs_funded_industries    : { industry_id -> true } — populated
+    //                             by RunPostGenSetup so HandleIndustry-
+    //                             Open can distinguish GS-funded raws
+    //                             from player-funded ones (the HQ-first
+    //                             gate and Phase-5 raw filter both
+    //                             skip GS-funded entries).
+    //   welcome_story_page      : the GSStoryPage id for the persistent
+    //                             "Warworks Briefing" page (-1 until
+    //                             created).
+    //
+    // HQ-supply-MATE state (`first_outpost`, supply_active, etc.) was
+    // explored during the Stage 1.10 planning session and ABANDONED —
+    // the supply-cut on HQ-relocation interacted badly with the
+    // existing HQ-relocation flow. The 10-tile proximity rule was
+    // re-aimed at HQ-from-corner (see L2 in design/stage1.10_tasks.md
+    // updated 2026-06-01).
+    welcome_shown                  = null;
+    welcome_nudge_sent             = null;
+    hq_seen                        = null;
+    raw_industry_types             = null;
+    raw_industry_types_resolved    = false;
+    gs_funded_industries           = null;
+    welcome_story_page             = -1;   // global page (COMPANY_INVALID)
+    welcome_story_page_company     = null; // per-company page; company_id -> page id
+    // Stage 1.10 Option 1 — one-shot pre-reward news flags. Both
+    // single-shot per company so the news ticker doesn't repeat.
+    hq_corner_warning_sent         = null;
+    pre_hq_industry_warning_sent   = null;
+    pre_hq_raw_warning_sent        = null;
+    // Stage 1.10 Option 1 — engine-side news suppression done once
+    // at Start(). Tracks success so a save/load doesn't re-spam the
+    // GSGameSettings.SetValue call (cheap, but tidy).
+    news_suppression_configured    = false;
+    // Stage 1.10 — global goal id (win-threshold readout visible to
+    // every company). Per-company goals stay in `territory_goals`.
+    global_goal                    = -1;
+    // Stage 1.10 (revised 2026-06-01) — one-shot HQ-placement reward
+    // and per-company Outpost counter for the "first N free" rule.
+    //   hq_reward_paid   : company_id -> true once Config.hq_placement_
+    //                      reward has been credited (idempotent on
+    //                      poll re-entry / save-reload).
+    //   outpost_count    : company_id -> integer (Outposts opened for
+    //                      that company over the match's lifetime).
+    //                      Used to decide whether to refund the build
+    //                      cost in HandleIndustryOpen.
+    hq_reward_paid                 = null;
+    outpost_count                  = null;
+
     /* `compound_fence_type` (Stage 1.8 compound-ring fence) was
      * removed 2026-05-30 along with PlaceCompoundFence — see the
      * commented-out hook in HandleIndustryOpen. Kept as a comment
@@ -388,11 +508,44 @@ function MainGS::Start() {
     if (this.facility_count             == null) this.facility_count             = {};
     if (this.outpost_offense_component  == null) this.outpost_offense_component  = {};
     if (this.outpost_troops_last_month  == null) this.outpost_troops_last_month  = {};
+    // Stage 2.0 — pulse + ownership.
+    if (this.outpost_mate_in            == null) this.outpost_mate_in            = {};
+    if (this.outpost_owner              == null) this.outpost_owner              = {};
+    if (this.ownership_matrix           == null) this.ownership_matrix           = {};
+    if (this.outpost_mate_damage        == null) this.outpost_mate_damage        = {};
+    // Stage 2.0 manual-test dummy: -1 sentinel = not yet spawned /
+    // not yet detected. All three are idempotent on this slot.
+    if (this.training_dummy_iid       == null) this.training_dummy_iid       = -1;
+    if (this.training_dummy_company   == null) this.training_dummy_company   = -1;
+    if (this.training_dummy_rig_built == null) this.training_dummy_rig_built = false;
     if (this.hq_current_tile            == null) this.hq_current_tile            = {};
     if (this.hq_relocation              == null) this.hq_relocation              = {};
     if (this.claim_matrix               == null) this.claim_matrix               = {};
     if (this.company_founding           == null) this.company_founding           = {};
     if (this.territory_goals            == null) this.territory_goals            = {};
+    // Stage 1.10 — single-player opening state init.
+    if (this.welcome_shown                == null) this.welcome_shown                = {};
+    if (this.welcome_nudge_sent           == null) this.welcome_nudge_sent           = {};
+    if (this.hq_seen                      == null) this.hq_seen                      = {};
+    if (this.raw_industry_types           == null) this.raw_industry_types           = {};
+    if (this.gs_funded_industries         == null) this.gs_funded_industries         = {};
+    if (this.hq_reward_paid               == null) this.hq_reward_paid               = {};
+    if (this.outpost_count                == null) this.outpost_count                = {};
+    if (this.hq_corner_warning_sent       == null) this.hq_corner_warning_sent       = {};
+    if (this.pre_hq_industry_warning_sent == null) this.pre_hq_industry_warning_sent = {};
+    if (this.pre_hq_raw_warning_sent      == null) this.pre_hq_raw_warning_sent      = {};
+    if (this.welcome_story_page_company   == null) this.welcome_story_page_company   = {};
+
+    // Stage 1.10 Option 1 — suppress engine industry-open news ticker
+    // so the GS-funded coverage industries at game start don't flood
+    // the player's news feed. Idempotent (tracked via flag).
+    this.ConfigureSuppressNews();
+
+    // Stage 1.10 (revised 2026-06-02) — set the engine's max-loan
+    // setting to Config.max_loan_amount BEFORE company registration
+    // so the Finances window advertises the right borrowing capacity.
+    // Combined starting capacity = Config.starting_cash + max_loan.
+    this.ConfigureMaxLoan();
 
     // Force the game setting that allows multiple industries of the
     // same type per town. Without this, OpenTTD's
@@ -464,6 +617,33 @@ function MainGS::Tick() {
     this.MaybeProcessMonth();
     this.MaybeProcessWeek();
     this.PollHQRelocation();   // Stage 1.6 — daily HQ relocation poll
+    this.PollWelcomeBriefing();// Stage 1.10 — first-time briefing trigger
+    this.MaybeBuildTrainingDummy(); // Stage 2.0 — manual-test dummy spawn
+}
+
+// Stage 2.0 manual-test — daily idempotent check that spawns the
+// dummy Outpost + builds the rail rig once all prerequisites line up.
+// Cheap to call every tick; bails immediately when:
+//   - Config.training_dummy_enabled is false, or
+//   - the rig is already built, or
+//   - the cargoes / Outpost type / dummy AI company aren't yet
+//     resolved (then retries next tick).
+//
+// Runs from Tick() rather than RunPostGenSetup because the dummy AI's
+// company is registered after RunPostGenSetup finishes — the daily
+// retry naturally waits for the AI start.
+function MainGS::MaybeBuildTrainingDummy() {
+    if (!Config.training_dummy_enabled) return;
+    if (this.training_dummy_rig_built) return;
+    if (this.outpost_type == -1)  return;
+    if (this.defense_cargo == -1) return;
+    // No AI loaded yet (or user didn't load one) — keep waiting.
+    if (this.training_dummy_company == -1) return;
+
+    if (this.training_dummy_iid == -1) {
+        if (!this.SpawnTrainingDummy()) return;
+    }
+    this.BuildTrainingDummyRig(this.training_dummy_company);
 }
 
 // Run the weekly tasks (border-sign decay) if a game-week has
@@ -610,26 +790,194 @@ function MainGS::DrainEvents() {
 // (facility charges, HQ relocation poll, territory loss check).
 function MainGS::RegisterCompany(cid, source) {
     if (this.company_founding == null) this.company_founding = {};
-    if (!(cid in this.company_founding)) {
+    local first_sight = !(cid in this.company_founding);
+    if (first_sight) {
         this.company_founding[cid] <- GSDate.GetCurrentDate();
         GSLog.Info("[company] Registered company " + cid + " (via " + source +
                    "); founding " + _FormatDate(this.company_founding[cid]) +
                    ", grace " + Config.grace_months + " months.");
     }
+
+    // Stage 2.0 manual-test — Warworks Dummy AI detection. Identified
+    // by its company name (set in mod/ai/warworks_dummy/main.nut to
+    // "Warworks Dummy"). Once detected we record the company id and
+    // skip the Stage 1 first-sight ceremony (welcome modal, starter
+    // cash, etc.) because the dummy is an opponent, not a player.
+    // BuildTrainingDummyRig runs from MaybeProcessMonth once the GRF
+    // cargoes are resolved + the dummy company is known.
+    if (first_sight && Config.training_dummy_enabled &&
+        this.training_dummy_company == -1) {
+        local name = GSCompany.GetName(cid);
+        if (name != null && name == Config.training_dummy_ai_name) {
+            this.training_dummy_company = cid;
+            GSLog.Info("[dummy] Detected " + Config.training_dummy_ai_name +
+                       " AI as company " + cid + " — skipping Stage 1 " +
+                       "first-sight setup for this slot.");
+            return;
+        }
+    }
+
+    // Stage 1.10 — first-sight setup for a company:
+    //   1. Force balance to Config.starting_cash (£10k Option 1).
+    //   2. Build / show the welcome story pages (one global, one
+    //      per-company — same body).
+    //   3. Fire the welcome modal (GSGoal.Question) immediately so
+    //      the player reads the briefing BEFORE doing anything.
+    //   4. Drop a single pre-HQ news entry as a fallback for players
+    //      who dismiss the modal without reading.
+    // All four are guarded so they only fire once per company even
+    // under repeated registration scans / save reloads.
+    if (first_sight) {
+        this.ApplyStartingFinances(cid);
+        this.EnsureWelcomeStoryPages(cid);
+        this.ShowWelcomeFor(cid);
+        if (this.welcome_nudge_sent == null) this.welcome_nudge_sent = {};
+        if (!(cid in this.welcome_nudge_sent)) {
+            this.welcome_nudge_sent[cid] <- true;
+            GSNews.Create(GSNews.NT_GENERAL,
+                "Welcome to Warworks. Place your headquarters within " +
+                Config.hq_corner_max_distance +
+                " tiles of a map corner to claim your \xC2\xA3" +
+                Config.hq_placement_reward + " startup grant. " +
+                "Open the Story Book for the full briefing.",
+                cid, GSNews.NR_NONE, 0);
+        }
+    }
+
     // Legacy single-company hook: the FIRST company drives the Stage-1
     // single-company features (territory, victory, signs, offense, facility
-    // cost) and gets the one-off starter bonus. Multi-company generalisation
-    // of those is Stage 2; HQ relocation below is already per-company.
+    // cost). Multi-company generalisation of those is Stage 2; HQ
+    // relocation below is already per-company.
     if (this.human_company == -1) {
         this.human_company = cid;
         this.founding_date = this.company_founding[cid];
-        if (this.bonus_pending && Config.starter_cash_bonus > 0) {
-            GSCompany.ChangeBankBalance(cid, Config.starter_cash_bonus,
-                GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
-            GSLog.Info("[company] Starter bonus granted to company " + cid +
-                       ": " + Config.starter_cash_bonus);
-            this.bonus_pending = false;
+        // Stage 1.10 — the £100M starter_cash_bonus path is superseded by
+        // ApplyStartingFinances above (exact £1M cash, no loan). The
+        // bonus_pending flag is cleared so an old save that still had it
+        // set does not double-credit on load.
+        this.bonus_pending = false;
+    }
+}
+
+// Stage 1.10 Option 1 — suppress the engine's "Construction of new
+// <industry> is starting" news ticker. The Stage 1.5 corner-coverage
+// post-gen funds ~6-8 vanilla raw industries per company at game
+// start; each one fires an industry-open news entry that scrolls
+// past before the player can even read the welcome briefing. Setting
+// news_display.open to 0 disables that entire category. Idempotent.
+function MainGS::ConfigureSuppressNews() {
+    if (this.news_suppression_configured) return;
+    local key = "news_display.open";
+    if (!GSGameSettings.IsValid(key)) {
+        GSLog.Warning("[news] Setting '" + key + "' not recognised " +
+                      "by this build; industry-open ticker will keep firing.");
+        return;
+    }
+    local cur = GSGameSettings.GetValue(key);
+    if (cur == 0) {
+        this.news_suppression_configured = true;
+        GSLog.Info("[news] '" + key + "' already 0 — industry-open ticker " +
+                   "already suppressed.");
+        return;
+    }
+    if (GSGameSettings.SetValue(key, 0)) {
+        this.news_suppression_configured = true;
+        GSLog.Info("[news] '" + key + "' set " + cur + " -> 0 " +
+                   "(industry-open ticker suppressed, Stage 1.10 Option 1).");
+    } else {
+        GSLog.Warning("[news] SetValue refused for '" + key +
+                      "'; industry-open ticker may still fire.");
+    }
+}
+
+// Stage 1.10 (revised 2026-06-02) — write the engine's max-loan
+// setting to Config.max_loan_amount. Was ConfigureNoLoans (which
+// hard-coded 0); the cap is now configurable so the Stage 1.10
+// economy can split the £500k total spend across cash + loan.
+// Idempotent. Called from Start() before any company is registered.
+// Falls back loudly if the engine build does not recognise the key
+// (older builds used "max_loan").
+function MainGS::ConfigureMaxLoan() {
+    local target = Config.max_loan_amount;
+    local keys = ["difficulty.max_loan", "max_loan"];
+    foreach (key in keys) {
+        if (!GSGameSettings.IsValid(key)) continue;
+        local cur = GSGameSettings.GetValue(key);
+        if (cur == target) {
+            GSLog.Info("[finances] '" + key + "' already " + target +
+                       " (max-loan ceiling).");
+            return;
         }
+        if (GSGameSettings.SetValue(key, target)) {
+            GSLog.Info("[finances] '" + key + "' set " + cur + " -> " +
+                       target + " (Stage 1.10 L6 max-loan ceiling).");
+            return;
+        }
+        GSLog.Warning("[finances] SetValue refused for '" + key + "'.");
+    }
+    GSLog.Warning("[finances] No max-loan key was settable; loan ceiling " +
+                  "unchanged. The per-company SetLoanAmount(0) below " +
+                  "still wipes the starting loan, but the Finances window " +
+                  "will show the engine default.");
+}
+
+// Stage 1.10 Phase 6 — force the company's bank balance to exactly
+// Config.starting_cash (default £1,000,000) and clear its loan. The
+// vanilla start credits ~£100k cash + a default loan; we wipe both and
+// then ChangeBankBalance by the delta to land on the target.
+function MainGS::ApplyStartingFinances(cid) {
+    local target = Config.starting_cash;
+
+    // Clear any starting loan first. GSCompany.GetLoanAmount /
+    // SetLoanAmount take no company arg — they read/write the
+    // active GSCompanyMode's company. So we wrap the calls in a
+    // GSCompanyMode(cid) scope.
+    {
+        local cm   = GSCompanyMode(cid);
+        local loan = GSCompany.GetLoanAmount();
+        if (loan > 0) {
+            if (GSCompany.SetLoanAmount(0)) {
+                GSLog.Info("[finances] Company " + cid + " loan " + loan +
+                           " -> 0 (Stage 1.10 L6).");
+            } else {
+                GSLog.Warning("[finances] SetLoanAmount(0) refused for company " +
+                              cid + " — " + GSError.GetLastErrorString());
+            }
+        }
+    }
+
+    // Stage 2.0 (2026-06-05) — the global Config.max_loan_amount is
+    // applied to difficulty.max_loan via ConfigureMaxLoan, but that
+    // setting is engine-flagged NewgameOnly (src/table/settings/
+    // difficulty_settings.ini line 115), so the SetValue refuses to
+    // change it once the game has started. The Finances window then
+    // shows the engine default (£300k) regardless. Override per-
+    // company via SetMaxLoanAmountForCompany (deity-only; not
+    // NewgameOnly-gated; rounds down to LOAN_INTERVAL = £10k = 0).
+    // Lifted out of GSCompanyMode because the call is deity-scoped.
+    local target_max = Config.max_loan_amount;
+    if (target_max >= 0) {
+        if (GSCompany.SetMaxLoanAmountForCompany(cid, target_max)) {
+            GSLog.Info("[finances] Company " + cid + " max loan ceiling " +
+                       "-> " + target_max + " (per-company override; the " +
+                       "engine NewgameOnly global setting cannot be " +
+                       "changed in-game).");
+        } else {
+            GSLog.Warning("[finances] SetMaxLoanAmountForCompany(" + cid +
+                          ", " + target_max + ") refused — " +
+                          GSError.GetLastErrorString());
+        }
+    }
+
+    local cur   = GSCompany.GetBankBalance(cid);
+    local delta = target - cur;
+    if (delta != 0) {
+        GSCompany.ChangeBankBalance(cid, delta,
+            GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
+        GSLog.Info("[finances] Company " + cid + " balance " + cur +
+                   " -> " + target + " (delta " + delta + ").");
+    } else {
+        GSLog.Info("[finances] Company " + cid + " balance already " + target + ".");
     }
 }
 
@@ -667,11 +1015,85 @@ function MainGS::OutpostBuildCost() {
 // and signs are still drawn by the monthly Gather/Sync pass — no GS
 // polling for build completion (the Outpost is functional the moment
 // the engine finishes its build animation).
+//
+// Stage 1.10 gating order (do these BEFORE the cost / first-facility
+// machinery below):
+//   - Phase 2: hard-block any player-funded industry while the funder
+//     has no HQ — refund + best-effort demolish + news.
+//   - Phase 5: raw producers (Coal Mine etc.) cannot be player-funded
+//     at all — refund + best-effort demolish + news. World gen +
+//     EnsureResourceCoverage still spawn them (those are GS-owned).
+//
+// (The Stage 1.10 planning session also explored a "first Outpost
+// within 10 tiles of the HQ" gate paired with GS-injected MATE
+// supply. Both were ABANDONED 2026-06-01 because the supply-cut
+// interaction with HQ relocation was clumsy. The 10-tile rule was
+// re-aimed at HQ-from-corner — enforced in PollHQRelocationFor and
+// BeginRelocation rather than here.)
 function MainGS::HandleIndustryOpen(industry_id) {
     if (this.outpost_type == -1) {
         this.outpost_type = this.FindOutpostType();
     }
     if (!GSIndustry.IsValidIndustry(industry_id)) return;
+
+    // GS-funded industries (resource coverage + corner setup) carry an
+    // entry in this.gs_funded_industries. Skip every gate for them so
+    // the GS does not demolish its own spawns.
+    local gs_owned = (this.gs_funded_industries != null &&
+                      industry_id in this.gs_funded_industries);
+
+    // Resolve the vanilla raw-producer type ids on first call after
+    // industry types are loaded (cached thereafter).
+    this.ResolveRawIndustryTypes();
+
+    if (!gs_owned) {
+        local itype_g = GSIndustry.GetIndustryType(industry_id);
+        local owner_g = this.OutpostOwner(industry_id);
+
+        // Phase 5 — refuse player-funded raw producers. Refund the
+        // build cost; engine refuses to demolish the industry tile
+        // so the building stays standing. News fires once per
+        // company (flag in pre_hq_raw_warning_sent).
+        if (this.raw_industry_types != null &&
+            itype_g in this.raw_industry_types) {
+            local nm = GSIndustryType.GetName(itype_g);
+            GSLog.Info("[gate/raw] Player funded raw producer '" + nm +
+                       "' (#" + industry_id + ") — refunded.");
+            if (this.pre_hq_raw_warning_sent == null) {
+                this.pre_hq_raw_warning_sent = {};
+            }
+            local txt = null;
+            if (owner_g != -1 && !(owner_g in this.pre_hq_raw_warning_sent)) {
+                this.pre_hq_raw_warning_sent[owner_g] <- true;
+                txt = "Raw producers (Coal Mine, Oil Wells/Rig, Iron Ore " +
+                      "Mine, Farm, Forest, Power Station) cannot be funded " +
+                      "directly. They appear via world generation; you can " +
+                      "only TRANSPORT from existing ones. Cost refunded.";
+            }
+            this.RefundIndustryFunding(industry_id, owner_g, txt);
+            return;
+        }
+
+        // Phase 2 — HQ-first gate. Refund + one-shot news. The engine
+        // refuses to demolish the industry tile so the building
+        // stays standing; the cash refund + low starter is the real
+        // enforcement.
+        if (owner_g != -1 && !this.HasHQ(owner_g)) {
+            GSLog.Info("[gate/hq] Player funded industry #" + industry_id +
+                       " before placing HQ — refunded.");
+            if (this.pre_hq_industry_warning_sent == null) {
+                this.pre_hq_industry_warning_sent = {};
+            }
+            local txt = null;
+            if (!(owner_g in this.pre_hq_industry_warning_sent)) {
+                this.pre_hq_industry_warning_sent[owner_g] <- true;
+                txt = "Build your headquarters before funding industries. " +
+                      "Cost refunded.";
+            }
+            this.RefundIndustryFunding(industry_id, owner_g, txt);
+            return;
+        }
+    }
 
     // Munitions Works / Barracks pricing (Stage 1.6 model, refined 1.7):
     // the NewGRF fund_cost_multiplier makes the ENGINE charge ~£500k at
@@ -715,14 +1137,30 @@ function MainGS::HandleIndustryOpen(industry_id) {
 
     local cost = this.OutpostBuildCost();
     local tile = GSIndustry.GetLocation(industry_id);
+
+    // Stage 1.10 (revised 2026-06-01) — first `outpost_free_count`
+    // Outposts per company are refunded. Increment-then-test so the
+    // first Outpost is index 1 and the Nth is the last free one.
+    if (this.outpost_count == null) this.outpost_count = {};
+    local prior = (owner in this.outpost_count) ? this.outpost_count[owner] : 0;
+    local n = prior + 1;
+    this.outpost_count[owner] <- n;
+    local free = (n <= Config.outpost_free_count);
+
     GSLog.Info("");
     GSLog.Info("[event] Outpost funded — industry #" + industry_id +
                " at tile " + tile + " (mode='" + Config.outpost_cost_mode +
-               "', cost=" + cost + ").");
-    if (cost > 0) {
+               "', cost=" + cost + ", #" + n + " for company, free<=" +
+               Config.outpost_free_count + ").");
+    if (free) {
+        GSLog.Info("        Outpost #" + n + " for company " + owner +
+                   " — within the free quota (" + Config.outpost_free_count +
+                   "). No charge.");
+    } else if (cost > 0) {
         GSCompany.ChangeBankBalance(
             owner, -cost, GSCompany.EXPENSES_CONSTRUCTION, tile);
-        GSLog.Info("        Charged £" + cost + " to company #" + owner + ".");
+        GSLog.Info("        Charged £" + cost + " to company #" + owner +
+                   " (Outpost #" + n + " is past the free quota).");
     } else {
         GSLog.Info("        Testing mode — no charge.");
     }
@@ -769,6 +1207,544 @@ function MainGS::EnsureNoClosure(industry_id) {
     } else {
         GSLog.Warning("        Failed to set NO_CLOSURE on Outpost #" +
                       industry_id + " — it may self-close after ~5 years.");
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// Stage 1.10 — single-player opening helpers
+//
+// HQ-first gate, HQ-from-corner enforcement, raw-producer fund
+// refusal, welcome briefing, £1M cash + zero-loan finances. See
+// design/stage1.10_tasks.md (revised locks L1..L6) and CLAUDE.md §14.
+// The first-Outpost-from-HQ proximity rule + GS-injected MATE
+// supply originally planned were abandoned 2026-06-01 — see
+// design/stage1.10_notes.md Phase 3.
+// ════════════════════════════════════════════════════════════════
+
+// True iff the company currently has a built HQ on the map.
+function MainGS::HasHQ(company_id) {
+    if (company_id < 0) return false;
+    if (GSCompany.ResolveCompanyID(company_id) == GSCompany.COMPANY_INVALID) {
+        return false;
+    }
+    local hq = GSCompany.GetCompanyHQ(company_id);
+    return hq != null && hq != GSMap.TILE_INVALID;
+}
+
+// Resolve the set of vanilla raw-producer industry type ids by name
+// match. Cached in this.raw_industry_types; safe to call from every
+// HandleIndustryOpen until the resolve succeeds.
+//
+// The list matches Concept §11: vanilla raws that the Munitions Works
+// chain consumes (Coal, Oil, Iron Ore, Farm cargoes, Lumber from
+// Forest) plus Power Plant (a consumer of raws, but listed in the
+// brief as a fund-list exclusion). Names match the engine's English
+// labels; matched by GetName so we don't need cargo introspection.
+function MainGS::ResolveRawIndustryTypes() {
+    if (this.raw_industry_types_resolved) return;
+    if (this.raw_industry_types == null) this.raw_industry_types = {};
+    // Squirrel table literals require identifier keys, NOT string
+    // keys — `{ "Coal Mine": true }` is a parse error. Build the
+    // wanted-set via slot-insertion (`<-`) which does accept arbitrary
+    // string keys.
+    local wanted = {};
+    wanted["Coal Mine"]     <- true;
+    wanted["Oil Wells"]     <- true;
+    wanted["Oil Rig"]       <- true;
+    wanted["Iron Ore Mine"] <- true;
+    wanted["Farm"]          <- true;
+    wanted["Forest"]        <- true;
+    wanted["Power Station"] <- true;    // temperate name
+    wanted["Power Plant"]   <- true;    // alt label (paranoia)
+    local n = 0;
+    foreach (type_id, _ in GSIndustryTypeList()) {
+        local nm = GSIndustryType.GetName(type_id);
+        if (nm != null && (nm in wanted)) {
+            this.raw_industry_types[type_id] <- true;
+            n++;
+        }
+    }
+    if (n > 0) {
+        this.raw_industry_types_resolved = true;
+        GSLog.Info("[raw-filter] Resolved " + n + " vanilla raw-producer " +
+                   "industry types — player funding will be refused " +
+                   "(world-gen + GS coverage paths unaffected).");
+    }
+}
+
+// Refund the engine's build charge to `owner` and emit one news
+// entry. Stage 1.10 Option 1: we do NOT attempt to demolish the
+// industry or label it as wrecked. OpenTTD's GS API refuses
+// GSTile.DemolishTile on industry tiles, and SetText("DECOMMISSIONED…")
+// just leaves a confusing label on the building. The player keeps
+// their money; the industry sits as a small consolation prize until
+// natural engine cleanup. The pre-HQ industry gate is enforced via
+// the cash-clamp (£10k starter — too small to fund anything once the
+// HQ build cost has been paid).
+//
+// `news_text` is a single per-company news entry; the caller is
+// responsible for one-shot guarding via flags (e.g. pre_hq_industry_
+// warning_sent) so the ticker doesn't repeat on every refusal.
+function MainGS::RefundIndustryFunding(industry_id, owner, news_text) {
+    if (!GSIndustry.IsValidIndustry(industry_id)) return;
+    local tile = GSIndustry.GetLocation(industry_id);
+    local itype = GSIndustry.GetIndustryType(industry_id);
+
+    // Refund the engine's construction charge. GetConstructionCost
+    // reads the same _price index the engine just charged on Fund.
+    local cost = (itype != -1)
+               ? GSIndustryType.GetConstructionCost(itype) : 0;
+    if (owner != -1 && cost > 0) {
+        GSCompany.ChangeBankBalance(owner, cost,
+            GSCompany.EXPENSES_CONSTRUCTION, tile);
+        GSLog.Info("[gate] Refunded \xC2\xA3" + cost + " to company " + owner +
+                   " for refused industry #" + industry_id + ".");
+    }
+
+    // Per-company news (NR_TILE → click-target points at the
+    // industry tile). Caller decides whether to actually fire by
+    // passing news_text or null.
+    if (owner != -1 && news_text != null) {
+        GSNews.Create(GSNews.NT_GENERAL, news_text, owner,
+                      GSNews.NR_TILE, tile);
+    }
+}
+
+// Back-compat alias for any test scenario or comment that still
+// references the older name; the body is the new behaviour.
+function MainGS::RefundAndWreck(industry_id, owner, news_text) {
+    this.RefundIndustryFunding(industry_id, owner, news_text);
+}
+
+// Stage 1.10 L2 — Chebyshev distance from `tile` to the nearest of
+// the four map-corner anchors. Used to enforce the "HQ within 10
+// tiles of a corner" rule. CornerAnchors() returns the inset corners
+// the GS already uses for resource coverage; reusing them keeps the
+// rule consistent with where industry coverage already exists.
+function MainGS::DistanceToNearestCorner(tile) {
+    local best = -1;
+    foreach (a in this.CornerAnchors()) {
+        local d = GSMap.DistanceMax(tile, a);
+        if (best == -1 || d < best) best = d;
+    }
+    return best;
+}
+
+// Same, but also returns the corner tile itself. Returns
+// { corner, distance }. Used by the snap-on-violation path so we
+// know where to relocate the HQ to.
+function MainGS::NearestCorner(tile) {
+    local best_c = GSMap.TILE_INVALID;
+    local best_d = -1;
+    foreach (a in this.CornerAnchors()) {
+        local d = GSMap.DistanceMax(tile, a);
+        if (best_d == -1 || d < best_d) {
+            best_d = d;
+            best_c = a;
+        }
+    }
+    return { corner = best_c, distance = best_d };
+}
+
+// True if `tile` lies within Config.hq_corner_max_distance Chebyshev
+// tiles of at least one map corner.
+function MainGS::HQTileNearCorner(tile) {
+    if (!GSMap.IsValidTile(tile)) return false;
+    return this.DistanceToNearestCorner(tile) <=
+           Config.hq_corner_max_distance;
+}
+
+// End-of-match year used by the welcome briefing wording. Computed
+// from a company's founding date plus Config.match_months so the year
+// text matches the company that opened the briefing (single-player
+// will only have one). Falls back to the current year + 3 if the
+// founding date hasn't been recorded yet.
+// Stage 1.10 — credit the one-shot HQ-placement reward to `cid`.
+// Idempotent: tracked in `hq_reward_paid` so subsequent polls (or a
+// save/load round-trip) do not pay twice. No-op if the reward is
+// zero or already paid.
+function MainGS::PayHQPlacementReward(cid) {
+    if (Config.hq_placement_reward <= 0) return;
+    if (this.hq_reward_paid == null) this.hq_reward_paid = {};
+    if (cid in this.hq_reward_paid) return;
+    this.hq_reward_paid[cid] <- true;
+    local hq = GSCompany.GetCompanyHQ(cid);
+    GSCompany.ChangeBankBalance(cid, Config.hq_placement_reward,
+        GSCompany.EXPENSES_OTHER,
+        (hq != null && hq != GSMap.TILE_INVALID) ? hq : GSMap.TILE_INVALID);
+    GSLog.Info("[finances] HQ-placement reward " +
+               Config.hq_placement_reward + " credited to company " +
+               cid + ".");
+    GSNews.Create(GSNews.NT_GENERAL,
+        "Headquarters established. \xC2\xA3" +
+        Config.hq_placement_reward +
+        " has been credited to your treasury.",
+        cid, (hq != null && hq != GSMap.TILE_INVALID)
+                ? GSNews.NR_TILE : GSNews.NR_NONE,
+        (hq != null && hq != GSMap.TILE_INVALID) ? hq : 0);
+}
+
+function MainGS::EndOfMatchYear(company_id) {
+    local founded = -1;
+    if (this.company_founding != null &&
+        company_id in this.company_founding) {
+        founded = this.company_founding[company_id];
+    } else if (this.founding_date != -1) {
+        founded = this.founding_date;
+    }
+    if (founded == -1) {
+        return GSDate.GetYear(GSDate.GetCurrentDate()) + 3;
+    }
+    local end_date = this.DateAddMonths(founded, Config.match_months);
+    return GSDate.GetYear(end_date);
+}
+
+// (Pre-HQ map-sweep was REMOVED 2026-06-01 — operator deemed the
+// O(map_area) cost too high. Enforcement is now via the cash clamp:
+// `Config.starting_cash` = £50,000 is too small to fund meaningful
+// infrastructure or any Outpost (£500k each), and the £1M reward is
+// only credited when the HQ is placed legitimately. See
+// design/stage1.10_notes.md Q2 revision.)
+
+// Stage 1.10 Option 1 (2026-06-03) — kept as a no-op for backward
+// compatibility with the Tick() loop and any saved-game references.
+// Both jobs that used to live here have moved:
+//   - Welcome modal + story page creation → RegisterCompany (fires
+//     at game start, not on first HQ sighting).
+//   - HQ-placement reward → PollHQRelocationFor (gated on
+//     HQTileNearCorner, fires when the player gets the placement
+//     right, whether on first placement or after a relocation).
+// Removing the function entirely would mean editing the Tick()
+// caller too, which is harmless to leave as a no-op call.
+function MainGS::PollWelcomeBriefing() {
+    return;
+}
+
+// Author tag rendered into the welcome body.
+WW_AUTHOR_TAG <- "YK7942";
+// Display version string rendered into the welcome body. Bumped in
+// lock-step with the GRF / info.nut version numbers.
+WW_DISPLAY_VERSION <- "V1.10";
+
+// Compose the welcome body for a given company. Centralised so the
+// Story Page (persistent reference) and any other surface that wants
+// the same wording can share one source of truth.
+//
+// User-composed copy (locked 2026-06-01). The two runtime
+// substitutions are:
+//   - {ver}  : warworks display version ("V1.10").
+//   - {year} : end-of-match year, computed from company founding +
+//              Config.match_months.
+// Surface-specific line break for GSGoal.Question / GSNews bodies.
+// OpenTTD's StrMakeValid (script_text.cpp:67) strips `\n` from GS
+// RawText since AllowNewline isn't set on that path — `\n` becomes
+// `?` in the rendered popup. U+2028 (LINE SEPARATOR, UTF-8 bytes
+// E2 80 A8) passes IsPrintable and is rendered as a soft line
+// break by the OpenTTD text layout. Use this whenever a Stage 1.10
+// popup body needs a hard break the player will actually see.
+WW_LB <- "\xE2\x80\xA8";
+
+function MainGS::BuildWelcomeBody(cid) {
+    // Join with U+2028 (line separator) so the modal honours the
+    // breaks. Story Book takes the array form directly via
+    // BuildWelcomeBodyLines / _FillWelcomeStoryPage.
+    return _Join(this.BuildWelcomeBodyLines(cid), WW_LB);
+}
+
+// Array form of the welcome body. Each entry is one logical line.
+// Empty strings render as paragraph spacers in the Story Book.
+function MainGS::BuildWelcomeBodyLines(cid) {
+    local ver  = WW_DISPLAY_VERSION;
+    local year = this.EndOfMatchYear(cid);
+    local pct  = (Config.victory_tile_ratio * 100.0).tointeger();
+    local lines = [];
+    lines.append("Welcome to Warworks (" + ver + ") by " + WW_AUTHOR_TAG + ".");
+    lines.append("");
+    lines.append("A conflict is arising in the region. Local powers are " +
+                 "militarizing and claiming territory by placing outposts " +
+                 "and stocking them with materiel and troops.");
+    lines.append("Stake your own territory, place defences, push the " +
+                 "opponents back. The victor will be decided on the first " +
+                 "day of year " + year + " by territory majority, earlier " +
+                 "if any company holds " + pct + "% of the map, or when " +
+                 "only one company remains.");
+    lines.append("");
+    lines.append("1. HQ must be placed first within ten tiles of a corner.");
+    lines.append("2. Outposts must be built and supplied with materiel to " +
+                 "maintain your territory. The cost of the first " +
+                 Config.outpost_free_count +
+                 " outposts will be refunded.");
+    lines.append("3. Materiel is made from any resource in the munitions " +
+                 "works. The cost of your first munitions works will be " +
+                 "refunded.");
+    lines.append("4. Outpost stockpiles are consumed over time and when " +
+                 "an opponent deploys troops to a nearby outpost.");
+    lines.append("5. Troops are trained from brave civilians at a " +
+                 "barracks. The cost of your first barracks will be " +
+                 "refunded.");
+    lines.append("6. When an outpost materiel stockpile is zero in two " +
+                 "consecutive months, the territory it controls is lost. " +
+                 "This is checked at the end of each month. Player " +
+                 "infrastructure outside player territory will then get " +
+                 "destroyed. There is a nine month grace period before any " +
+                 "infrastructure gets demolished in this way.");
+    lines.append("7. If a HQ ever falls into enemy territory the player loses.");
+    return lines;
+}
+
+// Build (or rebuild) the persistent "Warworks Briefing" story pages.
+// Stage 1.10 (2026-06-03) creates TWO pages with the same body text:
+//   - one GLOBAL page (`COMPANY_INVALID`) so the rules show in every
+//     company's Story Book under the "All companies" tab;
+//   - one per-company page so the player sees the same text under
+//     their own tab.
+// Idempotent: each page is created once per company and cached.
+//
+// 2026-06-04: the body is split into MULTIPLE SPET_TEXT elements
+// (one per paragraph + one per rule), not a single multi-line block.
+// Story Book rendered a single long-text element as title + date
+// only; multiple single-line elements all show. SPET_TEXT goes
+// through STR_JUST_RAW_STRING which renders one logical line per
+// element — `\n` inside one RawText isn't honoured.
+function MainGS::EnsureWelcomeStoryPages(cid) {
+    local body_lines = this.BuildWelcomeBodyLines(cid);
+
+    // Global page — created once for the whole match.
+    if (this.welcome_story_page == -1 ||
+        !GSStoryPage.IsValidStoryPage(this.welcome_story_page)) {
+        local gpage = GSStoryPage.New(GSCompany.COMPANY_INVALID,
+                                      "Warworks Briefing");
+        if (GSStoryPage.IsValidStoryPage(gpage)) {
+            this.welcome_story_page = gpage;
+            this._FillWelcomeStoryPage(gpage, body_lines);
+            GSLog.Info("[welcome] Global story page created (id=" +
+                       gpage + ").");
+        } else {
+            GSLog.Warning("[welcome] Global GSStoryPage.New failed.");
+        }
+    }
+    // Per-company page — created once for each registered company.
+    if (this.welcome_story_page_company == null) {
+        this.welcome_story_page_company = {};
+    }
+    if (!(cid in this.welcome_story_page_company) ||
+        !GSStoryPage.IsValidStoryPage(this.welcome_story_page_company[cid])) {
+        local pcpage = GSStoryPage.New(cid, "Warworks Briefing");
+        if (GSStoryPage.IsValidStoryPage(pcpage)) {
+            this.welcome_story_page_company[cid] <- pcpage;
+            this._FillWelcomeStoryPage(pcpage, body_lines);
+            GSLog.Info("[welcome] Per-company story page created (id=" +
+                       pcpage + ", company=" + cid + ").");
+        } else {
+            GSLog.Warning("[welcome] Per-company GSStoryPage.New failed " +
+                          "for company " + cid + ".");
+        }
+    }
+    return this.welcome_story_page;
+}
+
+// Push one SPET_TEXT element per non-empty line in `lines`. Empty
+// strings render as visual paragraph spacing.
+function MainGS::_FillWelcomeStoryPage(page, lines) {
+    local pushed = 0;
+    foreach (line in lines) {
+        // Story Book rejects empty strings (EnforcePreconditionEncoded
+        // Text). Use a single non-breaking space for blank-line
+        // spacing.
+        local txt = (line == null || line == "") ? " " : line;
+        local eid = GSStoryPage.NewElement(page, GSStoryPage.SPET_TEXT,
+                                           0, txt);
+        if (GSStoryPage.IsValidStoryPageElement(eid)) {
+            pushed++;
+        } else {
+            GSLog.Warning("[welcome] NewElement refused for line: '" +
+                          txt + "'");
+        }
+    }
+    GSLog.Info("[welcome] Story page " + page + " filled with " +
+               pushed + " element(s).");
+}
+
+// Backward-compat shim — older callers expect a single-page helper.
+function MainGS::EnsureWelcomeStoryPage(cid) {
+    return this.EnsureWelcomeStoryPages(cid);
+}
+
+// Fire a victory pop-up for `cid` with the given title + body text.
+// Generic over win condition: CheckVictory's tile-ratio threshold
+// calls this with the current map-coverage wording; Stage 2.x
+// triggers (HQ engulfment, last-standing, time-limit winner) will
+// call the same helper with their own wording.
+//
+// Modal goes via GSGoal.Question (QT_INFORMATION, OK button). Falls
+// back to a GSNews ticker if Question refuses. The unique-id offset
+// (2000+cid) keeps victory question events distinct from the welcome
+// modal (1000+cid).
+function MainGS::ShowVictoryPopup(cid, log_label, body) {
+    local QID  = 2000 + cid;
+    local fired = GSGoal.Question(QID, cid, body,
+                                  GSGoal.QT_INFORMATION, GSGoal.BUTTON_OK);
+    if (!fired) {
+        GSLog.Info("[victory] Question modal refused; news fallback for " +
+                   "company " + cid + " (" + log_label + ").");
+        GSNews.Create(GSNews.NT_GENERAL, body, cid, GSNews.NR_NONE, 0);
+    } else {
+        GSLog.Info("[victory] Pop-up fired for company " + cid +
+                   " (" + log_label + ").");
+    }
+}
+
+// Loss pop-up — mirror of ShowVictoryPopup, used by every loss
+// condition (HQ engulfment, voluntary surrender, time-limit
+// non-winner, tile-ratio non-winner). QID offset (3000+cid) keeps
+// it distinct from welcome (1000+cid) and victory (2000+cid).
+function MainGS::ShowLossPopup(cid, log_label, body) {
+    local QID  = 3000 + cid;
+    local fired = GSGoal.Question(QID, cid, body,
+                                  GSGoal.QT_INFORMATION, GSGoal.BUTTON_OK);
+    if (!fired) {
+        GSLog.Info("[loss] Question modal refused; news fallback for " +
+                   "company " + cid + " (" + log_label + ").");
+        GSNews.Create(GSNews.NT_GENERAL, body, cid, GSNews.NR_NONE, 0);
+    } else {
+        GSLog.Info("[loss] Pop-up fired for company " + cid +
+                   " (" + log_label + ").");
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// Win / loss orchestrators — one per concept §11 condition. Each
+// generates appropriately-addressed pop-ups for every affected
+// company (winner gets victory, every other live company gets the
+// matching loss notification). Caller is responsible for the
+// underlying state mutation (bankruptcy, victory_achieved flag,
+// etc.); these helpers only handle the user-facing surface.
+//
+// Stage 1.10 only wires one of these (tile-ratio sudden-death,
+// via CheckVictory). The other three are infrastructure for
+// Stage 2.x — wire them from the matching trigger when it lands.
+// ════════════════════════════════════════════════════════════════
+
+// Return the list of company ids OTHER than `winner_cid` that are
+// still alive. Used by the win-announcement helpers to address loss
+// popups at the survivors of a sudden-death.
+function MainGS::_LiveOpponents(winner_cid) {
+    local out = [];
+    if (this.company_founding == null) return out;
+    foreach (cid, _ in this.company_founding) {
+        if (cid == winner_cid) continue;
+        if (GSCompany.ResolveCompanyID(cid) == GSCompany.COMPANY_INVALID) continue;
+        out.append(cid);
+    }
+    return out;
+}
+
+// (a) Sudden-death tile-ratio win. `pct` is the winning share for
+// the body wording. Winner gets victory; survivors get a loss notice
+// telling them who hit the threshold.
+function MainGS::AnnounceTileRatioVictory(winner_cid, pct) {
+    local tgt_pct = (Config.victory_tile_ratio * 100.0).tointeger();
+    local win_body = "Victory! Your Outposts now hold " + pct +
+        "% of the map, meeting the " + tgt_pct +
+        "% sudden-death threshold.\n\n" +
+        "The match continues if you want to keep building, but the " +
+        "Warworks rules consider the war won.";
+    this.ShowVictoryPopup(winner_cid,
+        "tile-ratio win at " + pct + "%", win_body);
+
+    local loss_body = "Defeat. An opposing company has claimed " +
+        tgt_pct + "% of the map and won the Warworks campaign by " +
+        "sudden death.";
+    foreach (op in this._LiveOpponents(winner_cid)) {
+        this.ShowLossPopup(op, "tile-ratio loss", loss_body);
+    }
+}
+
+// (b) HQ engulfed by enemy territory. The engulfed company loses;
+// surviving opponents are notified separately when the engine's
+// bankruptcy + last-standing detection fires their own announcement.
+// Stage 1.6 wires this from CheckHQEnemyTerritoryLoss; the loss
+// path is still stubbed (no enemy in Stage 1).
+function MainGS::AnnounceHQEngulfment(loser_cid) {
+    local body = "Defeat. Your headquarters has fallen inside enemy " +
+        "territory. Your company has been disbanded.";
+    this.ShowLossPopup(loser_cid, "HQ engulfment", body);
+}
+
+// (c) Voluntary surrender via Story Page button. The surrendering
+// company gets a confirmation-style loss notification; survivors
+// are not addressed here (the last-standing announcer handles that
+// when only one remains).
+function MainGS::AnnounceVoluntarySurrender(cid) {
+    local body = "Surrender accepted. Your company has been disbanded " +
+        "and removed from the match.";
+    this.ShowLossPopup(cid, "voluntary surrender", body);
+}
+
+// (d) Last company standing. Fires after a bankruptcy / surrender
+// reduces the live count to one. No loss popup — the eliminated
+// company already saw its own loss popup when it fell.
+function MainGS::AnnounceLastStanding(winner_cid) {
+    local body = "Victory! Your last remaining opponent has fallen. " +
+        "The Warworks campaign is yours.";
+    this.ShowVictoryPopup(winner_cid, "last standing", body);
+}
+
+// (e) Time-limit expiry. Winner is the company with the largest
+// territory at that moment. All other live companies get a loss
+// popup naming the metric.
+function MainGS::AnnounceTimeLimit(winner_cid) {
+    local win_body = "Victory! The match clock has run out and your " +
+        "territory is the largest. The Warworks campaign is yours.";
+    this.ShowVictoryPopup(winner_cid, "time-limit win", win_body);
+
+    local loss_body = "Defeat. The match clock has run out. An " +
+        "opposing company held the largest territory.";
+    foreach (op in this._LiveOpponents(winner_cid)) {
+        this.ShowLossPopup(op, "time-limit loss", loss_body);
+    }
+}
+
+// Fire the welcome modal for `cid`. Tries GSGoal.Question first; on
+// failure (older engine or refused call) falls back to a GSNews ticker
+// pointing at the Story Book toolbar. The modal body uses the same
+// user-composed copy as the Story Page so there's a single canonical
+// "what is this game" text.
+function MainGS::ShowWelcomeFor(cid) {
+    if (this.welcome_shown == null) this.welcome_shown = {};
+    if (cid in this.welcome_shown) return;   // idempotent
+    this.welcome_shown[cid] <- true;
+
+    local page = this.EnsureWelcomeStoryPages(cid);
+    local QID  = 1000 + cid;
+    local mask = GSGoal.BUTTON_OK;
+
+    // 2026-06-04: use GSText with a lang-file STR_xxx code so the
+    // engine renders {} as a line break (the BTPro / CityBuilder
+    // pattern). RawText goes through StrMakeValid which strips `\n`
+    // to `?` (script_text.cpp:67), so the previous "\n in body"
+    // approach rendered punctuation marks instead of breaks.
+    // Substitutions match the order of {NUM} placeholders in
+    // mod/gs/lang/english.txt: end-of-match year, victory %, free
+    // outpost count.
+    local year     = this.EndOfMatchYear(cid);
+    local vict_pct = (Config.victory_tile_ratio * 100.0).tointeger();
+    local body = GSText(GSText.STR_WARWORKS_BRIEFING,
+                        year, vict_pct, Config.outpost_free_count);
+
+    local fired = false;
+    if (page != -1) {
+        fired = GSGoal.Question(QID, cid, body,
+                                GSGoal.QT_INFORMATION, mask);
+    }
+    if (!fired) {
+        GSLog.Info("[welcome] Question modal not available; news fallback " +
+                   "for company " + cid + ".");
+        GSNews.Create(GSNews.NT_GENERAL,
+            "Welcome to Warworks. Open the Story Book for the briefing.",
+            cid, GSNews.NR_NONE, 0);
+    } else {
+        GSLog.Info("[welcome] Question modal fired for company " + cid + ".");
     }
 }
 
@@ -960,24 +1936,68 @@ function MainGS::PollHQRelocationFor(c) {
     local hq = GSCompany.GetCompanyHQ(c);
     if (hq == null || hq == GSMap.TILE_INVALID) return;  // no HQ built yet
 
-    // First sighting of this company's HQ: record the baseline.
+    // First sighting of this company's HQ. Stage 1.10 Option 1
+    // (2026-06-03): the engine refuses to let the GS demolish the
+    // HQ tile, so we cannot "undo" a misplaced HQ. Instead:
+    //   - ALWAYS record a baseline so the detect-move branch can
+    //     observe future relocations.
+    //   - If corner-valid: pay the HQ placement reward.
+    //   - If corner-invalid: fire ONE news entry (flagged) telling
+    //     the player to relocate to claim the startup grant. Don't
+    //     attempt demolition.
     if (!(c in this.hq_current_tile)) {
         this.hq_current_tile[c] <- hq;
+        local d = this.DistanceToNearestCorner(hq);
         GSLog.Info("[hq-reloc] baseline HQ tile for company " + c +
-                   " recorded as " + hq);
+                   " recorded as " + hq + " (corner distance " + d +
+                   "/" + Config.hq_corner_max_distance + ").");
+        if (this.HQTileNearCorner(hq)) {
+            // Valid placement → reward immediately.
+            this.PayHQPlacementReward(c);
+        } else {
+            this._SendHQCornerWarningOnce(c, hq, d);
+        }
         return;
     }
 
     local active = (c in this.hq_relocation);
 
-    // Detected move: the engine put the HQ somewhere other than the last
-    // sanctioned tile. (Our own moves keep hq_current_tile in sync.)
+    // Detected move: the engine put the HQ somewhere other than the
+    // last sanctioned tile. Stage 1.10 Option 1 forks here on whether
+    // the HQ-placement reward has been paid yet.
     if (hq != this.hq_current_tile[c]) {
         local target = hq;
         local old    = this.hq_current_tile[c];
+        local reward_paid = (this.hq_reward_paid != null &&
+                             c in this.hq_reward_paid);
         GSLog.Info("[hq-reloc] native relocation detected for company " +
-                   c + ": " + old + " -> " + target);
-        this.SnapBackHQ(c, old);   // also resets hq_current_tile[c] = old
+                   c + ": " + old + " -> " + target +
+                   " (reward_paid=" + reward_paid + ")");
+
+        if (!reward_paid) {
+            // Player is still fixing their initial placement (reward
+            // hasn't been claimed). Don't snap back, don't start a
+            // construction-site delay — accept the move immediately
+            // and refund the engine relocation fee so the player
+            // can keep retrying within their £10k starter budget.
+            // Re-evaluate corner validity at the new tile.
+            this._RefundEngineHQFee(c);
+            this.hq_current_tile[c] <- target;
+            local d = this.DistanceToNearestCorner(target);
+            GSLog.Info("[hq-reloc] pre-reward relocation accepted; " +
+                       "new baseline " + target + " (corner distance " +
+                       d + "/" + Config.hq_corner_max_distance + ").");
+            if (this.HQTileNearCorner(target)) {
+                this.PayHQPlacementReward(c);
+            } else {
+                this._SendHQCornerWarningOnce(c, target, d);
+            }
+            return;
+        }
+
+        // Post-reward path — standard Stage 1.6 snap-back + Stage 1.6
+        // territory-rule check inside BeginRelocation.
+        this.SnapBackHQ(c, old);   // resets hq_current_tile[c] = old
 
         if (active) {
             this.RelocationFeedback(c,
@@ -990,6 +2010,44 @@ function MainGS::PollHQRelocationFor(c) {
     }
 
     if (active) this.ServiceRelocation(c);
+}
+
+// Stage 1.10 Option 1 — single-shot per-company news telling the
+// player to relocate their misplaced HQ to claim the startup grant.
+// Flag tracked in hq_corner_warning_sent so subsequent polls of the
+// same invalid placement don't re-spam the ticker.
+function MainGS::_SendHQCornerWarningOnce(c, hq, d) {
+    if (this.hq_corner_warning_sent == null) {
+        this.hq_corner_warning_sent = {};
+    }
+    if (c in this.hq_corner_warning_sent) return;
+    this.hq_corner_warning_sent[c] <- true;
+    GSNews.Create(GSNews.NT_GENERAL,
+        "Headquarters at " + d + " tiles from the nearest map corner — " +
+        "the rules require it within " + Config.hq_corner_max_distance +
+        ". Use the Build HQ button to relocate within range to claim " +
+        "your \xC2\xA3" + Config.hq_placement_reward + " startup grant.",
+        c, GSNews.NR_TILE, hq);
+    GSLog.Info("[hq-corner] One-shot relocation prompt sent to company " +
+               c + " (HQ at " + hq + ", distance " + d + ").");
+}
+
+// Stage 1.10 Option 1 — refund the engine's HQ build / relocation
+// fee to a company that is still fixing its initial placement (reward
+// not yet paid). Uses the same _price index the engine charges.
+// Conservative: if the fee isn't computable, no refund.
+function MainGS::_RefundEngineHQFee(c) {
+    // The engine HQ build cost = _price[PR_BUILD_COMPANY_HQ] *
+    // build_object_size (= 4 for the 2x2 HQ). No GSGoal-style
+    // API exposes the live price, so we approximate with a small
+    // fixed amount the player can afford within Config.starting_cash.
+    // If a future API lands GetHQBuildCost(), wire it in here.
+    local approx = 8000;   // ~vanilla early-game HQ build cost ballpark
+    GSCompany.ChangeBankBalance(c, approx,
+        GSCompany.EXPENSES_CONSTRUCTION, GSMap.TILE_INVALID);
+    GSLog.Info("[hq-corner] Refunded approx \xC2\xA3" + approx +
+               " HQ relocation fee to company " + c +
+               " (pre-reward fix-up phase).");
 }
 
 // Cancel an in-flight relocation (company disappeared): drop the signs and
@@ -1067,6 +2125,12 @@ function MainGS::BeginRelocation(company, target, old) {
                    company + " to " + target + " (outside own territory).");
         return;
     }
+    // (Stage 1.10 L2 corner-radius check used to live here. Removed
+    // 2026-06-02: relocation is governed by the Stage 1.6 territory
+    // rule above — post-grace HQ may only move into own territory —
+    // and that is sufficient. The corner-radius rule applies to
+    // INITIAL HQ placement only, enforced in PollHQRelocationFor's
+    // first-sight branch.)
 
     // Spawn the 2x2 construction object on the target (now clear, since
     // snap-back moved the real HQ away from it). The CompanyMode scope is
@@ -1213,11 +2277,18 @@ function MainGS::TileInEnemyTerritory(company, tile) {
     return false;
 }
 
-// STUB (Stage 1.6): log only. Stage 2.4 routes this to the real
-// bankruptcy / surrender / HQ-engulfed-win path.
+// STUB (Stage 1.6): bankruptcy itself not wired until Stage 2.4 —
+// no enemy can engulf an HQ in single-player so this only ever
+// runs via test fixtures. Stage 1.10 added the user-facing pop-up:
+// the loser sees a defeat modal even though the engine-side
+// bankruptcy is still log-only. When Stage 2.4 wires the real
+// CmdCompanyCtrl(Delete) path, leave the AnnounceHQEngulfment
+// call in place ahead of the bankruptcy command so the popup
+// reaches the player before their company is gone.
 function MainGS::TriggerCompanyLoss(company) {
+    this.AnnounceHQEngulfment(company);
     GSLog.Warning("[hq-loss] STUB TriggerCompanyLoss(" + company + ") — " +
-                  "no loss path wired until Stage 2.4.");
+                  "loss popup fired; bankruptcy path still stubbed until Stage 2.4.");
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -1307,6 +2378,16 @@ function MainGS::BuildIndustryNear(type_id, anchor, max_ring) {
                 local tile = GSMap.GetTileIndex(x, y);
                 if (!GSMap.IsValidTile(tile)) continue;
                 if (GSIndustryType.BuildIndustry(type_id, tile)) {
+                    // Stage 1.10 — flag the spawned industry as
+                    // GS-funded so HandleIndustryOpen skips the
+                    // HQ-first / raw-filter gates for it.
+                    local iid = GSIndustry.GetIndustryID(tile);
+                    if (GSIndustry.IsValidIndustry(iid)) {
+                        if (this.gs_funded_industries == null) {
+                            this.gs_funded_industries = {};
+                        }
+                        this.gs_funded_industries[iid] <- true;
+                    }
                     return tile;
                 }
             }
@@ -1589,6 +2670,285 @@ function MainGS::RunPostGenSetup() {
     this.PinRawProduction();
     this.postgen_done = true;
     GSLog.Info("[postgen] Corner setup complete (4 corners processed).");
+
+    // Stage 2.0 — note: the training-dummy is NOT spawned here because
+    // RunPostGenSetup runs before the dummy AI's company has registered.
+    // The MaybeBuildTrainingDummy daily hook (see main loop) waits for
+    // the AI to register, then spawns + builds the rig.
+}
+
+// Stage 2.0 manual-test — find a flat 14x7 region near map center
+// suitable for the s1.7-style rail rig the dummy's full setup needs.
+// Returns the NW tile of the region, or GSMap.TILE_INVALID if no
+// flat slot exists within Config.training_dummy_search_radius
+// Chebyshev tiles of center.
+function MainGS::FindRigBaseNearCenter() {
+    local cx = GSMap.GetMapSizeX() / 2;
+    local cy = GSMap.GetMapSizeY() / 2;
+    local max_r = Config.training_dummy_search_radius;
+    // Expanding-ring scan from center.
+    for (local r = 0; r <= max_r; r++) {
+        for (local dx = -r; dx <= r; dx++) {
+            for (local dy = -r; dy <= r; dy++) {
+                local adx = (dx < 0) ? -dx : dx;
+                local ady = (dy < 0) ? -dy : dy;
+                if (r > 0 && adx != r && ady != r) continue;
+                local ox = cx + dx, oy = cy + dy;
+                // Bounds + region flatness check (14 wide × 7 tall).
+                if (ox < 1 || oy < 1) continue;
+                if (ox + 14 >= GSMap.GetMapSizeX()) continue;
+                if (oy +  7 >= GSMap.GetMapSizeY()) continue;
+                local flat = true;
+                for (local x = 0; x < 14 && flat; x++) {
+                    for (local y = 0; y < 7 && flat; y++) {
+                        local t = GSMap.GetTileIndex(ox + x, oy + y);
+                        if (!GSMap.IsValidTile(t))          { flat = false; break; }
+                        if (!GSTile.IsBuildable(t))         { flat = false; break; }
+                        if (GSTile.GetSlope(t) != GSTile.SLOPE_FLAT) { flat = false; break; }
+                    }
+                }
+                if (flat) return GSMap.GetTileIndex(ox, oy);
+            }
+        }
+    }
+    return GSMap.TILE_INVALID;
+}
+
+// Stage 2.0 manual-test — spawn the dummy's Outpost (deity scope) +
+// a [TEST] All Supplies (deity scope) at the s1.7 rig layout
+// positions: source at (bx+2, R+2), Outpost at (bx+10, R+2), with R
+// = the rail row inside a flat 14x7 region near map center.
+//
+// Records:
+//   training_dummy_iid           = Outpost id
+//   outpost_owner[training_dummy_iid] = training_dummy_company
+//     (or Config.training_dummy_owner fallback if no AI present)
+//
+// Idempotent via training_dummy_iid != -1. Skipped if cargoes /
+// types aren't yet resolved (caller retries next month).
+//
+// Returns true on success, false otherwise. The caller (the build-
+// rig wrapper) only proceeds to the rail rig if this returns true.
+function MainGS::SpawnTrainingDummy() {
+    if (this.training_dummy_iid != -1) return true;
+    if (this.outpost_type == -1) return false;
+    if (this.defense_cargo == -1) return false;
+
+    local rig_base = this.FindRigBaseNearCenter();
+    if (rig_base == GSMap.TILE_INVALID) {
+        GSLog.Warning("[dummy] No flat 14x7 region within " +
+                      Config.training_dummy_search_radius +
+                      " tiles of map center — dummy NOT spawned.");
+        return false;
+    }
+    local bx = GSMap.GetTileX(rig_base);
+    local by = GSMap.GetTileY(rig_base);
+    local outpost_tile = GSMap.GetTileIndex(bx + 10, by + 4);   // R+2
+
+    // Build Outpost in deity scope (industries can be built without
+    // a company under GSCompanyMode).
+    if (!GSIndustryType.BuildIndustry(this.outpost_type, outpost_tile)) {
+        GSLog.Warning("[dummy] BuildIndustry refused for Outpost at (" +
+                      (bx+10) + "," + (by+4) + ") — dummy NOT spawned.");
+        return false;
+    }
+    // Resolve the new industry id (highest-id Outpost wins as the most
+    // recent build).
+    local best_iid = -1;
+    foreach (i, _ in GSIndustryList()) {
+        if (GSIndustry.GetIndustryType(i) != this.outpost_type) continue;
+        if (i > best_iid) best_iid = i;
+    }
+    if (best_iid == -1) {
+        GSLog.Warning("[dummy] Built Outpost but cannot resolve its id.");
+        return false;
+    }
+    this.training_dummy_iid = best_iid;
+    // Tag with the real dummy company id if we have it, else fall back
+    // to the sentinel. The pulse pipeline cares only about owner !=
+    // attacker, so either works for combat purposes — but the real id
+    // also routes the cargo-monitor query correctly so the dummy can
+    // fire BACK at the player when its train delivers MATE.
+    local tag = (this.training_dummy_company != -1)
+                    ? this.training_dummy_company
+                    : Config.training_dummy_owner;
+    this.outpost_owner[best_iid] <- tag;
+    // Stage 2.0 shadow-stockpile — seed the dummy's virtual MATE by
+    // setting damage to -topup (effective = engine - damage = 0 - (-topup)
+    // = topup). No engine mutation needed; the EffectiveStockpile helper
+    // reads this and reports the dummy as fully stocked.
+    this.outpost_mate_damage[best_iid] <- -Config.training_dummy_topup;
+    this.EnsureNoClosure(best_iid);
+    GSLog.Info("[dummy] Training-dummy Outpost #" + best_iid +
+               " spawned at tile " + outpost_tile + " (base=" + rig_base +
+               "), owner=" + tag + ", MATE seeded to " +
+               Config.training_dummy_topup + ".");
+    return true;
+}
+
+// Stage 2.0 manual-test — build a real rail rig (depot + 2 stations
+// + connecting track + loco + MATE-refitted wagon) owned by the
+// dummy company, supplying MATE from [TEST] All Supplies into the
+// dummy's Outpost. Ports the s1.7_barracks_consumption layout
+// directly into the GS so manual playtests see a physical supply
+// train.
+//
+// Pre-conditions:
+//   - SpawnTrainingDummy has run successfully (training_dummy_iid != -1).
+//   - training_dummy_company != -1 (the AI is loaded).
+//   - GRF [TEST] All Supplies type resolves.
+//
+// Idempotent via training_dummy_rig_built.
+//
+// Returns true on success, false on any step failing (in which case
+// the caller retries next month; building is best-effort and any
+// partial progress stays on the map).
+function MainGS::BuildTrainingDummyRig(dummy_company) {
+    if (this.training_dummy_rig_built) return true;
+    if (this.training_dummy_iid == -1) return false;
+    if (this.defense_cargo == -1) return false;
+
+    // Re-find the rig base (same deterministic search; identical
+    // result to the one used by SpawnTrainingDummy since the map
+    // hasn't changed in the meantime).
+    local rig_base = this.FindRigBaseNearCenter();
+    if (rig_base == GSMap.TILE_INVALID) return false;
+    local bx = GSMap.GetTileX(rig_base);
+    local by = GSMap.GetTileY(rig_base);
+    local R = by + 2, PLEN = 3;
+
+    // s1.7 layout — source at bx+2, sink (the Outpost, already built
+    // by SpawnTrainingDummy) at bx+10. Stations sit on the row R, two
+    // tiles north of each industry's anchor.
+    local src_type = this.FindIndustryTypeByName("[TEST] All Supplies");
+    if (src_type == -1) {
+        GSLog.Warning("[dummy] [TEST] All Supplies type not resolved — " +
+                      "rail rig NOT built. (Did you load the warworks GRF?)");
+        return false;
+    }
+    local srcT  = GSMap.GetTileIndex(bx + 2,  R + 2);
+    local stSrc = GSMap.GetTileIndex(bx + 2,  R);
+    local stA   = GSMap.GetTileIndex(bx + 10, R);
+    local depotT = GSMap.GetTileIndex(bx + 0, R);
+    local depotF = GSMap.GetTileIndex(bx + 1, R);
+
+    // The supply source is also deity-built (the source is "neutral"
+    // — the dummy company doesn't own its industry, only its rail).
+    if (!GSIndustryType.BuildIndustry(src_type, srcT)) {
+        GSLog.Warning("[dummy] BuildIndustry refused for [TEST] All " +
+                      "Supplies at " + srcT + " — rig NOT built.");
+        return false;
+    }
+
+    // Everything below is company-owned (rail, stations, depot,
+    // vehicles). All under GSCompanyMode(dummy_company).
+    local rig_ok = false;
+    {
+        local cm = GSCompanyMode(dummy_company);
+        local rt = this._WorkingRailType();
+        local loco = -1, mwagon = -1;
+        foreach (e, _ in GSEngineList(GSVehicle.VT_RAIL)) {
+            if (!GSEngine.IsBuildable(e)) continue;
+            if (GSEngine.IsWagon(e)) {
+                if (mwagon == -1 && GSEngine.CanRefitCargo(e, this.defense_cargo)
+                                 && GSEngine.CanRunOnRail(e, rt)) mwagon = e;
+            } else if (loco == -1 && GSEngine.HasPowerOnRail(e, rt)) {
+                loco = e;
+            }
+        }
+        local NE = GSRail.RAILTRACK_NE_SW;
+        local sS = GSRail.BuildRailStation(stSrc, NE, 1, PLEN, GSStation.STATION_NEW);
+        local sA = GSRail.BuildRailStation(stA,   NE, 1, PLEN, GSStation.STATION_NEW);
+        local track = true;
+        for (local x = bx + 1; x <= bx + 9; x++) {
+            if (x >= bx + 2 && x <= bx + 4) continue;
+            if (x >= bx + 10) continue;
+            if (!GSRail.BuildRailTrack(GSMap.GetTileIndex(x, R), NE)) track = false;
+        }
+        local dep = GSRail.BuildRailDepot(depotT, depotF);
+
+        local veh_ok = false;
+        local lv = -1;
+        if (loco != -1 && mwagon != -1 && dep) {
+            lv = GSVehicle.BuildVehicle(depotT, loco);
+            local wm = GSVehicle.BuildVehicleWithRefit(depotT, mwagon, this.defense_cargo);
+            if (GSVehicle.IsValidVehicle(lv) && GSVehicle.IsValidVehicle(wm)) {
+                GSVehicle.MoveWagon(wm, 0, lv, 0);
+                GSOrder.AppendOrder(lv, stSrc, GSOrder.OF_NONE);
+                GSOrder.AppendOrder(lv, stA,   GSOrder.OF_UNLOAD | GSOrder.OF_NO_LOAD);
+                veh_ok = GSVehicle.StartStopVehicle(lv);
+            }
+        }
+        GSLog.Info("[dummy] Rig builder: sS=" + sS + " sA=" + sA +
+                   " track=" + track + " depot=" + dep + " loco=" + loco +
+                   " mwagon=" + mwagon + " veh_ok=" + veh_ok);
+        rig_ok = sS && sA && track && dep && veh_ok;
+    }
+    if (rig_ok) {
+        this.training_dummy_rig_built = true;
+        GSLog.Info("[dummy] Rail rig built under company " + dummy_company +
+                   " — MATE train shuttling [TEST] All Supplies -> " +
+                   "Outpost #" + this.training_dummy_iid + ".");
+    } else {
+        GSLog.Warning("[dummy] Rail rig partial / failed — will retry next " +
+                      "month. Already-placed track + buildings remain on the map.");
+    }
+    return rig_ok;
+}
+
+// Helper — pick the first railtype the engine accepts as current.
+// Equivalent to the _working_railtype() helper used in the s1.7
+// test, lifted here as a method so the rig builder + future stage
+// code can share.
+function MainGS::_WorkingRailType() {
+    for (local c = 0; c < 64; c++) {
+        GSRail.SetCurrentRailType(c);
+        if (GSRail.GetCurrentRailType() == c) return c;
+    }
+    return 0xFF;
+}
+
+// Stage 2.0 — monthly shadow-stockpile damage decay.
+//
+// Drops damage on each Outpost by either (a) the amount of MATE
+// physically delivered to it this month (real Outposts; comes from
+// PollOutpostMateDeliveries), or (b) Config.training_dummy_regen
+// per month for the training dummy (which has no real cargo flow).
+// Clamped at MinDamageFor(iid) — 0 for real Outposts, -topup for the
+// dummy (so the dummy's "virtual base" stays at topup but no higher).
+//
+// Order matters: this runs AFTER PollOutpostMateDeliveries (so we know
+// each Outpost's delivered tally) but BEFORE RunPulsePipeline (so the
+// pulse compute reads the post-decay EffectiveStockpile when picking
+// targets and computing damage). This means a defender that took
+// MATE delivery this month sees its past damage restored before the
+// next pulse lands.
+function MainGS::DecayMateDamage(outposts) {
+    foreach (op in outposts.list) {
+        local regen;
+        if (op.id == this.training_dummy_iid) {
+            regen = Config.training_dummy_regen;
+        } else {
+            regen = ("mate_delivered" in op) ? op.mate_delivered : 0;
+        }
+        if (regen <= 0) continue;
+        local prior = (op.id in this.outpost_mate_damage)
+                          ? this.outpost_mate_damage[op.id] : 0;
+        local new_damage = prior - regen;
+        local min_damage = this.MinDamageFor(op.id);
+        if (new_damage < min_damage) new_damage = min_damage;
+        this.outpost_mate_damage[op.id] <- new_damage;
+    }
+}
+
+// Stage 2.0 manual-test compat shim. The old TopUpTrainingDummy used
+// the engine-patch SetStockpiledCargo to refill the dummy each month.
+// The mod-only shadow stockpile replaces that with DecayMateDamage
+// (the dummy's damage decays toward -topup every month). This stub
+// stays so existing callsites + the ProcessMonthEnd wiring keep
+// working without conditional checks.
+function MainGS::TopUpTrainingDummy() {
+    // no-op — see DecayMateDamage for the regen path.
 }
 
 // Integer square root (deterministic; avoids float sqrt and any
@@ -1659,7 +3019,13 @@ function MainGS::GatherOutposts(in_grace) {
 
     foreach (industry_id, _ in all) {
         if (GSIndustry.GetIndustryType(industry_id) != this.outpost_type) continue;
-        local s      = GSIndustry.GetStockpiledCargo(industry_id, this.defense_cargo);
+        // Stage 2.0 — radius uses EFFECTIVE stockpile (engine value
+        // minus cumulative pulse damage in outpost_mate_damage). Real
+        // engine stockpile drains via the NewGRF produce callback and
+        // is still readable via the Outpost's industry window for
+        // cosmetic purposes; the radius below tracks the damaged-down
+        // value.
+        local s      = this.EffectiveStockpile(industry_id);
         local centre = GSIndustry.GetLocation(industry_id);
 
         // #67 — centre the territory claim on the visible tower, not the
@@ -1777,6 +3143,460 @@ function MainGS::GatherOutposts(in_grace) {
     return { list = list, seen = seen };
 }
 
+// Stage 2.0 shadow stockpile (mod-only, no engine patch).
+//
+// Pulse damage cannot mutate the engine's accepted-cargo waiting field
+// from a Game Script. Instead the GS tracks SIGNED damage per Outpost
+// in outpost_mate_damage[iid]: positive damage drops the effective
+// stockpile; negative damage acts as a baseline "bonus" used to seed
+// the training dummy without needing real cargo deliveries.
+//
+//   effective_stockpile = max(0, engine_stockpile - damage)
+//
+// All gameplay reads (radius, eligibility, win check) go through
+// EffectiveStockpile so the damage is reflected in territory + combat
+// behaviour. The engine UI keeps showing the raw cargo waiting count
+// (cosmetic drift; matches the real NewGRF cargo flow).
+//
+// Returns the effective MATE units (>= 0). Returns 0 for invalid ids.
+function MainGS::EffectiveStockpile(iid) {
+    if (this.defense_cargo == -1) return 0;
+    if (!GSIndustry.IsValidIndustry(iid)) return 0;
+    local damage = (iid in this.outpost_mate_damage)
+                       ? this.outpost_mate_damage[iid] : 0;
+    local raw = GSIndustry.GetStockpiledCargo(iid, this.defense_cargo);
+    if (raw < 0) raw = 0;
+    local eff = raw - damage;
+    return (eff < 0) ? 0 : eff;
+}
+
+// Stage 2.0 — minimum damage value for an Outpost. The training dummy
+// has no real cargo delivery to refill it, so its damage is allowed to
+// go as negative as -Config.training_dummy_topup; that gives it a
+// virtual baseline equal to topup. Real Outposts can only have damage
+// >= 0 (no bonus from over-delivery).
+function MainGS::MinDamageFor(iid) {
+    if (iid == this.training_dummy_iid) return -Config.training_dummy_topup;
+    return 0;
+}
+
+// Stage 2.0 helper — claim_centre tile for an Outpost from its anchor
+// (NW corner). Mirrors the arithmetic GatherOutposts already does so
+// callers outside GatherOutposts (FindNearestEligibleEnemy, OutpostOwner
+// matrix lookup) can derive the centre from just an industry id.
+//
+// Returns GSMap.TILE_INVALID if the industry is gone.
+function MainGS::OutpostClaimCentre(industry_id) {
+    if (!GSIndustry.IsValidIndustry(industry_id)) return GSMap.TILE_INVALID;
+    local anchor = GSIndustry.GetLocation(industry_id);
+    local fw = Config.outpost_footprint_w;
+    local fh = Config.outpost_footprint_h;
+    local ccx = GSMap.GetTileX(anchor) + (fw / 2);
+    local ccy = GSMap.GetTileY(anchor) + (fh / 2);
+    return GSMap.GetTileIndex(ccx, ccy);
+}
+
+// Stage 2.0 §S2-3 / Phase 3 — pulse damage formula.
+//
+//   damage = min(int(t_alloc * k / d), t_alloc / 2)
+//
+// Integer math; truncate toward zero (Squirrel `/` on ints is C-style
+// truncation, which is what the formula spec requires). Returns 0 for
+// t_alloc <= 0 or d <= 0 (d=0 is the attacker hitting itself; caller
+// is expected to filter, but defend in depth).
+//
+// Examples (k=10):
+//   t=200, d=5  -> min(400, 100) = 100  (cap binds)
+//   t=200, d=20 -> min(100, 100) = 100  (break-even)
+//   t=200, d=40 -> min( 50, 100) =  50  (formula binds)
+//   t=200, d=100-> min( 20, 100) =  20
+//   t=0,   d=5  -> 0
+function MainGS::ComputePulseDamage(t_alloc, d) {
+    if (t_alloc <= 0 || d <= 0) return 0;
+    local raw = (t_alloc * Config.pulse_constant_k) / d;
+    local cap = t_alloc / 2;
+    return (raw < cap) ? raw : cap;
+}
+
+// Stage 2.0 Phase 2 helper — pick the nearest candidate from a
+// pre-filtered list, with deterministic id-tiebreak.
+//
+//   atk_centre : tile index of the attacker's claim_centre.
+//   candidates : array of { id, centre } dicts (centre = tile index).
+//                Caller is responsible for ALL eligibility filtering
+//                (own/enemy, stockpile, range cap, etc.). This helper
+//                is pure geometry.
+//
+// Returns the id of the nearest candidate (Chebyshev), with the
+// LOWEST industry id winning a distance tie. Returns -1 on empty.
+//
+// Extracted from FindNearestEligibleEnemy so Phase 2 tests can
+// exercise geometry/tie-break with synthetic data, no real Outposts
+// required.
+function MainGS::PickNearestFromCandidates(atk_centre, candidates) {
+    if (candidates == null || candidates.len() == 0) return -1;
+    local ax = GSMap.GetTileX(atk_centre);
+    local ay = GSMap.GetTileY(atk_centre);
+    local best_id   = -1;
+    local best_dist = 0;
+    foreach (c in candidates) {
+        local tx = GSMap.GetTileX(c.centre);
+        local ty = GSMap.GetTileY(c.centre);
+        local ddx = ax - tx; if (ddx < 0) ddx = -ddx;
+        local ddy = ay - ty; if (ddy < 0) ddy = -ddy;
+        local d = (ddx > ddy) ? ddx : ddy;
+        if (best_id == -1 || d < best_dist ||
+            (d == best_dist && c.id < best_id)) {
+            best_id   = c.id;
+            best_dist = d;
+        }
+    }
+    return best_id;
+}
+
+// Stage 2.0 §S2-3 / Phase 2 — pick the nearest eligible enemy Outpost
+// for the attacker referenced by attacker_iid, using the auto-target
+// "nearest" mode (the only mode in scope for 2.0).
+//
+// Eligibility filters (intersected — ALL must hold):
+//   - target's owner is not the attacker's owner ("enemy"); owner -1
+//     is "no resolved owner" — never targeted, attacker also never
+//     fires.
+//   - target's industry type is Outpost.
+//   - target's MATE stockpile is strictly > 0 (pre-pulse "alive" rule).
+//   - Chebyshev distance(attacker_centre, target_centre) <=
+//     Config.pulse_auto_range.
+//
+// Tie-break (delegated to PickNearestFromCandidates): among candidates
+// at the same minimum distance, the one with the LOWEST industry id
+// wins. Deterministic, replay-safe, no RNG state consumed (user
+// design call 2026-06-04).
+//
+// Returns the chosen target's industry id, or -1 if no eligible
+// target exists.
+function MainGS::FindNearestEligibleEnemy(attacker_iid) {
+    if (this.outpost_type == -1 || this.defense_cargo == -1) return -1;
+    if (!GSIndustry.IsValidIndustry(attacker_iid))           return -1;
+
+    local attacker_owner = this.OutpostOwner(attacker_iid);
+    if (attacker_owner == -1) return -1;
+
+    local atk_centre = this.OutpostClaimCentre(attacker_iid);
+    if (atk_centre == GSMap.TILE_INVALID) return -1;
+    local ax = GSMap.GetTileX(atk_centre);
+    local ay = GSMap.GetTileY(atk_centre);
+    local range = Config.pulse_auto_range;
+
+    local candidates = [];
+    local all = GSIndustryList();
+    foreach (iid, _ in all) {
+        if (iid == attacker_iid) continue;
+        if (GSIndustry.GetIndustryType(iid) != this.outpost_type) continue;
+        local tgt_owner = this.OutpostOwner(iid);
+        if (tgt_owner == attacker_owner) continue;
+        if (tgt_owner == -1) continue;
+
+        local stock = this.EffectiveStockpile(iid);
+        if (stock <= 0) continue;
+
+        local tgt_centre = this.OutpostClaimCentre(iid);
+        if (tgt_centre == GSMap.TILE_INVALID) continue;
+        local tx = GSMap.GetTileX(tgt_centre);
+        local ty = GSMap.GetTileY(tgt_centre);
+        local ddx = ax - tx; if (ddx < 0) ddx = -ddx;
+        local ddy = ay - ty; if (ddy < 0) ddy = -ddy;
+        local d = (ddx > ddy) ? ddx : ddy;
+        if (d > range) continue;
+
+        candidates.append({ id = iid, centre = tgt_centre });
+    }
+    return this.PickNearestFromCandidates(atk_centre, candidates);
+}
+
+// Stage 2.0 §S2-4 step 4 — re-derive radius from POST-pulse stockpile.
+//
+// The pulse pipeline above just mutated engine stockpile via
+// SetStockpiledCargo. The outposts.list entries built by
+// GatherOutposts still hold the PRE-pulse stockpile + the PRE-pulse
+// defensive_component / radius. This helper walks outposts.list,
+// re-reads stockpile from the engine, and rebuilds the radius numbers
+// in-place using the same §11 formula GatherOutposts does — but
+// without re-polling cargo monitors (that would clobber next month's
+// Troops accounting via the keep_monitoring=true reset).
+//
+// Inputs:
+//   outposts — the dict returned by GatherOutposts (mutated in place).
+//   in_grace — boolean. Always false in the current call site, but
+//              accepted for symmetry; in-grace skips the recompute
+//              because the pulse pipeline didn't run anyway.
+//
+// Side effects on each entry of outposts.list:
+//   .stockpile           updated to post-pulse value
+//   .defensive_component recomputed from new stockpile
+//   .altitude_bonus      recomputed (gated on s > 0 per §11)
+//   .radius              recomputed = def + offense_applied + altitude
+//   .stocked             updated to (radius > 0)
+// offensive_component is NOT touched — it derives from THIS month's
+// Troops delivery, which the pulse doesn't affect.
+function MainGS::RecomputeOutpostRadii(outposts, in_grace) {
+    if (in_grace) return;
+    local cap = Config.defense_cap_units;
+    local P = Config.radius_plateau_P;
+    local plateau = P * cap.tofloat();
+    if (plateau < 1.0) plateau = 1.0;
+    local max_radius = Config.territory_radius;
+
+    foreach (op in outposts.list) {
+        if (!GSIndustry.IsValidIndustry(op.id)) continue;
+        // Stage 2.0 — read POST-pulse effective stockpile (engine
+        // value minus accumulated damage in outpost_mate_damage).
+        local s = this.EffectiveStockpile(op.id);
+        local frac = s.tofloat() / plateau;
+        if (frac > 1.0) frac = 1.0;
+        local def_component = (max_radius.tofloat() * frac).tointeger();
+
+        local tile_height    = GSTile.GetCornerHeight(op.claim_centre, GSTile.CORNER_N);
+        local altitude_level = tile_height - 1;
+        if (altitude_level < 0) altitude_level = 0;
+        local altitude_bonus = (s > 0) ? altitude_level : 0;
+
+        local off_applied = (s <= 0) ? 0 : op.offensive_component;
+
+        local r = def_component + off_applied + altitude_bonus;
+
+        op.stockpile           = s;
+        op.defensive_component = def_component;
+        op.altitude_bonus      = altitude_bonus;
+        op.altitude_level      = altitude_level;
+        op.offensive_component = off_applied;
+        op.radius              = r;
+        op.stocked             = (r > 0);
+    }
+}
+
+// Stage 2.0 §S2-4 step 5 — per-tile, per-company claim view.
+//
+// For each Outpost with radius > 0 and a resolved owner, fill in
+// every tile in its Chebyshev-radius square with the owner's
+// company id. Returns a {tile_index -> [company_ids]} dict; tiles
+// claimed by multiple companies have multiple entries (one per
+// claimant; duplicates within a single company are deduped).
+//
+// The legacy single-bool BuildClaimMatrix is left intact for the
+// Stage 1 demolition + HQ-territory-rule callers; this helper is
+// the §S2-2 transition input.
+function MainGS::BuildPerCompanyClaims(outposts) {
+    local per_tile = {};
+    local map_x = GSMap.GetMapSizeX();
+    local map_y = GSMap.GetMapSizeY();
+    foreach (op in outposts.list) {
+        if (op.radius <= 0) continue;
+        local owner = this.OutpostOwner(op.id);
+        if (owner == -1) continue;
+        local r = op.radius;
+        local ctile = ("claim_centre" in op) ? op.claim_centre : op.centre;
+        local cx = GSMap.GetTileX(ctile);
+        local cy = GSMap.GetTileY(ctile);
+        for (local dx = -r; dx <= r; dx++) {
+            for (local dy = -r; dy <= r; dy++) {
+                local x = cx + dx;
+                local y = cy + dy;
+                if (x < 1 || y < 1 || x >= map_x - 1 || y >= map_y - 1) continue;
+                local t = GSMap.GetTileIndex(x, y);
+                if (!GSMap.IsValidTile(t)) continue;
+                if (!(t in per_tile)) {
+                    per_tile[t] <- [owner];
+                } else {
+                    local seen = false;
+                    foreach (o in per_tile[t]) if (o == owner) { seen = true; break; }
+                    if (!seen) per_tile[t].append(owner);
+                }
+            }
+        }
+    }
+    return per_tile;
+}
+
+// Stage 2.0 §S2-2 — M2 hold-until-claimed ownership transitions.
+//
+//   | Previous | This-month claimants | New owner       |
+//   |----------|----------------------|-----------------|
+//   | neutral  | 0                    | neutral         |
+//   | neutral  | 1                    | that claimant   |
+//   | neutral  | > 1                  | random claimant |
+//   | owned X  | 0                    | X (sticky)      |
+//   | owned X  | 1 (any Y)            | Y               |
+//   | owned X  | > 1                  | random claimant |
+//
+// Read order (per §S2-2): prev_owners is the PREVIOUS month's
+// resolved ownership — never mutated mid-iteration. The returned
+// dict is the new ownership matrix; the caller writes it back to
+// this.ownership_matrix to become the next month's "prev".
+//
+// Random tiebreak uses GSBase.RandRange (seeded, replay-safe);
+// consumed RNG state is part of the game's deterministic stream.
+// Neutral (-1) is omitted from the output dict to keep the matrix
+// sparse — callers must treat absence as "neutral".
+function MainGS::ApplyM2Transitions(per_tile_claims, prev_owners) {
+    if (per_tile_claims == null) per_tile_claims = {};
+    if (prev_owners == null) prev_owners = {};
+    local new_owners = {};
+
+    local seen = {};
+    foreach (t, _ in per_tile_claims) seen[t] <- true;
+    foreach (t, _ in prev_owners)     seen[t] <- true;
+
+    foreach (tile, _ in seen) {
+        local prev = (tile in prev_owners) ? prev_owners[tile] : -1;
+        local claimants = (tile in per_tile_claims) ? per_tile_claims[tile] : [];
+        local n = claimants.len();
+        local new_owner = prev;   // sticky default
+
+        if (n == 1) {
+            new_owner = claimants[0];
+        } else if (n > 1) {
+            local pick = GSBase.RandRange(n);
+            new_owner = claimants[pick];
+        }
+
+        if (new_owner != -1) new_owners[tile] <- new_owner;
+    }
+    return new_owners;
+}
+
+// Stage 2.0 §S2-4 steps 2-3 — pulse pipeline.
+//
+// For each Outpost A:
+//   1. Pick A's target via FindNearestEligibleEnemy(A.id).
+//   2. Compute damage = ComputePulseDamage(MATE_delivered_to_A, d).
+//   3. Accumulate into pending[target_id].
+// Once every attacker has been processed, apply ALL pending damages
+// to defenders' stockpiles in one pass (clamp at 0, against the
+// PRE-pulse stockpile value to honour §S2-4 step 3 simultaneity).
+//
+// Reads MATE_delivered from outposts.list[i].mate_delivered (mirror
+// of outpost_mate_in[iid]), populated upstream by
+// PollOutpostMateDeliveries. Stockpile READS go through
+// GetStockpiledCargo on the pre-pulse engine state; stockpile WRITES
+// go through GSIndustry.SetStockpiledCargo (the Stage 2 engine-patch
+// API added in src/script/api/script_industry.{hpp,cpp}). The setter
+// is deity-only; deity is the default GS scope so no GSCompanyMode
+// switch is needed here.
+//
+// Determinism: the iteration order over outposts.list is the order
+// GatherOutposts returned it, which is the natural iteration order
+// of GSIndustryList — stable for a given save. Pending-damage map is
+// keyed by integer iid; the apply pass iterates that map. Squirrel
+// table iteration order is insertion order, which is deterministic
+// within a single run.
+function MainGS::RunPulsePipeline(outposts) {
+    local pending  = {};   // target_iid -> total inbound damage units
+    local fire_log = [];   // [{atk, tgt, d, dmg}] for the log line
+    foreach (op in outposts.list) {
+        local t_alloc = ("mate_delivered" in op) ? op.mate_delivered : 0;
+        if (t_alloc <= 0) continue;
+        local target = this.FindNearestEligibleEnemy(op.id);
+        if (target == -1) continue;
+        // Chebyshev distance attacker_centre -> target_centre.
+        local atk_centre = ("claim_centre" in op) ? op.claim_centre
+                                                  : this.OutpostClaimCentre(op.id);
+        local tgt_centre = this.OutpostClaimCentre(target);
+        local ax = GSMap.GetTileX(atk_centre);
+        local ay = GSMap.GetTileY(atk_centre);
+        local tx = GSMap.GetTileX(tgt_centre);
+        local ty = GSMap.GetTileY(tgt_centre);
+        local ddx = ax - tx; if (ddx < 0) ddx = -ddx;
+        local ddy = ay - ty; if (ddy < 0) ddy = -ddy;
+        local d = (ddx > ddy) ? ddx : ddy;
+
+        local dmg = this.ComputePulseDamage(t_alloc, d);
+        if (dmg <= 0) continue;
+        local prior = (target in pending) ? pending[target] : 0;
+        pending[target] <- prior + dmg;
+        fire_log.append({ atk = op.id, tgt = target, d = d, dmg = dmg });
+    }
+
+    // Apply phase. Per §S2-3 "Damage capped at the defender's CURRENT
+    // (pre-pulse) Materiel stockpile — excess wasted", cap each
+    // applied damage at the defender's pre-pulse EffectiveStockpile.
+    // Then accumulate into the GS-side outpost_mate_damage[] dict
+    // (engine stockpile is NOT mutated — see EffectiveStockpile).
+    local applied = 0;
+    foreach (tgt_iid, dmg in pending) {
+        if (!GSIndustry.IsValidIndustry(tgt_iid)) continue;
+        local pre = this.EffectiveStockpile(tgt_iid);
+        local applied_dmg = (dmg > pre) ? pre : dmg;
+        if (applied_dmg <= 0) continue;
+        local prior = (tgt_iid in this.outpost_mate_damage)
+                          ? this.outpost_mate_damage[tgt_iid] : 0;
+        this.outpost_mate_damage[tgt_iid] <- prior + applied_dmg;
+        applied++;
+    }
+
+    if (Config.verbose_logging) {
+        GSLog.Info("[pulse] " + fire_log.len() + " pulse(s) fired, " +
+                   applied + " defender(s) damaged");
+        foreach (row in fire_log) {
+            GSLog.Info("  - Outpost #" + row.atk + " -> #" + row.tgt +
+                       " d=" + row.d + " dmg=" + row.dmg + " MATE");
+        }
+    }
+}
+
+// Stage 2.0 §S2-4 step 1 — per-Outpost monthly MATE delivery tally.
+//
+// For each Outpost, queries GSCargoMonitor.GetIndustryDeliveryAmount
+// (owner, MATE, iid, keep_monitoring=true) to read the count of MATE
+// units delivered to the Outpost since the previous poll. The
+// keep_monitoring=true resets the window on each call, so the next
+// month sees only the next month's deliveries — same one-month-
+// rolling semantics as the Stage 1 Troops poll in GatherOutposts.
+//
+// Owner resolution goes through OutpostOwner(iid); Outposts whose
+// owner is -1 (unresolved) get tallied as 0 and skipped — the
+// cargo-monitor API is per-company and there's no useful query to
+// make. This is consistent with how the Troops poll is gated on
+// human_company != -1.
+//
+// Side effects:
+//   - Writes outpost_mate_in[iid] = delivered (0 for unowned).
+//   - Mutates each entry of outposts.list to set
+//     entry.mate_delivered = the same value, so downstream pulse
+//     code can read it without a second dict lookup.
+//
+// This is the only place that polls the MATE delivery monitor. The
+// existing GatherOutposts already reads MATE *stockpile* via
+// GSIndustry.GetStockpiledCargo — that's a separate read (stockpile
+// is the integral; deliveries is the per-month delta) and the two
+// are not interchangeable.
+function MainGS::PollOutpostMateDeliveries(outposts) {
+    if (this.defense_cargo == -1) {
+        // MATE cargo not yet resolved. ProcessMonthEnd already guards
+        // this case, but defend in depth.
+        return;
+    }
+    local total = 0;
+    local with_owner = 0;
+    foreach (op in outposts.list) {
+        local owner = this.OutpostOwner(op.id);
+        local delivered = 0;
+        if (owner != -1) {
+            delivered = GSCargoMonitor.GetIndustryDeliveryAmount(
+                owner, this.defense_cargo, op.id, true);
+            if (delivered < 0) delivered = 0;
+            with_owner++;
+        }
+        this.outpost_mate_in[op.id] <- delivered;
+        op.mate_delivered <- delivered;
+        total += delivered;
+    }
+    if (Config.verbose_logging) {
+        GSLog.Info("[pulse/mate-in] " + outposts.list.len() +
+                   " Outpost(s) polled (" + with_owner + " with owner), " +
+                   "total MATE delivered this month=" + total);
+    }
+}
+
 // --- labels (monthly) ----------------------------------------------
 //
 // Each Outpost gets a per-company auto-assigned label of the form
@@ -1810,11 +3630,39 @@ function MainGS::NextLabelNumber(company_id) {
     return n;
 }
 
-// Determine which company "owns" an Outpost. In Stage 1.x there's
-// only one human company, so we always return that. When multi-
-// company arrives in Stage 2.x this is where founder-to-owner
-// resolution will go.
+// Determine which company "owns" an Outpost.
+//
+// Stage 2.0 lookup order, per the user's design call (2026-06-04):
+//   1. Direct override: outpost_owner[iid] — set by tests after
+//      founding under GSCompanyMode(c). Also written by future
+//      handlers that can derive the founder reliably.
+//   2. Tile-under-Outpost via ownership_matrix at the Outpost's
+//      claim_centre. The matrix is built at month-end (Phase 5);
+//      between months it's the canonical territory record.
+//   3. Stage 1 fallback: this.human_company. Preserves single-
+//      player behaviour for every Stage 1 path and keeps every
+//      existing Stage 1 test green.
+//
+// Returns -1 if no company can be attributed (caller treats as
+// "skip"). The fallback returning this.human_company means -1 is
+// only seen when human_company itself is unset (very early bootstrap
+// / pre-company-registration).
 function MainGS::OutpostOwner(industry_id) {
+    if (this.outpost_owner != null && industry_id in this.outpost_owner) {
+        return this.outpost_owner[industry_id];
+    }
+    if (this.ownership_matrix != null && this.ownership_matrix.len() > 0 &&
+        GSIndustry.IsValidIndustry(industry_id)) {
+        local anchor = GSIndustry.GetLocation(industry_id);
+        local fw = Config.outpost_footprint_w;
+        local fh = Config.outpost_footprint_h;
+        local ccx = GSMap.GetTileX(anchor) + (fw / 2);
+        local ccy = GSMap.GetTileY(anchor) + (fh / 2);
+        local ctile = GSMap.GetTileIndex(ccx, ccy);
+        if (ctile in this.ownership_matrix) {
+            return this.ownership_matrix[ctile];
+        }
+    }
     return this.human_company;
 }
 
@@ -2509,9 +4357,47 @@ function MainGS::ProcessMonthEnd() {
     // logged this month reflect the post-pin reality.
     this.PinRawProduction();
 
+    // Stage 2.0 manual-test — re-stock the training dummy BEFORE the
+    // monthly gather, so the dummy presents at full stockpile in the
+    // pre-pulse snapshot. (No-op when Config.training_dummy_enabled
+    // is false — training_dummy_iid stays -1.)
+    this.TopUpTrainingDummy();
+
     // Step 1: gather Outposts, sync labels, run per-Outpost state
     // machine (which fires the depletion / demolition news).
     local outposts = this.GatherOutposts(in_grace);
+
+    // Stage 2.0 §S2-4 step 1 — sum MATE delivered to every Outpost
+    // during the month that just ended. Reads the per-Outpost,
+    // per-owner GSCargoMonitor window (same pattern Stage 1 uses for
+    // Troops in GatherOutposts) and stores into outpost_mate_in for
+    // the pulse computation below. Pre-pulse: the formula consumes
+    // these values directly as T_alloc.
+    this.PollOutpostMateDeliveries(outposts);
+
+    // Stage 2.0 shadow-stockpile decay — drop accumulated damage by
+    // mate_delivered_this_month for real Outposts (cargo arrivals
+    // restore past damage) and by Config.training_dummy_regen for
+    // the training dummy (which has no real cargo flow). Runs BEFORE
+    // the pulse compute so pulses see the post-decay state.
+    if (!in_grace) this.DecayMateDamage(outposts);
+
+    // Stage 2.0 §S2-4 steps 2-3 — pulse pipeline. Compute every pulse
+    // against pre-pulse stockpiles, sum incoming damage per defender,
+    // then apply all damages simultaneously (clamped at 0). No-op in
+    // grace (combat is suspended for the bootstrap window) and no-op
+    // when there are fewer than two Outposts (nothing to fire at).
+    //
+    // After this returns, the Outpost stockpile values written into
+    // outposts.list[i].stockpile by GatherOutposts above are STALE
+    // (engine stockpile has been mutated). RecomputeOutpostRadii
+    // re-reads stockpile and rebuilds the radius numbers in-place so
+    // the §S2-4 step 4 claim matrix sees the post-pulse world.
+    if (!in_grace) {
+        this.RunPulsePipeline(outposts);
+        this.RecomputeOutpostRadii(outposts, in_grace);
+    }
+
     this.LogOutpostInventory(outposts, in_grace);
     this.SyncLabels(outposts);
     this.SyncSigns(outposts, in_grace);
@@ -2527,10 +4413,22 @@ function MainGS::ProcessMonthEnd() {
     local boundary = this.ComputeBoundaryTiles(claim);
     this.ApplyBoundary(boundary, this.human_company);
 
+    // Stage 2.0 §S2-4 steps 5-6 — per-company claim view + M2 sticky
+    // ownership transitions. Distinct from the legacy single-bool
+    // claim matrix above (still used by Stage 1 demolition + HQ-
+    // territory rule). The ownership matrix is the canonical M2
+    // record consumed by OutpostOwner() on the next month's pulses
+    // and by future foreign-infra sweep code in Stage 2.3.
+    local per_tile = this.BuildPerCompanyClaims(outposts);
+    this.ownership_matrix = this.ApplyM2Transitions(per_tile, this.ownership_matrix);
+
     // Stage 1.6 Phase 6 — HQ-in-enemy-territory loss check. Runs here,
     // AFTER the territory recompute, so it reads fresh borders. Stub at
     // 1.6 (no enemy); see CheckHQEnemyTerritoryLoss.
     this.CheckHQEnemyTerritoryLoss(claim);
+
+    // (The Stage 1.10 MonthlyHQSupplyTick was removed along with the
+    // HQ-MATE-supply mechanism on 2026-06-01.)
 
     if (in_grace) {
         GSLog.Info("");
@@ -2599,25 +4497,43 @@ function MainGS::LogOutpostInventory(outposts, in_grace) {
 // 1.7 the array carries a single (human) row.
 function MainGS::UpdateTerritoryGoal(shares, tgt_pct) {
     if (this.territory_goals == null) this.territory_goals = {};
+
+    // Per-company goals — visible to the owning company only. Text
+    // shows just that company's current share.
     foreach (row in shares) {
         local company = (row.company == -1)
             ? GSCompany.COMPANY_INVALID : row.company;
         local label = (row.company == this.human_company || row.company == -1)
-            ? "Territory owned" : (this.ColourName(this.CompanyColour(row.company)) + " territory");
-        local txt = label + ": " + row.pct + "%  (win at " + tgt_pct + "%)";
+            ? "Your territory" : (this.ColourName(this.CompanyColour(row.company)) + " territory");
+        local txt = label + ": " + row.pct + "%";
         local existing = (row.company in this.territory_goals)
             ? this.territory_goals[row.company] : -1;
         if (existing == -1 || !GSGoal.IsValidGoal(existing)) {
             local gid = GSGoal.New(company, txt, GSGoal.GT_NONE, 0);
             this.territory_goals[row.company] <- (gid == null ? -1 : gid);
-            // Keep the legacy single-company field in sync for the human
-            // so older saves and any stray reads still resolve.
             if (row.company == this.human_company) {
                 this.territory_goal = this.territory_goals[row.company];
             }
         } else {
             GSGoal.SetText(existing, txt);
         }
+    }
+
+    // Global goal — visible to every company under the "Global" tab.
+    // Shows the win threshold + current leader (single-player Stage
+    // 1.10 = the only company; Stage 2.x extends to N companies).
+    local leader_pct = 0;
+    foreach (row in shares) {
+        if (row.pct > leader_pct) leader_pct = row.pct;
+    }
+    local global_txt = "Sudden-death victory at " + tgt_pct +
+        "% map coverage. Current leader: " + leader_pct + "%.";
+    if (this.global_goal == -1 || !GSGoal.IsValidGoal(this.global_goal)) {
+        local ggid = GSGoal.New(GSCompany.COMPANY_INVALID, global_txt,
+                                GSGoal.GT_NONE, 0);
+        this.global_goal = (ggid == null) ? -1 : ggid;
+    } else {
+        GSGoal.SetText(this.global_goal, global_txt);
     }
 }
 
@@ -2676,13 +4592,11 @@ function MainGS::CheckVictory(claim) {
     GSLog.Info("  Target:        " + tgt_pct + "%");
     GSLog.Info("  Game continues; this flag will not fire again.");
     GSLog.Info("************************************************************");
-    GSNews.Create(
-        GSNews.NT_GENERAL,
-        "Stage 1 victory: " + pct + "% of the map claimed by your Outposts.",
-        this.human_company,
-        GSNews.NR_NONE,
-        0
-    );
+    // Stage 1.10 — orchestrator fires a victory pop-up for the
+    // winner AND loss popups for any other live companies (Stage 2.x
+    // multi-company path; Stage 1 single-player has no opponents so
+    // only the winner sees a popup).
+    this.AnnounceTileRatioVictory(this.human_company, pct);
 }
 
 function MainGS::BuildClaimMatrix(outposts) {
@@ -2840,6 +4754,9 @@ function MainGS::Save() {
         victory_achieved               = this.victory_achieved,
         terraform_configured           = this.terraform_configured,
         postgen_done                   = this.postgen_done,
+        training_dummy_iid             = this.training_dummy_iid,
+        training_dummy_company         = this.training_dummy_company,
+        training_dummy_rig_built       = this.training_dummy_rig_built,
         territory_goal                 = this.territory_goal,
         prev_marked_for_demolition     = {},
         outpost_signs                  = {},
@@ -2857,6 +4774,20 @@ function MainGS::Save() {
         hq_relocation                  = {},
         company_founding               = {},
         territory_goals                = {},
+        // Stage 1.10 — single-player opening state.
+        welcome_shown                    = {},
+        welcome_nudge_sent               = {},
+        hq_seen                          = {},
+        gs_funded_industries             = {},
+        welcome_story_page               = this.welcome_story_page,
+        welcome_story_page_company       = {},
+        hq_reward_paid                   = {},
+        outpost_count                    = {},
+        hq_corner_warning_sent           = {},
+        pre_hq_industry_warning_sent     = {},
+        pre_hq_raw_warning_sent          = {},
+        news_suppression_configured      = this.news_suppression_configured,
+        global_goal                      = this.global_goal,
     };
     if (this.prev_marked_for_demolition != null) {
         foreach (t, _ in this.prev_marked_for_demolition) {
@@ -2950,6 +4881,57 @@ function MainGS::Save() {
             };
         }
     }
+    // Stage 1.10 — single-player opening state.
+    if (this.welcome_shown != null) {
+        foreach (cid, v in this.welcome_shown) {
+            out.welcome_shown[cid.tostring()] <- v;
+        }
+    }
+    if (this.welcome_nudge_sent != null) {
+        foreach (cid, v in this.welcome_nudge_sent) {
+            out.welcome_nudge_sent[cid.tostring()] <- v;
+        }
+    }
+    if (this.hq_seen != null) {
+        foreach (cid, v in this.hq_seen) {
+            out.hq_seen[cid.tostring()] <- v;
+        }
+    }
+    if (this.gs_funded_industries != null) {
+        foreach (iid, v in this.gs_funded_industries) {
+            out.gs_funded_industries[iid.tostring()] <- v;
+        }
+    }
+    if (this.hq_reward_paid != null) {
+        foreach (cid, v in this.hq_reward_paid) {
+            out.hq_reward_paid[cid.tostring()] <- v;
+        }
+    }
+    if (this.outpost_count != null) {
+        foreach (cid, n in this.outpost_count) {
+            out.outpost_count[cid.tostring()] <- n;
+        }
+    }
+    if (this.hq_corner_warning_sent != null) {
+        foreach (cid, v in this.hq_corner_warning_sent) {
+            out.hq_corner_warning_sent[cid.tostring()] <- v;
+        }
+    }
+    if (this.pre_hq_industry_warning_sent != null) {
+        foreach (cid, v in this.pre_hq_industry_warning_sent) {
+            out.pre_hq_industry_warning_sent[cid.tostring()] <- v;
+        }
+    }
+    if (this.pre_hq_raw_warning_sent != null) {
+        foreach (cid, v in this.pre_hq_raw_warning_sent) {
+            out.pre_hq_raw_warning_sent[cid.tostring()] <- v;
+        }
+    }
+    if (this.welcome_story_page_company != null) {
+        foreach (cid, pid in this.welcome_story_page_company) {
+            out.welcome_story_page_company[cid.tostring()] <- pid;
+        }
+    }
     return out;
 }
 
@@ -2975,6 +4957,16 @@ function MainGS::Load(version, data) {
     this.last_known_company_colour      = {};
     this.outpost_offense_component      = {};
     this.outpost_troops_last_month      = {};
+    // Stage 2.0 — rebuild at post-load tick per concept §S2 D-rule.
+    this.outpost_mate_in                = {};
+    this.outpost_owner                  = {};
+    this.ownership_matrix               = {};
+    this.outpost_mate_damage            = {};
+    // Training dummy state — persisted across save/load so the dummy
+    // doesn't lose its identity (especially the rig_built guard).
+    this.training_dummy_iid             = -1;
+    this.training_dummy_company         = -1;
+    this.training_dummy_rig_built       = false;
     this.last_decay_day                 = -1;
     this.hqcs_object_type               = -1;   // re-resolved lazily from the GRF
     this.hq_current_tile                = {};
@@ -2982,6 +4974,22 @@ function MainGS::Load(version, data) {
     this.claim_matrix                   = {};
     this.company_founding               = {};
     this.territory_goals                = {};
+    // Stage 1.10 — single-player opening state.
+    this.welcome_shown                  = {};
+    this.welcome_nudge_sent             = {};
+    this.hq_seen                        = {};
+    this.raw_industry_types             = {};   // re-resolved lazily after GRF load
+    this.raw_industry_types_resolved    = false;
+    this.gs_funded_industries           = {};
+    this.welcome_story_page             = -1;
+    this.welcome_story_page_company     = {};
+    this.hq_reward_paid                 = {};
+    this.outpost_count                  = {};
+    this.hq_corner_warning_sent         = {};
+    this.pre_hq_industry_warning_sent   = {};
+    this.pre_hq_raw_warning_sent        = {};
+    this.news_suppression_configured    = false;
+    this.global_goal                    = -1;
 
     if (typeof data != "table") {
         GSLog.Warning("Load v" + version + ": unexpected data shape, resetting");
@@ -2997,6 +5005,19 @@ function MainGS::Load(version, data) {
     if ("victory_achieved" in data) this.victory_achieved = data.victory_achieved;
     if ("terraform_configured" in data) this.terraform_configured = data.terraform_configured;
     if ("postgen_done" in data) this.postgen_done = data.postgen_done;
+    if ("training_dummy_iid"       in data) this.training_dummy_iid       = data.training_dummy_iid;
+    if ("training_dummy_company"   in data) this.training_dummy_company   = data.training_dummy_company;
+    if ("training_dummy_rig_built" in data) this.training_dummy_rig_built = data.training_dummy_rig_built;
+    // Re-establish the outpost_owner tag for the dummy Outpost so the
+    // post-load pulse pipeline still treats it as an enemy. The
+    // outpost_owner dict is rebuilt fresh per the §S2 D-rule; the
+    // dummy's tag we know how to re-apply.
+    if (this.training_dummy_iid != -1) {
+        local tag = (this.training_dummy_company != -1)
+                        ? this.training_dummy_company
+                        : Config.training_dummy_owner;
+        this.outpost_owner[this.training_dummy_iid] <- tag;
+    }
     if ("territory_goal" in data) this.territory_goal = data.territory_goal;
     if ("territory_goals" in data && typeof data.territory_goals == "table") {
         foreach (k, v in data.territory_goals) {
@@ -3107,6 +5128,74 @@ function MainGS::Load(version, data) {
                 closes_sign = e.closes_sign,
             };
         }
+    }
+    // Stage 1.10 — single-player opening state.
+    if ("welcome_shown" in data && typeof data.welcome_shown == "table") {
+        foreach (k, v in data.welcome_shown) {
+            this.welcome_shown[k.tointeger()] <- v;
+        }
+    }
+    if ("welcome_nudge_sent" in data &&
+        typeof data.welcome_nudge_sent == "table") {
+        foreach (k, v in data.welcome_nudge_sent) {
+            this.welcome_nudge_sent[k.tointeger()] <- v;
+        }
+    }
+    if ("hq_seen" in data && typeof data.hq_seen == "table") {
+        foreach (k, v in data.hq_seen) {
+            this.hq_seen[k.tointeger()] <- v;
+        }
+    }
+    if ("gs_funded_industries" in data &&
+        typeof data.gs_funded_industries == "table") {
+        foreach (k, v in data.gs_funded_industries) {
+            this.gs_funded_industries[k.tointeger()] <- v;
+        }
+    }
+    if ("welcome_story_page" in data) {
+        this.welcome_story_page = data.welcome_story_page;
+    }
+    if ("hq_reward_paid" in data &&
+        typeof data.hq_reward_paid == "table") {
+        foreach (k, v in data.hq_reward_paid) {
+            this.hq_reward_paid[k.tointeger()] <- v;
+        }
+    }
+    if ("outpost_count" in data &&
+        typeof data.outpost_count == "table") {
+        foreach (k, n in data.outpost_count) {
+            this.outpost_count[k.tointeger()] <- n;
+        }
+    }
+    if ("hq_corner_warning_sent" in data &&
+        typeof data.hq_corner_warning_sent == "table") {
+        foreach (k, v in data.hq_corner_warning_sent) {
+            this.hq_corner_warning_sent[k.tointeger()] <- v;
+        }
+    }
+    if ("pre_hq_industry_warning_sent" in data &&
+        typeof data.pre_hq_industry_warning_sent == "table") {
+        foreach (k, v in data.pre_hq_industry_warning_sent) {
+            this.pre_hq_industry_warning_sent[k.tointeger()] <- v;
+        }
+    }
+    if ("pre_hq_raw_warning_sent" in data &&
+        typeof data.pre_hq_raw_warning_sent == "table") {
+        foreach (k, v in data.pre_hq_raw_warning_sent) {
+            this.pre_hq_raw_warning_sent[k.tointeger()] <- v;
+        }
+    }
+    if ("welcome_story_page_company" in data &&
+        typeof data.welcome_story_page_company == "table") {
+        foreach (k, pid in data.welcome_story_page_company) {
+            this.welcome_story_page_company[k.tointeger()] <- pid;
+        }
+    }
+    if ("news_suppression_configured" in data) {
+        this.news_suppression_configured = data.news_suppression_configured;
+    }
+    if ("global_goal" in data) {
+        this.global_goal = data.global_goal;
     }
     GSLog.Info("");
     GSLog.Info("[load] Save file restored. Version recorded: " + version);
