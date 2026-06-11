@@ -7,7 +7,14 @@
 - **One clarification at a time.** If user input is needed, pose ONE decision per response with explicit options (A/B/C/D). Do not stack multiple questions.
 - **Write tests as you go.** For every mechanic or code change, author the matching scripted-test scenario in `testing/scenarios/` in the SAME session as the implementation. Run via `scripts/ottd-test`. Do not finish a phase without its test landing green.
 - **Keep the sync script current.** `~/scripts/sync-openttd-battle` mirrors the repo to Unraid (canonical: `\\192.168.178.101\documents\code\openttd-battle\`), to the openttd-test VM (`/opt/openttd/src/`), and to the Mac OpenTTD user dir. The **Windows playtest laptop** pulls from `\\192.168.178.101\documents\code\openttd-battle\scripts\windows\`. If your work introduces new files / dirs / NewGRF or GS tar artifacts that any of those targets needs, EXTEND the sync script accordingly. Verify a sync run after changes (log at `~/.claude/logs/openttd-battle-sync.log`).
-- **⚠️ NOTE on this file specifically:** earlier content below references an `IndustrySetStockpile` engine patch (`src/script/api/script_industry.{hpp,cpp}` Tier D fork). That approach was **wrong** — Stage 2 is strictly mod scope. Any reference to "engine patch" / "Tier D" / `src/` changes in this file is stale and must be replaced with a Squirrel-only mechanism (see `mod/gs/main.nut` patterns; surface to user if no mod-scope path exists for a given mechanic).
+- **⚠️ HISTORICAL NOTE:** an earlier draft of this file referenced an
+  `IndustrySetStockpile` engine patch (`src/script/api/script_industry.{hpp,cpp}`,
+  Tier D fork). That approach was abandoned — Stage 2 is strictly mod
+  scope. The shipped solution is the §S2-3a NewGRF production-callback
+  drain. References below have been updated; if any "engine patch" /
+  "Tier D" / `src/` change wording resurfaces in future edits, replace
+  it with the §S2-3a mechanism (see `mod/gs/main.nut::RunPulsePipeline`
+  and `mod/newgrf/warworks.nml`).
 
 ---
 
@@ -15,38 +22,51 @@ Tracks what landed in Stage 2.0 (the §S2-1..S2-9 implementation pass)
 and any deviations / findings from the soak rig + manual playtests.
 
 Cross-refs:
-- `design/concept.md` §S2-1..S2-9 (locked combat design)
+- `design/concept.md` §S2-1..S2-9 (locked combat design), especially
+  §S2-3 (formula) and §S2-3a (drain via NewGRF production callback)
 - `design/stage2.0_tasks.md` (the phase-by-phase plan executed here)
 - `mod/gs/main.nut` (`RunPulsePipeline`, `ApplyM2Transitions`, etc.)
 - `mod/gs/config.nut` (`pulse_constant_k`, `pulse_auto_range`,
   `training_dummy_*`)
-- `src/script/api/script_industry.{hpp,cpp}` (engine patch:
-  `GSIndustry.SetStockpiledCargo`)
+- `mod/newgrf/warworks.nml` (§S2-3a Outpost production callback that
+  decodes the GS-signalled drain amount from `prod_level`)
 
 ---
 
-## What shipped (Phase 1–6)
+## What shipped (Phases 1–7)
 
 | Phase | Mechanic | Where |
 |---|---|---|
 | 1 | Per-Outpost monthly MATE tally | `PollOutpostMateDeliveries` (main.nut) |
 | 2 | Auto-target nearest eligible enemy | `FindNearestEligibleEnemy` + `PickNearestFromCandidates` |
-| 3 | Pulse damage formula | `ComputePulseDamage` |
-| 4 | Simultaneous damage application | `RunPulsePipeline` + engine patch `SetStockpiledCargo` |
-| 5 | M2 sticky ownership transitions | `BuildPerCompanyClaims` + `ApplyM2Transitions` |
-| 6 | End-to-end pulse pipeline | wired in `ProcessMonthEnd` per §S2-4 sequence |
+| 3 | Pulse damage formula (§S2-3, `k=10`) | `ComputePulseDamage` |
+| 4 | §S2-3a signal-based drain via NewGRF | `RunPulsePipeline` emits `SetProductionLevel` signal; `mod/newgrf/warworks.nml` Outpost CB decodes + drains |
+| 5 | Simultaneous damage application | `RunPulsePipeline` |
+| 5b | M2 sticky ownership transitions | `BuildPerCompanyClaims` + `ApplyM2Transitions` (active_owners ungated from MATE; sticky-while-alive per 2026-06-08 lock) |
+| 6 | End-to-end pulse pipeline | wired in `MaybeProcessMonth` per §S2-4 sequence |
+| 7 | End-to-end pipeline scenario | `testing/scenarios/s2.0_e2e_attack.nut` (PASS 14/14) |
 
-Engine patch (Tier D fork — per CLAUDE.md §13 reasoning):
-- New Command `IndustrySetStockpile`, deity-only, directly writes
-  `Industry::accepted[].waiting`.
-- New script API `GSIndustry.SetStockpiledCargo(iid, cargo, units)`,
-  16.0 API version.
-- Verified via `s2.0_set_stockpile` (11/11 round-trip cases).
+§S2-3a drain mechanism (mod-scope, **no engine patch**, LOCKED
+2026-06-05): GS encodes per-Outpost drain as a 5..128 production-level
+signal via `GSIndustry.SetProductionLevel`. The Outpost NewGRF's
+production callback (`mod/newgrf/warworks.nml`) decodes the signal and
+deducts `drain_quantum_mate × (signal - 4)` MATE from the engine
+stockpile that tick, then the GS resets the signal next month. This
+keeps damage application inside vanilla OpenTTD's engine semantics with
+zero `src/` edits.
 
-Test coverage (8 scenarios, 88/88 cases at end of session):
-- `s2.0_mate_tally`, `s2.0_target_and_formula`, `s2.0_set_stockpile`,
-  `s2.0_simultaneous`, `s2.0_m2_transitions`, `s2.0_e2e_attack`.
-- Plus regression-clean against `s1.0`, `s1.1`, `s1.4`.
+Test coverage (15 scenarios, all green at end of session):
+- Core mechanic: `s2.0_mate_tally`, `s2.0_target_and_formula`,
+  `s2.0_simultaneous`, `s2.0_no_attacker_no_damage`,
+  `s2.0_dummy_supply_loss`, `s2.0_damage_display_e2e`.
+- Territory: `s2.0_m2_transitions`,
+  `s2.0_boundary_capture_removal`, `s2.0_boundary_overlap_bounded`,
+  `s2.0_territory_retain_and_flip`,
+  `s2.0_territory_sticky_while_alive`,
+  `s2.0_territory_grace_boundary_retention`.
+- E2E + rig: `s2.0_e2e_attack`, `s2.0_training_dummy`,
+  `s2.0_training_dummy_rig`, `s2.0_autopilot_human`.
+- Regression-clean against s1.x scenarios.
 
 ---
 
@@ -110,40 +130,74 @@ To use:
 
 ---
 
-## Phase 7 — soak matrix run
+## Phase 8 — soak matrix run (DEFERRED)
 
-**Batch:** `20260604T214112Z-s2-0-pulse-sweep`
-**Submitted:** 2026-06-04 21:41 UTC
-**Shape:** 12 cells (`pulse_constant_k ∈ {5,10,15,20}` ×
-`pulse_auto_range ∈ {20,40,60}`) × 5 matches/cell = 60 matches.
-**Months/match:** 30. AI: AAAHogEx (default).
+**Status:** Phase 8 is **deferred**. The exit criterion ("matrix
+completes without desync; one or more cells deemed playable") cannot
+be met by the current soak rig. Two pre-existing structural gaps:
 
-**Caveat:** Stage 2.0 has no combat AI. AAAHogEx funds Outposts
-through the vanilla industry path but isn't tuned to cluster Outposts
-within pulse range. Combat interactions will only fire when two
-AI-funded Outposts happen to fall within `pulse_auto_range`, which is
-likely rare on a 256×256 map with 240-tile corner separation. The
-primary signal from this run is therefore desync / runaway / AI
-deadlock under the new code paths, NOT balance data. Balance data
-needs Stage 2.4+ AI or a fixture savegame with seeded combat geometry.
+1. **Soak rig does not load the warworks GS.** `openttd.cfg`
+   `[game_scripts]` block carries only the per-GS settings stub
+   (`"Warworks Battle GS (Stage 1.6)" =`); no active-GS selector.
+   `soak.py` issues an rcon `start_ai` but no GS-load equivalent. Every
+   historical batch in `soak_balance` shows `max(company_count) = 1`
+   and zero `MainGS` / `Outpost` / `pulse` / `MATE` log lines —
+   confirming the GS has never run inside a soak match. Filed as
+   **backlog #97** (high priority, infrastructure).
+2. **No combat-aware AI exists yet.** AAAHogEx is a transport AI; it
+   does not build or supply Outposts. Stage 2.4 ships the combat AI
+   per the locked stage order. Even if gap (1) were fixed, the only
+   pulse activity in a soak match would come from the GS's training
+   dummy — adequate for manual playtest, undersized for a 60-match
+   formula sweep.
 
-### Findings — TBD
+**Phase 8 re-run task:** filed as **backlog #98**. Reuse the v4 matrix
+spec (`/opt/ottd-soak/batches/20260611T124101Z-stage2-0-pulse-matrix-v4.json`
+on the VM) once both prerequisites land.
 
-Populate after the batch lands (`SELECT cell_name, triage_tier,
-count(*) FROM soak_balance WHERE batch_id =
-'20260604T214112Z-s2-0-pulse-sweep' GROUP BY cell_name, triage_tier
-ORDER BY cell_name, triage_tier;`).
+### Attempts this session
 
-- [ ] Desync count per cell (should be 0)
-- [ ] Mean months_completed per cell (should be ≥ 25)
-- [ ] Any cells with anomalies (triage_tier > 0)
-- [ ] Whether any combat interaction fired (look in match logs for
-  `[pulse]` entries — non-zero implies the new pipeline ran in anger)
+Four matrix submissions before the disposition was clear:
 
-If all cells green and no combat fired: ship Stage 2.0 unchanged,
-defer balance to 2.4 with real AI.
-If any cell shows desync: investigate via the matching run dir on the
-VM (`/opt/ottd-soak/runs/<ts>/openttd.log`).
+| Batch | Shape on submission | Outcome |
+|---|---|---|
+| `20260611T122158Z-stage2-0-pulse-matrix` | runs=5, 1 explicit seed, matrix=12 | 1 match ran. `soak.py`'s `seeds_for_night(MAX_MATCHES)` truncates `spec_seeds[:n]`; with one seed it returns 1. |
+| `20260611T123552Z-stage2-0-pulse-matrix-v2` | runs=5, 5 seeds, matrix=12 | 5 matches ran. Same truncation; with 5 seeds, 5 returned. |
+| `20260611T124037Z-stage2-0-pulse-matrix-v3` | runs=1, 60 seeds, matrix=12 | Cancelled before run. `MAX_MATCHES = runs × len(matrix) = 12`, not 60. |
+| `20260611T124101Z-stage2-0-pulse-matrix-v4` | runs=5, 60 seeds, matrix=12 | All 60 matches completed. CLEAN tier across every cell, `mean months_completed = 36.0`, `mean company_count = 1.00`, `effective_config: null` on every `match-summary.json` (overlay never reached the GS because the GS never started). 4 min 35 s CPU, ~47 min wall clock. |
+
+`soak_balance` rows for v4 are intact and queryable; see
+`SELECT * FROM soak_balance WHERE batch_id = '20260611T124101Z-stage2-0-pulse-matrix-v4'`.
+No desyncs, no engine crashes — i.e. the **negative** result is solid:
+zero new pathologies surfaced from the 60-match wall-clock budget,
+even though no Stage 2.0 code paths actually ran.
+
+### Soak-rig seed semantics — minor finding
+
+`soak.py:157` returns `spec_seeds[:n]` when explicit seeds are
+supplied. Behaviour is "first n, then stop"; matches don't cycle if
+`n > len(spec_seeds)`. For a matrix batch the caller has to supply
+exactly `runs × len(matrix)` seeds to fill the loop. Documented here so
+future Phase 8-style batches don't hit the same wall. (Reasonable
+follow-up: change `spec_seeds[:n]` to cycle, OR loosen the assertion in
+`MAX_MATCHES = MAX_MATCHES * len(CONFIG_MATRIX)` so a small seed list
+expands naturally. Not filed — wait for #97 since the GS-load fix may
+touch the same code path.)
+
+### Decision: ship 2.0 with Phase 7 coverage only
+
+The §S2-3 pulse formula and §11 territory rules are exercised by the
+15 scripted-test scenarios listed above (all green). The formula
+defaults (`pulse_constant_k = 10`, `pulse_auto_range = 40`) are
+**unchanged** and remain locked at the values in `concept.md` §S2-3.
+No emergent soak data exists yet to argue for shifting them; the
+scripted scenarios verify per-tile drain and damage application work
+at the locked values. Phase 8 re-run (backlog #98) will revisit
+after #97 and Stage 2.4.
+
+This matches the "ship 2.0 unchanged, defer balance to 2.4 with real
+AI" branch that was already anticipated in the pre-v4 version of this
+file.
 
 ---
 
@@ -156,9 +210,11 @@ needs:
 
 - `RunPulsePipeline` and `ownership_matrix` are the canonical
   combat + territory state for downstream phases.
-- The engine patch `SetStockpiledCargo` is now baseline; 2.1 can
-  call it if it ever needs to manipulate stockpile from the spike
-  code.
+- §S2-3a signal-channel drain (`SetProductionLevel` + NewGRF
+  production callback) is the mod-scope substitute for direct
+  stockpile writes. 2.1 spike code that needs to mutate Outpost
+  stockpile should reuse the same encoding rather than invent a new
+  channel.
 - The training-dummy mechanism (Config flag + monthly top-up) is a
   template for any future "scripted opposition" needs in 2.1 spike
   code.
