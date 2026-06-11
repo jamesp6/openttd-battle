@@ -235,6 +235,17 @@ class MainGS extends GSController {
     outpost_owner                  = null;
     ownership_matrix               = null;
 
+    // Stage 2.0 — per-Outpost damage book for the industry-window
+    // readout. dealt_lm = total pulse damage this Outpost SENT in
+    // the most recently completed monthly tick; received_lm = total
+    // pulse damage TAKEN in that same tick. Cleared (set to 0) for
+    // every Outpost at the start of each pulse pipeline, then summed
+    // as pulses fire. Written into the industry window via
+    // GSIndustry.SetText each month so the player sees combat
+    // activity per defender / attacker.
+    outpost_dmg_dealt_lm           = null;
+    outpost_dmg_received_lm        = null;
+
     // Stage 2.0 — manual combat test "training dummy" state.
     //   training_dummy_iid       : industry id of the auto-spawned enemy
     //                              Outpost when Config.training_dummy_
@@ -252,6 +263,9 @@ class MainGS extends GSController {
     training_dummy_iid             = -1;
     training_dummy_company         = -1;
     training_dummy_rig_built       = false;
+
+    // Stage 2.0 dev/playtest — Config.autopilot_human one-shot guard.
+    autopilot_human_done           = false;
 
     // Company / founding tracking
     human_company    = -1;     // FIRST company; drives Stage-1 single-company features
@@ -286,6 +300,12 @@ class MainGS extends GSController {
     //   last_decay_day   : game date (in days) of the most recent
     //                       weekly decay tick.
     boundary_signs                 = null;
+    // Stage 2.0 — per-tile owner of each boundary marker so the
+    // monthly placement runs SetProductionLevel etc. under the
+    // correct company colour. boundary_signs maps tile -> sign_id;
+    // boundary_signs_owner maps tile -> company_id (the company
+    // whose CompanyMode the marker was placed in). Cleared on Load.
+    boundary_signs_owner           = null;
     pending_removal                = null;
     last_known_company_colour      = null;
     last_decay_day                 = -1;
@@ -492,6 +512,7 @@ function MainGS::Start() {
     if (this.company_label_counter      == null) this.company_label_counter      = {};
     if (this.outpost_warned             == null) this.outpost_warned             = {};
     if (this.boundary_signs             == null) this.boundary_signs             = {};
+    if (this.boundary_signs_owner       == null) this.boundary_signs_owner       = {};
     if (this.pending_removal            == null) this.pending_removal            = {};
     if (this.last_known_company_colour  == null) this.last_known_company_colour  = {};
     if (this.prev_marked_for_demolition == null) this.prev_marked_for_demolition = {};
@@ -502,11 +523,14 @@ function MainGS::Start() {
     if (this.outpost_mate_in            == null) this.outpost_mate_in            = {};
     if (this.outpost_owner              == null) this.outpost_owner              = {};
     if (this.ownership_matrix           == null) this.ownership_matrix           = {};
+    if (this.outpost_dmg_dealt_lm       == null) this.outpost_dmg_dealt_lm       = {};
+    if (this.outpost_dmg_received_lm    == null) this.outpost_dmg_received_lm    = {};
     // Stage 2.0 manual-test dummy: -1 sentinel = not yet spawned /
     // not yet detected. All three are idempotent on this slot.
     if (this.training_dummy_iid       == null) this.training_dummy_iid       = -1;
     if (this.training_dummy_company   == null) this.training_dummy_company   = -1;
     if (this.training_dummy_rig_built == null) this.training_dummy_rig_built = false;
+    if (this.autopilot_human_done     == null) this.autopilot_human_done     = false;
     if (this.hq_current_tile            == null) this.hq_current_tile            = {};
     if (this.hq_relocation              == null) this.hq_relocation              = {};
     if (this.claim_matrix               == null) this.claim_matrix               = {};
@@ -608,6 +632,7 @@ function MainGS::Tick() {
     this.PollHQRelocation();   // Stage 1.6 — daily HQ relocation poll
     this.PollWelcomeBriefing();// Stage 1.10 — first-time briefing trigger
     this.MaybeBuildTrainingDummy(); // Stage 2.0 — manual-test dummy spawn
+    this.MaybeAutopilotHuman();    // Stage 2.0 dev/playtest — auto-rig human
 }
 
 // Stage 2.0 manual-test — daily idempotent check that spawns the
@@ -621,6 +646,218 @@ function MainGS::Tick() {
 // Runs from Tick() rather than RunPostGenSetup because the dummy AI's
 // company is registered after RunPostGenSetup finishes — the daily
 // retry naturally waits for the AI start.
+// Stage 2.0 dev/playtest — autopilot the HUMAN company at game start.
+// Builds HQ + Outpost + 5-platform station + [TEST] All Supplies +
+// 3 trains (1 MATE, 2 TRPS) so the player can observe combat
+// mechanics without building rigs by hand. Idempotent via
+// autopilot_human_done. Waits for the dummy rig + human company to
+// exist before firing.
+function MainGS::MaybeAutopilotHuman() {
+    if (!Config.autopilot_human) return;
+    if (this.autopilot_human_done) return;
+    if (this.outpost_type == -1)  return;
+    if (this.defense_cargo == -1) return;
+    if (this.offense_cargo == -1) return;
+    if (this.human_company == -1) return;
+    // Need the dummy Outpost as a reference point for the 30-tile
+    // offset. Dummy is built by MaybeBuildTrainingDummy on the same
+    // tick cycle; wait until it lands.
+    if (this.training_dummy_iid == -1) return;
+    if (!GSIndustry.IsValidIndustry(this.training_dummy_iid)) return;
+
+    this.autopilot_human_done = this.BuildAutopilotHumanRig();
+    if (!this.autopilot_human_done) {
+        GSLog.Warning("[autopilot] Human-rig build incomplete this " +
+                      "cycle; will retry next tick.");
+    }
+}
+
+function MainGS::BuildAutopilotHumanRig() {
+    local human = this.human_company;
+    local dummy_loc = GSIndustry.GetLocation(this.training_dummy_iid);
+    local dx = GSMap.GetTileX(dummy_loc);
+    local dy = GSMap.GetTileY(dummy_loc);
+
+    // Pick rig anchor `autopilot_distance` tiles away from dummy in
+    // direction of nearest corner. Stage 1 corners are inset by
+    // starter_corner_margin; pick CornerAnchors()[0] (NW) as a stable
+    // default — the human's typical corner.
+    local corners = this.CornerAnchors();
+    local target_corner = corners[0];
+    local cx = GSMap.GetTileX(target_corner);
+    local cy = GSMap.GetTileY(target_corner);
+
+    // Direction from dummy toward corner.
+    local vx = cx - dx;
+    local vy = cy - dy;
+    local sign_x = (vx > 0) ? 1 : (vx < 0 ? -1 : 0);
+    local sign_y = (vy > 0) ? 1 : (vy < 0 ? -1 : 0);
+    local rig_x = dx + sign_x * Config.autopilot_distance;
+    local rig_y = dy + sign_y * Config.autopilot_distance;
+    if (rig_x < 5) rig_x = 5;
+    if (rig_y < 5) rig_y = 5;
+    if (rig_x >= GSMap.GetMapSizeX() - 25) rig_x = GSMap.GetMapSizeX() - 25;
+    if (rig_y >= GSMap.GetMapSizeY() - 25) rig_y = GSMap.GetMapSizeY() - 25;
+
+    local PLEN  = Config.autopilot_platform_len;
+    local NPLAT = Config.autopilot_platforms;
+    local WAG   = Config.autopilot_wagons;
+
+    // Search for a flat region NEAR (rig_x, rig_y). Layout:
+    //   depot (bx, R) facing (bx+1, R)
+    //   source station NPLAT × PLEN starting at (bx+2, R)
+    //   gap PLEN tiles
+    //   dest station NPLAT × PLEN
+    //   supply source at (bx+2, R + PLAT_OFFSET)
+    //   outpost at  (bx+2+PLEN+PLEN, R + PLAT_OFFSET)
+    local W = 2 + PLEN + PLEN + PLEN + 2;     // depot + 2 stations + gap + buffer
+    local H = NPLAT + 4;
+    local rig_base = GSMap.TILE_INVALID;
+    for (local r = 0; r <= 60 && rig_base == GSMap.TILE_INVALID; r++) {
+        for (local ddx = -r; ddx <= r && rig_base == GSMap.TILE_INVALID; ddx++) {
+            for (local ddy = -r; ddy <= r && rig_base == GSMap.TILE_INVALID; ddy++) {
+                local adx = (ddx < 0) ? -ddx : ddx;
+                local ady = (ddy < 0) ? -ddy : ddy;
+                if (r > 0 && adx != r && ady != r) continue;
+                local ox = rig_x + ddx, oy = rig_y + ddy;
+                if (ox < 1 || oy < 1) continue;
+                if (ox + W >= GSMap.GetMapSizeX()) continue;
+                if (oy + H >= GSMap.GetMapSizeY()) continue;
+                local flat = true;
+                for (local x = 0; x < W && flat; x++) {
+                    for (local y = 0; y < H && flat; y++) {
+                        local t = GSMap.GetTileIndex(ox + x, oy + y);
+                        if (!GSMap.IsValidTile(t))  { flat = false; break; }
+                        if (!GSTile.IsBuildable(t)) { flat = false; break; }
+                        if (GSTile.GetSlope(t) != GSTile.SLOPE_FLAT) { flat = false; break; }
+                    }
+                }
+                if (flat) rig_base = GSMap.GetTileIndex(ox, oy);
+            }
+        }
+    }
+    if (rig_base == GSMap.TILE_INVALID) {
+        GSLog.Warning("[autopilot] No flat " + W + "x" + H + " region near " +
+                      "(" + rig_x + "," + rig_y + ") — autopilot deferred.");
+        return false;
+    }
+    local bx = GSMap.GetTileX(rig_base);
+    local by = GSMap.GetTileY(rig_base);
+    local R  = by;   // row 0 of the region is the rail row
+
+    local depotT = GSMap.GetTileIndex(bx + 0, R);
+    local depotF = GSMap.GetTileIndex(bx + 1, R);
+    local stSrc  = GSMap.GetTileIndex(bx + 2, R);
+    local stDst  = GSMap.GetTileIndex(bx + 2 + PLEN + PLEN, R);
+    local srcT   = GSMap.GetTileIndex(bx + 2, by + NPLAT + 1);
+    local outpT  = GSMap.GetTileIndex(bx + 2 + PLEN + PLEN, by + NPLAT + 1);
+
+    local src_type = this.FindIndustryTypeByName("[TEST] All Supplies");
+    if (src_type == -1) {
+        GSLog.Warning("[autopilot] [TEST] All Supplies not resolved.");
+        return false;
+    }
+
+    // 1. Stations (company-owned).
+    local sS = false, sD = false, dep = false, track = true;
+    local loco = -1, mwag = -1, twag = -1;
+    {
+        local cm = GSCompanyMode(human);
+        local rt = this._WorkingRailType();
+        foreach (e, _ in GSEngineList(GSVehicle.VT_RAIL)) {
+            if (!GSEngine.IsBuildable(e)) continue;
+            if (GSEngine.IsWagon(e)) {
+                if (mwag == -1 && GSEngine.CanRefitCargo(e, this.defense_cargo)
+                              && GSEngine.CanRunOnRail(e, rt)) mwag = e;
+                if (twag == -1 && GSEngine.CanRefitCargo(e, this.offense_cargo)
+                              && GSEngine.CanRunOnRail(e, rt)) twag = e;
+            } else if (loco == -1 && GSEngine.HasPowerOnRail(e, rt)) {
+                loco = e;
+            }
+        }
+        local NE = GSRail.RAILTRACK_NE_SW;
+        sS = GSRail.BuildRailStation(stSrc, NE, NPLAT, PLEN, GSStation.STATION_NEW);
+        sD = GSRail.BuildRailStation(stDst, NE, NPLAT, PLEN, GSStation.STATION_NEW);
+        // Connect: track at bx+1, then between stations.
+        local mid_start = bx + 2 + PLEN;
+        local mid_end   = bx + 2 + PLEN + PLEN - 1;
+        if (!GSRail.BuildRailTrack(GSMap.GetTileIndex(bx + 1, R), NE)) track = false;
+        for (local x = mid_start; x <= mid_end; x++) {
+            if (!GSRail.BuildRailTrack(GSMap.GetTileIndex(x, R), NE)) track = false;
+        }
+        dep = GSRail.BuildRailDepot(depotT, depotF);
+    }
+
+    // 2. Industries (deity).
+    local src_ok = GSIndustryType.BuildIndustry(src_type, srcT);
+    local op_ok  = GSIndustryType.BuildIndustry(this.outpost_type, outpT);
+    if (!src_ok || !op_ok) {
+        GSLog.Warning("[autopilot] src_ok=" + src_ok + " op_ok=" + op_ok +
+                      " — autopilot deferred.");
+        return false;
+    }
+
+    // 3. HQ + reward (sets human up financially).
+    {
+        local cm = GSCompanyMode(human);
+        if (GSCompany.GetCompanyHQ(human) == GSMap.TILE_INVALID) {
+            // Place HQ adjacent to rig (1 tile east of dest station).
+            local hq_x = bx + 2 + PLEN + PLEN + PLEN + 1;
+            local hq_y = by;
+            local hq_tile = GSMap.GetTileIndex(hq_x, hq_y);
+            if (GSTile.IsBuildableRectangle(hq_tile, 2, 2) &&
+                GSTile.GetSlope(hq_tile) == GSTile.SLOPE_FLAT) {
+                GSCompany.BuildCompanyHQ(hq_tile);
+            }
+        }
+    }
+    this.PayHQPlacementReward(human);
+
+    // 4. Trains. 1 MATE + Config.autopilot_trps_trains TRPS. Each
+    //    train = loco + WAG wagons (= WAG+1 vehicles). Orders shared
+    //    across all trains (single station id each side); engine
+    //    picks free platform on arrival.
+    local built_trains = 0;
+    local total_trains = 1 + Config.autopilot_trps_trains;
+    {
+        local cm = GSCompanyMode(human);
+        local specs = [{ cargo = this.defense_cargo, wag = mwag, tag = "MATE" }];
+        for (local i = 0; i < Config.autopilot_trps_trains; i++) {
+            specs.append({ cargo = this.offense_cargo, wag = twag,
+                           tag = "TRPS-" + (i + 1) });
+        }
+        foreach (s in specs) {
+            if (s.wag == -1 || loco == -1) continue;
+            local lv = GSVehicle.BuildVehicle(depotT, loco);
+            if (!GSVehicle.IsValidVehicle(lv)) continue;
+            local wagons = 0;
+            for (local i = 0; i < WAG; i++) {
+                GSController.Sleep(1);
+                local w = GSVehicle.BuildVehicleWithRefit(depotT, s.wag, s.cargo);
+                if (!GSVehicle.IsValidVehicle(w)) break;
+                if (!GSVehicle.MoveWagon(w, 0, lv, 0)) break;
+                wagons++;
+            }
+            if (wagons > 0) {
+                GSOrder.AppendOrder(lv, stSrc, GSOrder.OF_FULL_LOAD);
+                GSOrder.AppendOrder(lv, stDst, GSOrder.OF_UNLOAD | GSOrder.OF_NO_LOAD);
+                GSVehicle.StartStopVehicle(lv);
+                built_trains++;
+                GSLog.Info("[autopilot] Train " + s.tag + " built (" +
+                           wagons + " wagons).");
+            }
+        }
+    }
+
+    GSLog.Info("[autopilot] Human rig built: sS=" + sS + " sD=" + sD +
+               " track=" + track + " depot=" + dep + " src_ok=" + src_ok +
+               " op_ok=" + op_ok + " trains=" + built_trains +
+               " (rig_base=" + rig_base + ", " +
+               NPLAT + "x" + PLEN + " stations, " + WAG +
+               " wagons/train).");
+    return sS && sD && track && dep && built_trains >= total_trains;
+}
+
 function MainGS::MaybeBuildTrainingDummy() {
     if (!Config.training_dummy_enabled) return;
     if (this.training_dummy_rig_built) return;
@@ -629,9 +866,10 @@ function MainGS::MaybeBuildTrainingDummy() {
     // No AI loaded yet (or user didn't load one) — keep waiting.
     if (this.training_dummy_company == -1) return;
 
-    if (this.training_dummy_iid == -1) {
-        if (!this.SpawnTrainingDummy()) return;
-    }
+    // BuildTrainingDummyRig spawns the Outpost itself AFTER stations
+    // exist (the catchment registration on Outpost-build relies on
+    // the stations already being there). Tests still call
+    // SpawnTrainingDummy directly to set up state without a real rig.
     this.BuildTrainingDummyRig(this.training_dummy_company);
 }
 
@@ -2808,20 +3046,18 @@ function MainGS::SpawnTrainingDummy() {
 // partial progress stays on the map).
 function MainGS::BuildTrainingDummyRig(dummy_company) {
     if (this.training_dummy_rig_built) return true;
-    if (this.training_dummy_iid == -1) return false;
     if (this.defense_cargo == -1) return false;
+    if (this.outpost_type == -1) return false;
 
-    // Re-find the rig base (same deterministic search; identical
-    // result to the one used by SpawnTrainingDummy since the map
-    // hasn't changed in the meantime).
+    // Re-find the rig base (deterministic; same result as the spawn
+    // call's earlier search).
     local rig_base = this.FindRigBaseNearCenter();
     if (rig_base == GSMap.TILE_INVALID) return false;
     local bx = GSMap.GetTileX(rig_base);
     local by = GSMap.GetTileY(rig_base);
     local R = by + 2, PLEN = 5;
 
-    // Stage 2.0 layout (PLEN=5, 18x7 region, dummy plays a 5-tile
-    // train + full-load source):
+    // Stage 2.0 layout (PLEN=5, 18x7 region):
     //
     //   depot at (bx,    R) facing (bx+1, R)
     //   source station   (bx+2..bx+6, R), 5 tiles
@@ -2829,6 +3065,13 @@ function MainGS::BuildTrainingDummyRig(dummy_company) {
     //   dest station     (bx+12..bx+16, R), 5 tiles
     //   source industry  [TEST] All Supplies at (bx+2, R+2)
     //   Outpost          NW corner (bx+12, R+2), 3x3 footprint
+    //
+    // Build ORDER (critical for catchment): stations FIRST under the
+    // dummy company, THEN the industries (deity). When an industry
+    // is built it scans existing stations within its tile catchment
+    // and registers itself with each; building industries before
+    // stations would miss this registration on some engine paths,
+    // breaking delivery. Verified empirically with this rig.
     local src_type = this.FindIndustryTypeByName("[TEST] All Supplies");
     if (src_type == -1) {
         GSLog.Warning("[dummy] [TEST] All Supplies type not resolved — " +
@@ -2841,21 +3084,20 @@ function MainGS::BuildTrainingDummyRig(dummy_company) {
     local depotT = GSMap.GetTileIndex(bx +  0, R);
     local depotF = GSMap.GetTileIndex(bx +  1, R);
 
-    // The supply source is deity-built (neutral). Dummy company owns
-    // the rail + train below it; the source itself is open-market.
-    if (!GSIndustryType.BuildIndustry(src_type, srcT)) {
-        GSLog.Warning("[dummy] BuildIndustry refused for [TEST] All " +
-                      "Supplies at " + srcT + " — rig NOT built.");
-        return false;
-    }
-
-    // Everything below is company-owned (rail, stations, depot,
-    // vehicles). All under GSCompanyMode(dummy_company).
-    local rig_ok = false;
+    // --- Phase 1: stations (company-owned) ----------------------------
+    // Stations BEFORE industries: when an industry is built it scans
+    // existing nearby stations and registers itself with each as an
+    // accepting/producing endpoint. Building industries BEFORE the
+    // stations existed misses this registration on the warworks
+    // Outpost industry (empirically: train picks up at source but
+    // delivers 0 to Outpost when industry-then-station order is used).
+    local sS = false, sA = false, dep = false;
+    local track = true;
+    local veh_ok = false, wagons_built = 0;
+    local loco = -1, mwagon = -1;
     {
         local cm = GSCompanyMode(dummy_company);
         local rt = this._WorkingRailType();
-        local loco = -1, mwagon = -1;
         foreach (e, _ in GSEngineList(GSVehicle.VT_RAIL)) {
             if (!GSEngine.IsBuildable(e)) continue;
             if (GSEngine.IsWagon(e)) {
@@ -2866,38 +3108,63 @@ function MainGS::BuildTrainingDummyRig(dummy_company) {
             }
         }
         local NE = GSRail.RAILTRACK_NE_SW;
-        local sS = GSRail.BuildRailStation(stSrc, NE, 1, PLEN, GSStation.STATION_NEW);
-        local sA = GSRail.BuildRailStation(stA,   NE, 1, PLEN, GSStation.STATION_NEW);
-        // Lay the connecting track. Stations have their own implicit
-        // rail; we only need bx+1 (depot front) and bx+7..bx+11 (gap
-        // between source and dest stations).
-        local track = true;
+        sS = GSRail.BuildRailStation(stSrc, NE, 1, PLEN, GSStation.STATION_NEW);
+        sA = GSRail.BuildRailStation(stA,   NE, 1, PLEN, GSStation.STATION_NEW);
         for (local x = bx + 1; x <= bx + 11; x++) {
             if (x >= bx + 2 && x <= bx + 6) continue;   // source station
             if (!GSRail.BuildRailTrack(GSMap.GetTileIndex(x, R), NE)) track = false;
         }
-        local dep = GSRail.BuildRailDepot(depotT, depotF);
+        dep = GSRail.BuildRailDepot(depotT, depotF);
+    }   /* drop CompanyMode before industry build (deity scope). */
 
-        local veh_ok = false;
-        local lv = -1;
-        // 5-tile train: loco + 4 MATE-refitted wagons. Source order
-        // uses OF_FULL_LOAD so the train waits at the supply for a
-        // full payload before departing — keeps each delivery chunky
-        // enough to make the cargo monitor pick it up.
-        local wagons_built = 0;
-        if (loco != -1 && mwagon != -1 && dep) {
-            lv = GSVehicle.BuildVehicle(depotT, loco);
+    // --- Phase 2: industries (deity scope, AFTER stations) -----------
+    local src_ok = GSIndustryType.BuildIndustry(src_type, srcT);
+    if (!src_ok) {
+        GSLog.Warning("[dummy] BuildIndustry refused for [TEST] All " +
+                      "Supplies at " + srcT + ".");
+    }
+    // Outpost — built AFTER the destination station so the catchment
+    // registration latches the station immediately. Tag the new
+    // industry id as the training dummy.
+    local outpost_tile = GSMap.GetTileIndex(bx + 12, by + 4);
+    local outpost_ok = GSIndustryType.BuildIndustry(this.outpost_type, outpost_tile);
+    if (!outpost_ok) {
+        GSLog.Warning("[dummy] BuildIndustry refused for Outpost at " +
+                      outpost_tile + ".");
+    } else if (this.training_dummy_iid == -1) {
+        // Resolve the freshly-built Outpost (highest id wins).
+        local best_iid = -1;
+        foreach (i, _ in GSIndustryList()) {
+            if (GSIndustry.GetIndustryType(i) != this.outpost_type) continue;
+            if (i > best_iid) best_iid = i;
+        }
+        if (best_iid != -1) {
+            this.training_dummy_iid = best_iid;
+            local tag = (this.training_dummy_company != -1)
+                            ? this.training_dummy_company
+                            : Config.training_dummy_owner;
+            this.outpost_owner[best_iid] <- tag;
+            this.EnsureNoClosure(best_iid);
+            GSLog.Info("[dummy] Outpost #" + best_iid + " spawned at " +
+                       outpost_tile + " AFTER stations (catchment-clean)," +
+                       " owner=" + tag + ".");
+        }
+    }
+
+    // --- Phase 3: train (company-owned) ------------------------------
+    {
+        local cm = GSCompanyMode(dummy_company);
+        if (loco != -1 && mwagon != -1 && dep && sS && sA && track && src_ok) {
+            local lv = GSVehicle.BuildVehicle(depotT, loco);
             if (GSVehicle.IsValidVehicle(lv)) {
-                // Build + attach each wagon one at a time. Attaching
-                // (MoveWagon) clears the depot slot, otherwise the
-                // engine refuses the next BuildVehicleWithRefit with
-                // ERR_NONE.
-                for (local i = 0; i < 4; i++) {
+                local target_wagons = Config.training_dummy_wagons;
+                for (local i = 0; i < target_wagons; i++) {
                     GSController.Sleep(1);
                     local w = GSVehicle.BuildVehicleWithRefit(depotT, mwagon, this.defense_cargo);
                     if (!GSVehicle.IsValidVehicle(w)) {
                         GSLog.Warning("[dummy] Wagon #" + (i + 1) +
-                                      "/4 BuildVehicleWithRefit refused — " +
+                                      "/" + target_wagons +
+                                      " BuildVehicleWithRefit refused — " +
                                       GSError.GetLastErrorString());
                         break;
                     }
@@ -2919,10 +3186,12 @@ function MainGS::BuildTrainingDummyRig(dummy_company) {
         GSLog.Info("[dummy] Rig builder: sS=" + sS + " sA=" + sA +
                    " track=" + track + " depot=" + dep + " loco=" + loco +
                    " mwagon=" + mwagon + " wagons_built=" + wagons_built +
+                   " src_ok=" + src_ok + " outpost_ok=" + outpost_ok +
                    " veh_ok=" + veh_ok + " (PLEN=" + PLEN +
-                   ", target 4 wagons, OF_FULL_LOAD)");
-        rig_ok = sS && sA && track && dep && veh_ok;
+                   ", target " + Config.training_dummy_wagons +
+                   " wagons, OF_FULL_LOAD)");
     }
+    local rig_ok = sS && sA && track && dep && veh_ok && src_ok && outpost_ok;
     if (rig_ok) {
         this.training_dummy_rig_built = true;
         GSLog.Info("[dummy] Rail rig built under company " + dummy_company +
@@ -3408,7 +3677,7 @@ function MainGS::BuildPerCompanyClaims(outposts) {
 // consumed RNG state is part of the game's deterministic stream.
 // Neutral (-1) is omitted from the output dict to keep the matrix
 // sparse — callers must treat absence as "neutral".
-function MainGS::ApplyM2Transitions(per_tile_claims, prev_owners) {
+function MainGS::ApplyM2Transitions(per_tile_claims, prev_owners, active_owners = null) {
     if (per_tile_claims == null) per_tile_claims = {};
     if (prev_owners == null) prev_owners = {};
     local new_owners = {};
@@ -3421,13 +3690,38 @@ function MainGS::ApplyM2Transitions(per_tile_claims, prev_owners) {
         local prev = (tile in prev_owners) ? prev_owners[tile] : -1;
         local claimants = (tile in per_tile_claims) ? per_tile_claims[tile] : [];
         local n = claimants.len();
-        local new_owner = prev;   // sticky default
+        // 2026-06-10 design call: hybrid sticky.
+        //   - 0 claimants AND prev owner is "active" (has >=1 alive
+        //     Outpost) -> tile STAYS owned by prev (sticky vs neutral).
+        //   - 0 claimants AND prev owner not active -> tile reverts to
+        //     neutral.
+        //   - active_owners == null preserves the original "no sticky"
+        //     fallback so legacy callers keep working.
+        local prev_active = false;
+        if (active_owners != null && prev != -1) {
+            prev_active = (prev in active_owners);
+        }
+        local new_owner = prev_active ? prev : -1;
 
         if (n == 1) {
             new_owner = claimants[0];
         } else if (n > 1) {
-            local pick = GSBase.RandRange(n);
-            new_owner = claimants[pick];
+            // Previous owner wins ties if it is among the claimants
+            // (user design call 2026-06-06 — sticky priority for
+            // prev_owner). Otherwise fall back to seeded RandRange
+            // across all claimants.
+            local prev_in_claim = false;
+            if (prev != -1) {
+                foreach (c in claimants) {
+                    if (c == prev) { prev_in_claim = true; break; }
+                }
+            }
+            if (prev_in_claim) {
+                new_owner = prev;
+            } else {
+                local pick = GSBase.RandRange(n);
+                new_owner = claimants[pick];
+            }
         }
 
         if (new_owner != -1) new_owners[tile] <- new_owner;
@@ -3462,10 +3756,19 @@ function MainGS::ApplyM2Transitions(per_tile_claims, prev_owners) {
 // within a single run.
 function MainGS::RunPulsePipeline(outposts) {
     local pending  = {};   // target_iid -> total inbound damage units
+    local dealt    = {};   // attacker_iid -> total outgoing damage units
     local fire_log = [];   // [{atk, tgt, d, dmg}] for the log line
     foreach (op in outposts.list) {
-        local t_alloc = ("mate_delivered" in op) ? op.mate_delivered : 0;
+        // 2026-06-10 design call: TRPS (Troops) is the pulse fuel,
+        // not MATE. MATE stockpile > 0 is a separate "alive" gate —
+        // an outpost with no garrison cannot project damage.
+        local t_alloc = ("troops_this_month" in op) ? op.troops_this_month : 0;
         if (t_alloc <= 0) continue;
+        // Alive gate: attacker must have positive MATE stockpile.
+        local atk_stock = ("stockpile" in op)
+                              ? op.stockpile
+                              : GSIndustry.GetStockpiledCargo(op.id, this.defense_cargo);
+        if (atk_stock <= 0) continue;
         local target = this.FindNearestEligibleEnemy(op.id);
         if (target == -1) continue;
         // Chebyshev distance attacker_centre -> target_centre.
@@ -3484,7 +3787,45 @@ function MainGS::RunPulsePipeline(outposts) {
         if (dmg <= 0) continue;
         local prior = (target in pending) ? pending[target] : 0;
         pending[target] <- prior + dmg;
-        fire_log.append({ atk = op.id, tgt = target, d = d, dmg = dmg });
+        fire_log.append({ atk = op.id, tgt = target, d = d, dmg = dmg, atk_id = op.id });
+    }
+
+    // Cap each defender's TOTAL pending damage at its pre-pulse
+    // stockpile — anything above is wasted per §S2-3 ("Damage capped
+    // at defender's CURRENT (pre-pulse) stockpile, excess wasted").
+    // This is the value displayed as Damage received.
+    local applied_per_target = {};   // target_iid -> applied damage
+    foreach (tgt_iid, raw_dmg in pending) {
+        applied_per_target[tgt_iid] <- this.CapDamageAgainstStockpile(tgt_iid, raw_dmg);
+    }
+
+    // Attribute the CAPPED damage back to each attacker proportional
+    // to its share of the raw damage on each target. Then snapshot
+    // dealt + received per Outpost for SyncDamageText.
+    local applied_dealt = {};
+    foreach (row in fire_log) {
+        local tgt = row.tgt;
+        local cap = (tgt in applied_per_target) ? applied_per_target[tgt] : 0;
+        local raw = pending[tgt];
+        local share = (raw > 0) ? (row.dmg * cap) / raw : 0;
+        local prior = (row.atk_id in applied_dealt) ? applied_dealt[row.atk_id] : 0;
+        applied_dealt[row.atk_id] <- prior + share;
+    }
+
+    // Reset EVERY known Outpost's counters to 0 then fill in this
+    // month's actuals. Resetting all known ids (not just outposts.list)
+    // covers Outposts removed from the live set since last month.
+    foreach (iid, _ in this.outpost_dmg_dealt_lm) {
+        this.outpost_dmg_dealt_lm[iid] = 0;
+    }
+    foreach (iid, _ in this.outpost_dmg_received_lm) {
+        this.outpost_dmg_received_lm[iid] = 0;
+    }
+    foreach (op in outposts.list) {
+        this.outpost_dmg_dealt_lm[op.id]    <- (op.id in applied_dealt)
+                                                  ? applied_dealt[op.id] : 0;
+        this.outpost_dmg_received_lm[op.id] <- (op.id in applied_per_target)
+                                                  ? applied_per_target[op.id] : 0;
     }
 
     // Apply phase — §S2-3a signal-based drain.
@@ -3694,6 +4035,41 @@ function MainGS::BuildLabelText(industry_id) {
 
 // Assign labels to new Outposts, place/update label signs, and
 // clean up vanished Outposts.
+// Stage 2.0 — push per-Outpost damage dealt + received into the
+// industry-window text via GSIndustry.SetText. Runs once per month
+// from ProcessMonthEnd. Empty SetText when both values are 0 to keep
+// the display clean during quiet months.
+function MainGS::SyncDamageText(outposts) {
+    foreach (op in outposts.list) {
+        if (!GSIndustry.IsValidIndustry(op.id)) continue;
+        local dealt = (op.id in this.outpost_dmg_dealt_lm)
+                          ? this.outpost_dmg_dealt_lm[op.id] : 0;
+        local recv  = (op.id in this.outpost_dmg_received_lm)
+                          ? this.outpost_dmg_received_lm[op.id] : 0;
+        // 2026-06-10 user design call: always show the line, even
+        // when both values are 0. Reassures the player that the
+        // counter is genuinely zero, not missing. Dispatch through
+        // _PushDamageText so tests can subclass + capture the values
+        // pushed to the industry view (GSIndustry has no GetText
+        // readback API).
+        this._PushDamageText(op.id, dealt, recv);
+    }
+}
+
+function MainGS::CapDamageAgainstStockpile(tgt_iid, raw_dmg) {
+    local pre = GSIndustry.IsValidIndustry(tgt_iid)
+                    ? GSIndustry.GetStockpiledCargo(tgt_iid, this.defense_cargo)
+                    : 0;
+    if (pre < 0) pre = 0;
+    return (raw_dmg < pre) ? raw_dmg : pre;
+}
+
+function MainGS::_PushDamageText(iid, dealt, recv) {
+    // GSText with STR_xxx + {} renders the line break (RawText would
+    // map \n to '?' via script_text.cpp:67).
+    GSIndustry.SetText(iid, GSText(GSText.STR_OUTPOST_DAMAGE, dealt, recv));
+}
+
 function MainGS::SyncLabels(outposts) {
     local labeled_new   = 0;
     local signs_placed  = 0;
@@ -4058,9 +4434,16 @@ function MainGS::IsValidBoundaryMarker(tile, marker) {
 // ownership.
 function MainGS::RemoveBoundaryMarker(tile, marker) {
     if (this.boundary_use_objects) {
-        GSTile.DemolishTile(tile);
+        local ok = GSTile.DemolishTile(tile);
+        if (!ok && Config.verbose_logging) {
+            GSLog.Warning("[border] DemolishTile(" + tile + ") refused — " +
+                          GSError.GetLastErrorString() +
+                          " (marker stays on map; GS state cleared anyway)");
+        }
+        return ok;
     } else {
-        if (GSSign.IsValidSign(marker)) GSSign.RemoveSign(marker);
+        if (GSSign.IsValidSign(marker)) return GSSign.RemoveSign(marker);
+        return false;
     }
 }
 
@@ -4096,6 +4479,44 @@ function MainGS::ComputeBoundaryTiles(claim) {
     return boundary;
 }
 
+// Stage 2.0 — per-owner boundary. For each owned tile, check 4
+// cardinal neighbours. If ANY neighbour has a different owner
+// (neutral or foreign company), the tile is on that owner's
+// boundary. Interior tiles (all 4 cardinal neighbours share the
+// tile's owner) get no marker.
+//
+// Returns {tile -> owner_company} suitable for ApplyBoundaryByOwner.
+//
+// off-map neighbour counts as foreign so map-edge tiles keep their
+// border markers.
+function MainGS::ComputeBoundaryByOwner(ownership) {
+    local map_x = GSMap.GetMapSizeX();
+    local map_y = GSMap.GetMapSizeY();
+    local out = {};
+    local n_offsets = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    foreach (t, owner in ownership) {
+        local x = GSMap.GetTileX(t);
+        local y = GSMap.GetTileY(t);
+        local is_boundary = false;
+        foreach (off in n_offsets) {
+            local nx = x + off[0];
+            local ny = y + off[1];
+            if (nx < 0 || ny < 0 || nx >= map_x || ny >= map_y) {
+                is_boundary = true;
+                break;
+            }
+            local nt = GSMap.GetTileIndex(nx, ny);
+            local n_owner = (nt in ownership) ? ownership[nt] : -1;
+            if (n_owner != owner) {
+                is_boundary = true;
+                break;
+            }
+        }
+        if (is_boundary) out[t] <- owner;
+    }
+    return out;
+}
+
 // Sync the on-map boundary-sign set to a freshly computed boundary.
 //   - Tiles already in boundary_signs but no longer in the boundary
 //     get scheduled for removal with a random 1..N week TTL.
@@ -4105,6 +4526,109 @@ function MainGS::ComputeBoundaryTiles(claim) {
 //     immediately, prefixed with the company's colour SCC code.
 //   - If the company's primary livery colour has changed since the
 //     last monthly tick, every existing sign is re-stamped.
+// Stage 2.0 multi-company variant — apply boundary markers using
+// per-tile owner so each tile's marker is placed in the territory's
+// owning company's primary livery colour. Builds on ApplyBoundary
+// (which assumes a single owner) by splitting the placement pass
+// across all distinct owners and using a single combined removal
+// pass for tiles no longer on any boundary.
+//
+// tile_to_owner is {tile -> company_id}. Tiles in this dict get
+// markers placed under the matching company's CompanyMode. Tiles
+// already on the boundary stay; tiles that were on the boundary but
+// are no longer (existing in boundary_signs but absent from
+// tile_to_owner) get scheduled for fade-out.
+function MainGS::ApplyBoundaryByOwner(tile_to_owner) {
+    if (tile_to_owner == null) tile_to_owner = {};
+
+    // Group new boundary tiles by owner.
+    local by_owner = {};
+    foreach (t, owner in tile_to_owner) {
+        if (!(owner in by_owner)) by_owner[owner] <- {};
+        by_owner[owner][t] <- true;
+    }
+    if (Config.verbose_logging) {
+        local parts = [];
+        foreach (owner, dict in by_owner) parts.append("co" + owner + "=" + dict.len());
+        GSLog.Info("[border] ApplyBoundaryByOwner: " + tile_to_owner.len() +
+                   " boundary tiles, by_owner: [" + _Join(parts, ", ") +
+                   "], existing markers=" + this.boundary_signs.len());
+    }
+
+    // Placement: per-company sub-boundary. ApplyBoundary handles the
+    // placement loop, marker tracking, and CompanyMode wrapping for
+    // a SINGLE owner; the removal pass inside it iterates
+    // boundary_signs and schedules anything NOT in this owner's
+    // boundary for removal. To avoid tearing down OTHER companies'
+    // markers we temporarily extend the boundary the inner call sees
+    // to the UNION of all new boundary tiles. That way only tiles
+    // truly absent from the new global boundary get scheduled.
+    local union_boundary = {};
+    foreach (t, _ in tile_to_owner) union_boundary[t] <- true;
+
+    // Inline placement loop (cannot reuse ApplyBoundary because its
+    // removal pass would tear down other companies' markers each
+    // iteration). Skip tiles already in boundary_signs UNLESS the
+    // previous owner differs — in which case re-stamp under the new
+    // owner's CompanyMode so the colour updates.
+    foreach (owner, sub_boundary in by_owner) {
+        foreach (t, _ in sub_boundary) {
+            local prev_owner = (t in this.boundary_signs_owner)
+                                   ? this.boundary_signs_owner[t] : -1;
+            if (t in this.boundary_signs && prev_owner == owner) {
+                // Same owner re-confirms — just cancel any pending fade.
+                if (t in this.pending_removal) delete this.pending_removal[t];
+                continue;
+            }
+            // Tile flipped owner. Demolish the OLD marker under the
+            // OLD owner's CompanyMode (OBJ_FLAG_IRREMOVABLE on the
+            // border_flag object requires owner-match to succeed)
+            // then re-place under the NEW owner's CompanyMode so the
+            // 2CC tint matches the new territory's company colour.
+            if (t in this.boundary_signs) {
+                local old_m = this.boundary_signs[t];
+                {
+                    local old_cm = GSCompanyMode(prev_owner);
+                    this.RemoveBoundaryMarker(t, old_m);
+                }
+                delete this.boundary_signs[t];
+            }
+            // Record owner up-front so subsequent removal sweeps use
+            // the correct CompanyMode even if PlaceBoundaryMarker
+            // fails for this tick.
+            this.boundary_signs_owner[t] <- owner;
+            local cm = GSCompanyMode(owner);
+            local m = this.PlaceBoundaryMarker(t);
+            if (m > 0) {
+                this.boundary_signs[t] <- m;
+            }
+        }
+    }
+
+    // After all per-owner placements, do a UNION-aware removal sweep.
+    // Re-derive removal candidates: anything in boundary_signs not in
+    // union_boundary.
+    local max_ttl = _max(1, Config.border_sign_decay_weeks_max);
+    local to_remove_now = [];
+    foreach (t, sid in this.boundary_signs) {
+        if (t in union_boundary) continue;
+        if (t in this.pending_removal) continue;
+        local ttl = GSBase.RandRange(max_ttl);
+        if (ttl == 0) to_remove_now.append(t);
+        else this.pending_removal[t] <- ttl;
+    }
+    foreach (t in to_remove_now) {
+        local m = this.boundary_signs[t];
+        local owner = (t in this.boundary_signs_owner)
+                          ? this.boundary_signs_owner[t]
+                          : this.human_company;
+        local cm = GSCompanyMode(owner);
+        this.RemoveBoundaryMarker(t, m);
+        delete this.boundary_signs[t];
+        if (t in this.boundary_signs_owner) delete this.boundary_signs_owner[t];
+    }
+}
+
 function MainGS::ApplyBoundary(boundary, owner_company) {
     local text = this.BorderSignText();
     local placed    = 0;
@@ -4141,6 +4665,7 @@ function MainGS::ApplyBoundary(boundary, owner_company) {
                 local m = this.PlaceBoundaryMarker(t);
                 if (m > 0) {
                     this.boundary_signs[t] <- m;
+                    this.boundary_signs_owner[t] <- owner_company;
                     placed++;
                 } else if (m == 0) {
                     skipped++;   // tile carries player infra; intentional skip
@@ -4279,12 +4804,16 @@ function MainGS::ApplyBorderDecay() {
             this.pending_removal[t] = new_ttl;
         }
     }
-    local cm = GSCompanyMode(this.human_company);
     foreach (t in to_finish) {
         if (t in this.boundary_signs) {
             local m = this.boundary_signs[t];
+            local owner = (t in this.boundary_signs_owner)
+                              ? this.boundary_signs_owner[t]
+                              : this.human_company;
+            local cm = GSCompanyMode(owner);
             this.RemoveBoundaryMarker(t, m);
             delete this.boundary_signs[t];
+            if (t in this.boundary_signs_owner) delete this.boundary_signs_owner[t];
             removed++;
         }
         delete this.pending_removal[t];
@@ -4390,6 +4919,11 @@ function MainGS::ProcessMonthEnd() {
         this.RunPulsePipeline(outposts);
         this.RecomputeOutpostRadii(outposts, in_grace);
     }
+    // Push the per-Outpost damage book into the industry view text
+    // every month (in or out of grace). In grace the damage values
+    // stay at 0, so the readout shows "0 / 0" instead of being
+    // missing — clearer for the player.
+    this.SyncDamageText(outposts);
 
     this.LogOutpostInventory(outposts, in_grace);
     this.SyncLabels(outposts);
@@ -4403,8 +4937,6 @@ function MainGS::ProcessMonthEnd() {
     GSLog.Info("");
     local claim    = this.BuildClaimMatrix(outposts);
     this.claim_matrix = claim;   // for the HQ-relocation territory rule
-    local boundary = this.ComputeBoundaryTiles(claim);
-    this.ApplyBoundary(boundary, this.human_company);
 
     // Stage 2.0 §S2-4 steps 5-6 — per-company claim view + M2 sticky
     // ownership transitions. Distinct from the legacy single-bool
@@ -4413,7 +4945,29 @@ function MainGS::ProcessMonthEnd() {
     // record consumed by OutpostOwner() on the next month's pulses
     // and by future foreign-infra sweep code in Stage 2.3.
     local per_tile = this.BuildPerCompanyClaims(outposts);
-    this.ownership_matrix = this.ApplyM2Transitions(per_tile, this.ownership_matrix);
+    // Active owners = companies with at least one Outpost on the
+    // map. Tiles owned by these companies remain owned even when
+    // their radius drops below the tile (sticky vs neutral).
+    // Stockpile is NOT a gate here: a zero-MATE Outpost still
+    // holds its territory. MATE=0 only disables OFFENCE (the
+    // alive gate in RunPulsePipeline + offensive_component gate in
+    // GatherOutposts) — not territory retention. Companies with
+    // zero Outposts (all destroyed) lose their tiles to neutral.
+    local active_owners = {};
+    foreach (op in outposts.list) {
+        local own = this.OutpostOwner(op.id);
+        if (own != -1) active_owners[own] <- true;
+    }
+    this.ownership_matrix = this.ApplyM2Transitions(per_tile, this.ownership_matrix,
+                                                    active_owners);
+
+    // Border markers — placed only when a tile abuts neutral OR
+    // foreign territory (per backlog #89). Interior tiles (all 4
+    // cardinal neighbours share the same owner) get no marker.
+    // Each marker is placed in its tile's OWNING company's livery
+    // colour via ApplyBoundaryByOwner.
+    local boundary_owners = this.ComputeBoundaryByOwner(this.ownership_matrix);
+    this.ApplyBoundaryByOwner(boundary_owners);
 
     // Stage 1.6 Phase 6 — HQ-in-enemy-territory loss check. Runs here,
     // AFTER the territory recompute, so it reads fresh borders. Stub at
@@ -4946,6 +5500,7 @@ function MainGS::Load(version, data) {
     this.company_label_counter          = {};
     this.outpost_warned                 = {};
     this.boundary_signs                 = {};
+    this.boundary_signs_owner           = {};
     this.pending_removal                = {};
     this.last_known_company_colour      = {};
     this.outpost_offense_component      = {};
@@ -4954,6 +5509,8 @@ function MainGS::Load(version, data) {
     this.outpost_mate_in                = {};
     this.outpost_owner                  = {};
     this.ownership_matrix               = {};
+    this.outpost_dmg_dealt_lm           = {};
+    this.outpost_dmg_received_lm        = {};
     // Training dummy state — persisted across save/load so the dummy
     // doesn't lose its identity (especially the rig_built guard).
     this.training_dummy_iid             = -1;

@@ -393,6 +393,34 @@ Config <- {
     training_dummy_enabled = true,
     training_dummy_owner   = 99,
 
+    // Stage 2.0 — dummy train size. The Outpost's NewGRF periodic
+    // drain (produce_outpost_periodic) consumes ~10 MATE per 256-tick
+    // fire, ~8 fires/month = ~80 MATE/month natural decay. To keep
+    // the dummy a stable target rather than a saturated one, the
+    // train should deliver slightly MORE than that: ~85-100/month.
+    //
+    // 2 MATE-refitted wagons + OF_FULL_LOAD lands roughly there
+    // depending on the railtype's wagon capacity. Bump up if the
+    // dummy's stockpile is observed retreating during a playtest;
+    // bump down if it stays saturated at 1000.
+    training_dummy_wagons  = 5,
+
+    // Stage 2.0 dev/playtest only — GS auto-pilots the human company
+    // at game start. Places a HQ in the player's starter corner, an
+    // Outpost ~30 tiles from the dummy's Outpost, a 5-platform
+    // station, a [TEST] All Supplies, and 3 trains (1 MATE-refit +
+    // 2 TRPS-refit) shuttling supply -> Outpost. Each train is
+    // loco + 6 cargo wagons. Lets the player skip rig construction
+    // and immediately observe combat mechanics.
+    //
+    // Disable for normal play.
+    autopilot_human        = true,
+    autopilot_distance     = 30,   // Chebyshev tiles from dummy Outpost
+    autopilot_wagons       = 13,   // wagons per train (+ 1 loco = 14 units)
+    autopilot_platforms    = 4,    // station platforms (parallel)
+    autopilot_platform_len = 7,    // platform length (tiles)
+    autopilot_trps_trains  = 3,    // # of TRPS-refit trains (MATE = 1)
+
     // Stage 2.0 — name of the bundled AI we look for to identify
     // the dummy's company slot. The AI sets its company name to
     // exactly this string in mod/ai/warworks_dummy/main.nut; the GS

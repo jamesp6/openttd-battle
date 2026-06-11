@@ -99,6 +99,35 @@ function RunTests(t) {
 
 	gs.outpost_type = gs.FindOutpostType();   // HandleIndustryOpen resolves this
 
+	// Stage 1.10 — HandleIndustryOpen has an HQ-first gate that
+	// refunds every player-funded industry while HasHQ(c) is false.
+	// Place a HQ anywhere (corner-radius is tested elsewhere) so
+	// this scenario can exercise its facility-cost contract without
+	// the gate intercepting every BuildIndustry call. Top up the
+	// company first so the engine HQ build fee doesn't fail.
+	GSCompany.ChangeBankBalance(c, 1000000,
+		GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
+	{
+		local cm = GSCompanyMode(c);
+		local mx = GSMap.GetMapSizeX(), my = GSMap.GetMapSizeY();
+		local placed = false;
+		for (local r = 1; r < 60 && !placed; r++) {
+			for (local dx = -r; dx <= r && !placed; dx++) {
+				for (local dy = -r; dy <= r && !placed; dy++) {
+					local adx = (dx < 0) ? -dx : dx;
+					local ady = (dy < 0) ? -dy : dy;
+					if (adx != r && ady != r) continue;
+					local x = mx / 4 + dx, y = my / 4 + dy;
+					if (x < 2 || y < 2) continue;
+					if (x >= mx - 1 || y >= my - 1) continue;
+					local tile = GSMap.GetTileIndex(x, y);
+					if (!GSMap.IsValidTile(tile)) continue;
+					if (GSCompany.BuildCompanyHQ(tile)) placed = true;
+				}
+			}
+		}
+	}
+
 	local mx = GSMap.GetMapSizeX(), my = GSMap.GetMapSizeY();
 
 	// Barracks in one region, Munitions Works in another (keep them apart).

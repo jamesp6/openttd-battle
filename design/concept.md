@@ -1637,6 +1637,72 @@ in any mode only if its Materiel stockpile is strictly > 0
 of stock OR destroyed) falls back to nearest-eligible for that
 month, per the §11:697 extension.
 
+**Damage application (S2-3a, mod-scope, LOCKED 2026-06-05).**
+`GSIndustry` has no setter for accepted-cargo waiting (Stage 1.10
+outcomes:32-45). To stay within mod scope, damage is applied via
+the Outpost NewGRF's production callback, signalled by GS through
+`GSIndustry.SetProductionLevel`. Outposts produce nothing in the
+single-cargo design, so `prod_level` is repurposed as a 124-value
+signalling lane.
+
+Encoding:
+
+```
+signal = 4 + min(124, ceil(D_total / DRAIN_QUANTUM))
+```
+
+- `D_total` = sum of all inbound pulse damages to this defender
+  this month (computed against pre-pulse stockpiles).
+- `DRAIN_QUANTUM = 9` MATE per `prod_level` step (config knob
+  `Config.drain_quantum_mate = 9`).
+- `signal` ∈ [4, 128] (engine's legal `prod_level` range per
+  Stage 1.9:79-92).
+- `signal = 4` means "no drain this month".
+- Max encodable damage = `124 × 9 = 1116` MATE per defender per
+  month — saturates above v1 stockpile cap (1000).
+- Quantum loss: damage rounds up to nearest 9 MATE. Acceptable.
+
+Application protocol, atomic per monthly tick:
+
+1. GS sums all inbound damages per defender against PRE-pulse
+   stockpiles (preserves §S2-4 simultaneity).
+2. For each defender with damage > 0: `SetProductionLevel(iid, signal)`.
+3. GS sleeps `Config.drain_sleep_ticks = 300` ticks. NewGRF
+   production callback cadence is ~256 ticks vanilla, so ≥ 1
+   callback fires per defender during this window.
+4. For each defender that had damage this month:
+   `SetProductionLevel(iid, 4)` resets the signal back to the
+   no-drain baseline.
+
+Outpost NewGRF production callback (idempotent within a signal
+cycle, using a 1-byte persistent variable `last_drain_signal`,
+default 0):
+
+```
+on production_callback:
+  cur = prod_level
+  if cur == 4 OR cur == last_drain_signal:
+    last_drain_signal = cur
+    return                                   # no drain
+  drain = (cur - 4) * DRAIN_QUANTUM
+  subtract_input(MATE) = min(drain, accepted_MATE_waiting)
+  last_drain_signal = cur
+```
+
+- Multiple callbacks during the same signal transient drain only
+  once (idempotent guard).
+- `subtract_input` is engine-floored at 0, so stockpile clamp
+  needs no GS-side handling.
+- The next monthly drain's signal differs from the prior month's
+  reset value (4), so the comparison always triggers a fresh
+  drain on a new month's signal even when consecutive months
+  encode the same damage.
+
+NewGRF impact: the Outpost industry definition in
+`mod/newgrf/warworks.nml` requires the production callback above.
+This is the only NewGRF change required by Stage 2 combat
+mechanics. No engine work.
+
 **Sanity at v1 stockpile cap 1000:**
 - T=200, d=5: `min(400, 100) = 100`.
 - T=200, d=20: `min(100, 100) = 100` (break-even).
@@ -1651,24 +1717,31 @@ only when forced by cluster geometry.
 
 #### S2-4. Monthly sequence of operations
 
-1. Sum Troops delivered to each Outpost during this month.
+1. Sum MATE delivered to each Outpost during this month (read
+   via `GSCargoMonitor.GetIndustryDeliveryAmount`).
 2. Compute all pulses using pre-pulse stockpiles for eligibility
    AND targeting AND distance, against last-month's resolved
    ownership matrix.
-3. Apply all pulse damages **simultaneously**; clamp each
-   defender's stockpile at 0 after summing inbound damages.
+3. Apply all pulse damages **simultaneously** via the §S2-3a
+   drain mechanism: GS sums incoming damage per defender (against
+   pre-pulse stockpiles), encodes the total as a `prod_level`
+   signal, calls `SetProductionLevel(iid, signal)`, sleeps
+   `Config.drain_sleep_ticks = 300` so the Outpost NewGRF
+   production callback fires and applies `subtract_input(MATE)`,
+   then resets each affected defender to `SetProductionLevel(iid, 4)`.
+   Stockpile floor at 0 is engine-enforced by `subtract_input`.
 4. Recompute every Outpost's radius from its updated stockpile,
-   this month's Troops, and altitude per the §11 formula
-   (unchanged by this lock-set).
+   this month's MATE, and altitude per the §11 formula (unchanged
+   by this lock-set; reads stockpile post-drain).
 5. Build the per-tile claim matrix from the new radii.
 6. Apply the S2-2 transition rules to update the ownership
    matrix.
 7. Run the S2-5 foreign-infrastructure sweep.
 
 Pulse damage and territorial effect both surface IN the same
-month (no one-month lag). Simultaneous resolution in step 3
-avoids first-mover advantage when two Outposts fire at each
-other.
+month (no one-month lag). Simultaneous resolution in step 3 — GS
+sums all damages BEFORE writing any `prod_level` signal — avoids
+first-mover advantage when two Outposts fire at each other.
 
 #### S2-5. Foreign-infrastructure sweep
 
@@ -1841,8 +1914,15 @@ constraint at top of section):
   refused on industry tiles; `SetProductionLevel(0)` outside
   legal range.)
 - HQ 2×2 tiles undemolishable by GS — engine refuses.
-- No GS API to push cargo into an industry's stockpile (no
-  Materiel-seed primitive).
+- No GS API to push cargo INTO an industry's stockpile (no
+  Materiel-seed primitive). **There is also no GS setter to
+  WRITE/SUBTRACT industry stockpile** — `GSIndustry` exposes
+  `GetStockpiledCargo` (read) but no setter. The combat-damage
+  drain mechanism in §S2-3a works around this for the Outpost
+  specifically by routing damage through the NewGRF production
+  callback via `SetProductionLevel` signalling. The general
+  constraint stays — no GS-side write of any other industry's
+  cargo waiting.
 - No GS event for "rail built / road built / station built /
   terraform performed" — no event-driven foreign-build intercept;
   the monthly sweep is the only enforcement opportunity.

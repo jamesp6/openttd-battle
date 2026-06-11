@@ -63,12 +63,17 @@ function RunTests(t) {
 	if (gs.human_company == -1) return;
 	local c = gs.human_company;
 
-	local cx = GSMap.GetMapSizeX() / 2;
-	local cy = GSMap.GetMapSizeY() / 2;
+	// Stage 1.10: PollHQRelocation's first-sight branch enforces the
+	// corner-radius rule. Place the starter HQ within
+	// Config.hq_corner_max_distance of a real CornerAnchors() anchor
+	// so the baseline poll accepts it instead of demolishing.
+	local anchor = gs.CornerAnchors()[0];
+	local cx = GSMap.GetTileX(anchor);
+	local cy = GSMap.GetTileY(anchor);
 
 	// Build the starter HQ at the first spot BuildCompanyHQ accepts.
 	local A = -1;
-	for (local minr = 3; minr < 70 && A == -1; minr += 2) {
+	for (local minr = 1; minr < 60 && A == -1; minr += 2) {
 		local cand = _find_hq_spot(cx, cy, minr, GSMap.TILE_INVALID);
 		if (cand == GSMap.TILE_INVALID) break;
 		local ok;
@@ -79,12 +84,30 @@ function RunTests(t) {
 	t.AssertTrue(A != -1, "starter HQ placed at tile " + A);
 	if (A == -1) return;
 
-	local B = _find_hq_spot(cx, cy, 12, A);
+	// Relocation target — anywhere on the map, well clear of A. In
+	// grace period (which this scenario is, just-registered company)
+	// the Stage 1.6 territory rule allows any neutral tile, so the
+	// map-centre region is fine.
+	local mcx = GSMap.GetMapSizeX() / 2;
+	local mcy = GSMap.GetMapSizeY() / 2;
+	local B = _find_hq_spot(mcx, mcy, 6, A);
 	t.Case("target_spot_found");
 	t.AssertTrue(B != -1, "target tile B found: " + B);
 	if (B == -1) return;
 
 	gs.PollHQRelocation();                              // baseline A
+	// Stage 1.10 Option 1: detect-move forks on hq_reward_paid. The
+	// Stage 1.6 snap-back + construction-site path only runs when
+	// reward IS paid. Force-pay so this scenario exercises the
+	// original Stage 1.6 flow regardless of the spiral-found A's
+	// distance to the nearest corner.
+	gs.PayHQPlacementReward(c);
+	// Top up to cover engine relocation fee + construction-site
+	// spawn fee. Stage 1.10 lowered starting cash to £10k; the
+	// engine HQ relocate cost can exceed that and the BuildCompanyHQ
+	// call would silently refuse.
+	GSCompany.ChangeBankBalance(c, 10000000,
+		GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
 	{ local cm = GSCompanyMode(c); GSCompany.BuildCompanyHQ(B); }   // simulate native relocate
 	// Stage 1.8: BuildCompanyHQ enqueues a DoCommand that needs a
 	// tick to execute. Without this Sleep the next GetCompanyHQ

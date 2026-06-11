@@ -39,12 +39,12 @@ function RunTests(t) {
 	t.AssertEq(r2[_at(50, 50)], 4,
 		"single claimant 4 wins on neutral tile");
 
-	// --- owned X + 0 claimants -> X (sticky) ------------------------
-	t.Case("sticky_owned_no_claim");
+	// --- owned X + 0 claimants -> neutral (2026-06-06 sticky removed)
+	t.Case("no_claim_reverts_to_neutral");
 	local prev = { [_at(60, 60)] = 7 };
 	local r3 = gs.ApplyM2Transitions({}, prev);
-	t.AssertEq(r3[_at(60, 60)], 7,
-		"owned tile with 0 new claimants stays owned by X (sticky)");
+	t.AssertTrue(!(_at(60, 60) in r3),
+		"owned tile with 0 new claimants -> neutral (no entry in output)");
 
 	// --- owned X + 1 (any Y) -> Y -----------------------------------
 	t.Case("transfer_owned_to_new_claimant");
@@ -87,6 +87,40 @@ function RunTests(t) {
 	}
 	t.AssertTrue(all_valid, "winner is always one of the listed claimants");
 
+	// --- prev_owner wins tie when among claimants (sticky priority) ---
+	// 2026-06-06 design call: if previous owner is one of this month's
+	// claimants, they keep the tile (no RNG roll). RNG only fires when
+	// prev was neutral or prev is NOT among current claimants.
+	t.Case("prev_in_claim_wins");
+	local prev_tile = _at(95, 95);
+	local r_sticky = gs.ApplyM2Transitions(
+		{ [prev_tile] = [3, 8] }, { [prev_tile] = 3 });
+	t.AssertEq(r_sticky[prev_tile], 3,
+		"prev owner 3 wins tie when also claiming");
+
+	t.Case("prev_in_claim_wins_run");
+	// Repeat to confirm no RNG flipping over runs.
+	local prev_steady = true;
+	for (local i = 0; i < 10; i++) {
+		local r = gs.ApplyM2Transitions(
+			{ [prev_tile] = [3, 8] }, { [prev_tile] = 3 });
+		if (r[prev_tile] != 3) { prev_steady = false; break; }
+	}
+	t.AssertTrue(prev_steady, "prev owner deterministic across 10 trials");
+
+	t.Case("prev_not_in_claim_uses_rng");
+	// prev=5, claimants=[3, 8] — 5 not in claim → RandRange roll.
+	local saw3 = false, saw8 = false;
+	for (local i = 0; i < 20; i++) {
+		local r = gs.ApplyM2Transitions(
+			{ [prev_tile] = [3, 8] }, { [prev_tile] = 5 });
+		if (r[prev_tile] == 3) saw3 = true;
+		if (r[prev_tile] == 8) saw8 = true;
+		if (saw3 && saw8) break;
+	}
+	t.AssertTrue(saw3 && saw8,
+		"prev (5) not in claimants -> RNG still picks across [3,8]");
+
 	// --- BuildPerCompanyClaims: one Outpost contributes its square --
 	// Use OutpostOwner override path: skip the live ownership_matrix
 	// derivation by pre-populating outpost_owner.
@@ -120,20 +154,20 @@ function RunTests(t) {
 	// Month 1: company 4 claims tile.
 	// Month 2: company 4's Outpost has 0 radius (destroyed); tile must
 	// STAY owned by 4 (no other claimants).
-	t.Case("sticky_across_months");
+	t.Case("no_sticky_month1_claimed");
 	local m1 = gs.ApplyM2Transitions({ [_at(200, 200)] = [4] }, {});
 	t.AssertEq(m1[_at(200, 200)], 4, "month 1: 4 takes the tile");
-	t.Case("sticky_month_2_holds");
+	t.Case("no_sticky_month2_reverts");
 	local m2 = gs.ApplyM2Transitions({}, m1);
-	t.AssertEq(m2[_at(200, 200)], 4,
-		"month 2: 0 claimants -> tile STAYS with 4 (M2 sticky)");
-	t.Case("sticky_month_3_holds");
+	t.AssertTrue(!(_at(200, 200) in m2),
+		"month 2: 0 claimants -> tile reverts to neutral (no sticky)");
+	t.Case("no_sticky_month3_still_neutral");
 	local m3 = gs.ApplyM2Transitions({}, m2);
-	t.AssertEq(m3[_at(200, 200)], 4,
-		"month 3: still held by 4");
+	t.AssertTrue(!(_at(200, 200) in m3),
+		"month 3: stays neutral");
 	// Month 4: enemy 7 finally reaches in.
-	t.Case("sticky_yields_to_new_claimant");
+	t.Case("new_claim_takes_neutral");
 	local m4 = gs.ApplyM2Transitions({ [_at(200, 200)] = [7] }, m3);
 	t.AssertEq(m4[_at(200, 200)], 7,
-		"month 4: enemy 7 claims -> tile flips to 7");
+		"month 4: enemy 7 claims neutral tile -> 7");
 }

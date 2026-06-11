@@ -65,10 +65,14 @@ function RunTests(t) {
 	t.Case("not_in_grace_when_old");
 	t.AssertTrue(!gs.InGracePeriod(c), "founding older than grace is out of grace");
 
-	// Build a starter HQ at A.
-	local cx = GSMap.GetMapSizeX() / 2, cy = GSMap.GetMapSizeY() / 2;
+	// Stage 1.10: PollHQRelocation's first-sight branch enforces the
+	// corner-radius rule. Place starter HQ near a real corner anchor
+	// so the baseline poll accepts it. The Stage 1.6 territory rule
+	// being tested only kicks in on RELOCATION, post-grace.
+	local anchor = gs.CornerAnchors()[0];
+	local cx = GSMap.GetTileX(anchor), cy = GSMap.GetTileY(anchor);
 	local A = -1;
-	for (local minr = 3; minr < 70 && A == -1; minr += 2) {
+	for (local minr = 1; minr < 60 && A == -1; minr += 2) {
 		local cand = _find_hq_spot(cx, cy, minr, GSMap.TILE_INVALID);
 		if (cand == GSMap.TILE_INVALID) break;
 		local ok; { local cm = GSCompanyMode(c); ok = GSCompany.BuildCompanyHQ(cand); }
@@ -78,17 +82,33 @@ function RunTests(t) {
 	t.AssertTrue(A != -1, "starter HQ at " + A);
 	if (A == -1) return;
 
-	local B = _find_hq_spot(cx, cy, 12, A);
+	// Relocation target — map centre, out of A's region. Stage 1.6
+	// territory rule rejects this post-grace (no claim_matrix
+	// coverage), which is exactly the contract this test verifies.
+	local mcx = GSMap.GetMapSizeX() / 2, mcy = GSMap.GetMapSizeY() / 2;
+	local B = _find_hq_spot(mcx, mcy, 6, A);
 	t.Case("target_found");
 	t.AssertTrue(B != -1, "target B at " + B);
 	if (B == -1) return;
 
 	gs.PollHQRelocation();   // baseline A
+	// Stage 1.10 Option 1: detect-move forks on hq_reward_paid. The
+	// territory rule lives in BeginRelocation, which is only invoked
+	// from the post-reward branch. Force-pay so the rest of this
+	// scenario exercises the original Stage 1.6 BeginRelocation path.
+	gs.PayHQPlacementReward(c);
+	// Stage 1.10 lowered starting cash to £10k; the engine HQ
+	// relocate cost can exceed that. Top up so BuildCompanyHQ(B)
+	// below doesn't silently refuse on insufficient funds.
+	GSCompany.ChangeBankBalance(c, 10000000,
+		GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
 
 	// --- post-grace, OUTSIDE own territory → rejected ---------------------
 	gs.claim_matrix = {};    // own territory contains nothing
 	{ local cm = GSCompanyMode(c); GSCompany.BuildCompanyHQ(B); }   // simulate native relocate
+	GSController.Sleep(2);   // BuildCompanyHQ is a DoCommand; let it land
 	gs.PollHQRelocation();   // snap-back + BeginRelocation (should reject)
+	GSController.Sleep(2);   // let snap-back BuildCompanyHQ(A) land too
 
 	t.Case("post_grace_outside_rejected");
 	t.AssertTrue(!(c in gs.hq_relocation),
@@ -101,6 +121,9 @@ function RunTests(t) {
 	gs.claim_matrix = {};
 	gs.claim_matrix[B] <- true;   // B is now own territory
 	{ local cm = GSCompanyMode(c); GSCompany.BuildCompanyHQ(B); }   // simulate native relocate again
+	// BuildCompanyHQ is a DoCommand — needs a tick to land so the
+	// next GetCompanyHQ read reflects the move (mirrors s1.6_hq_relocation).
+	GSController.Sleep(2);
 	gs.PollHQRelocation();        // snap-back + BeginRelocation (should accept)
 
 	t.Case("post_grace_inside_accepted");

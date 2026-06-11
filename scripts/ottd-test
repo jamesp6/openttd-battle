@@ -78,6 +78,15 @@ run_one() {
 	if [ -d "$REPO/mod/gs" ]; then
 		cp "$REPO/mod/gs/main.nut"   "$gsdir/modgs.nut"
 		cp "$REPO/mod/gs/config.nut" "$gsdir/config.nut"
+		# Stage 1.10 (2026-06-04) — GS lang files. Welcome briefing
+		# popup uses GSText(GSText.STR_WARWORKS_BRIEFING, ...) which
+		# requires lang/<language>.txt in the GS package so OpenTTD
+		# can resolve the STR_xxx code. Without this, the GS throws
+		# "the index 'STR_WARWORKS_BRIEFING' does not exist".
+		if [ -d "$REPO/mod/gs/lang" ]; then
+			mkdir -p "$gsdir/lang"
+			cp "$REPO/mod/gs/lang/"*.txt "$gsdir/lang/" 2>/dev/null || true
+		fi
 	fi
 
 	# Scenarios marked `@requires-grf` need the Warworks NewGRF loaded so
@@ -135,6 +144,18 @@ run_one() {
 		landscape = temperate
 		map_x = $MAP
 		map_y = $MAP
+		# Stage 1.10 (2026-06-03) - pin the world for reproducible
+		# tests. generation_seed makes terrain identical run-to-run.
+		# tgen_smoothness=0 + variety=0 = very flat / very uniform
+		# so corner anchors are reliably buildable. Leave the engine
+		# water rim alone (the previous water_borders=0 attempt
+		# regressed s1.6_hq_multicompany).
+		# Seed picked empirically: 1 finds buildable 2x2 within
+		# 10 tiles of at least one of the four corners. Re-tune if
+		# the test starts flaking after engine/genworld changes.
+		generation_seed = 1
+		tgen_smoothness = 0
+		variety = 0
 
 		[ai_players]
 		none =

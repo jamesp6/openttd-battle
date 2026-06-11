@@ -62,12 +62,19 @@ function RunTests(t) {
 	foreach (cid, _ in gs.company_founding) ids.append(cid);
 	local c0 = ids[0], c1 = ids[1];
 
-	// Two HQs in well-separated regions, plus a target near each.
-	local mx = GSMap.GetMapSizeX(), my = GSMap.GetMapSizeY();
-	local A0 = _find_hq_spot(mx / 4,       my / 4,       3,  GSMap.TILE_INVALID);
-	local B0 = _find_hq_spot(mx / 4,       my / 4,       14, A0);
-	local A1 = _find_hq_spot((mx * 3) / 4, (my * 3) / 4, 3,  GSMap.TILE_INVALID);
-	local B1 = _find_hq_spot((mx * 3) / 4, (my * 3) / 4, 14, A1);
+	// Stage 1.10: PollHQRelocation's first-sight branch enforces the
+	// corner-radius rule. Anchor each company's starter HQ to an
+	// opposite corner (CornerAnchors()[0] vs [3]) so both baseline
+	// polls accept. Relocation targets stay near the same region —
+	// in grace any neutral tile works under the Stage 1.6 rule.
+	local cnr0 = gs.CornerAnchors()[0];
+	local cnr1 = gs.CornerAnchors()[3];
+	local c0x = GSMap.GetTileX(cnr0), c0y = GSMap.GetTileY(cnr0);
+	local c1x = GSMap.GetTileX(cnr1), c1y = GSMap.GetTileY(cnr1);
+	local A0 = _find_hq_spot(c0x, c0y, 1,  GSMap.TILE_INVALID);
+	local B0 = _find_hq_spot(c0x, c0y, 14, A0);
+	local A1 = _find_hq_spot(c1x, c1y, 1,  GSMap.TILE_INVALID);
+	local B1 = _find_hq_spot(c1x, c1y, 14, A1);
 
 	t.Case("spots_found");
 	t.AssertTrue(A0 != GSMap.TILE_INVALID && B0 != GSMap.TILE_INVALID &&
@@ -83,6 +90,12 @@ function RunTests(t) {
 	GSController.Sleep(2);
 
 	gs.PollHQRelocation();   // baseline both
+	// Stage 1.10 Option 1: detect-move forks on hq_reward_paid. The
+	// Stage 1.6 snap-back + construction-site path only runs when
+	// reward IS paid. Force-pay both companies so the relocate step
+	// below exercises the original two-company Stage 1.6 path.
+	gs.PayHQPlacementReward(c0);
+	gs.PayHQPlacementReward(c1);
 	t.Case("both_baselined");
 	t.AssertTrue((c0 in gs.hq_current_tile) && (c1 in gs.hq_current_tile),
 		"both companies baselined");
