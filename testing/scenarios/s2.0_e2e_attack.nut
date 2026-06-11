@@ -105,6 +105,11 @@ function RunTests(t) {
 	gs.ownership_matrix          = {};
 	gs.outpost_offense_component = {};
 	gs.outpost_troops_last_month = {};
+	// Stage 2.0 damage-display fields — read by RunPulsePipeline.
+	// Scenario IS the GS for this run, so Start()'s null-guards never
+	// fire. Mirror s2.0_damage_display_e2e.nut's init pattern.
+	gs.outpost_dmg_dealt_lm      = {};
+	gs.outpost_dmg_received_lm   = {};
 	gs.defense_cargo             = mate;
 	gs.offense_cargo             = -1;
 	gs.outpost_type              = op_type;
