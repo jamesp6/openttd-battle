@@ -1,4 +1,4 @@
-/*
+﻿/*
  * config.nut — Stage 1 tunables for the Battle mod GS.
  *
  * Edit values in this file. If running from a loose folder (the
@@ -30,13 +30,60 @@ Config <- {
     // Player economy
     // ---------------------------------------------------------------
 
-    // One-off cash bonus granted to the human company at game start
-    // (on ET_COMPANY_NEW). Default OpenTTD start is ~£100,000 with
-    // the standard loan; 100_000_000 = £100M. Stage 1.2 raised this
-    // from £10M because the new Materiel Plant + longer
-    // supply chains under continuous radius eat budget faster than
-    // the Stage 1.0/1.1 fixed-radius prototype.
-    starter_cash_bonus = 100000000,
+    // Stage 1.10 (revised 2026-06-03, Option 1) — pre-HQ cash is
+    // intentionally minimal: enough to cover the engine's HQ build
+    // fee plus a small buffer for retries, too small to fund any
+    // meaningful infrastructure or industry. The real budget unlocks
+    // when the player places their HQ inside the corner radius —
+    // see `hq_placement_reward` below.
+    //
+    // Pre-HQ industry funding is GS-refunded (HandleIndustryOpen
+    // gate); pre-HQ relocation fees are also refunded by the GS
+    // until the HQ-corner-validity check passes, so a misplaced
+    // HQ doesn't self-bankrupt the player.
+    starting_cash = 10000,
+
+    // Stage 1.10 — borrowing ceiling, in pounds. Written into the
+    // engine's `difficulty.max_loan` setting at GS start. 0 disables
+    // loans entirely (current model). Note: starting_cash +
+    // max_loan_amount is the player's total opening spend capacity.
+    max_loan_amount = 0,
+
+    // Stage 1.10 — one-shot reward credited to the company the first
+    // time the GS sees a HQ inside the corner radius
+    // (PollHQRelocationFor). Replaces the previous "set balance to
+    // £1M up front" approach: now the player has to place their HQ
+    // CORRECTLY to unlock the real budget. Idempotent via
+    // hq_reward_paid flag.
+    hq_placement_reward = 500000,
+
+    // RETIRED (Stage 1.10 L6) — kept defined at 0 so old save data
+    // that still references `bonus_pending` does not blow up. The
+    // RegisterCompany hook no longer reads this; the £1M target is
+    // ApplyStartingFinances above. Delete after a couple of stages
+    // if no straggler save files reference it.
+    starter_cash_bonus = 0,
+
+    // Stage 1.10 L2 — Chebyshev-tile radius around the nearest map
+    // corner within which the HQ must be placed. The GS validates on
+    // first HQ sighting and on every relocation; an invalid target is
+    // snapped to the nearest corner-area land tile via
+    // BuildCompanyHQ + a news entry.
+    hq_corner_max_distance = 10,
+
+    // Stage 1.10 — match length in in-game months, used to compute the
+    // "victory decided on the first day of year ####" wording in the
+    // welcome briefing. Concept §11 "(c) Time limit fallback" sets the
+    // baseline at 30 months. The actual end-of-match enforcement still
+    // lives in CheckVictory / time-limit logic (Stage 2+); this knob
+    // is currently only consumed by the briefing text builder.
+    match_months = 30,
+
+    // Stage 1.10 — number of Outposts each company funds for free.
+    // The cost charged at industry-open is refunded for the first N.
+    // After the count exceeds N, the player pays `outpost_build_cost_
+    // production` each time. Pairs with the welcome briefing rule #2.
+    outpost_free_count = 5,
 
     // ---------------------------------------------------------------
     // Post-gen starter setup (Stage 1.5 Phase 5)
@@ -105,14 +152,16 @@ Config <- {
     //     "production" — charge outpost_build_cost_production (£100k).
     //     "testing"    — charge nothing. Used during 1.x feature work.
     //
-    // STAGE 1.5 AUDIT GATE: this MUST be flipped to "production" before
-    // any competitive match. Stage 1.5 Phase 8 verifies it. The flip
-    // needs no recompile — edit this value and restart OpenTTD.
-    outpost_cost_mode = "testing",
+    // STAGE 1.5 AUDIT GATE: flipped to "production" by Stage 1.10
+    // (2026-06-01) as part of the £50k starter + £1M HQ-reward +
+    // £500k Outpost economy. Stage 1.5 Phase 8 verification stands.
+    outpost_cost_mode = "production",
 
-    // Production-mode Outpost build cost, in pounds. Concept §11 v1
-    // baseline = £100,000. Demolition refund is floor(0.5 * this).
-    outpost_build_cost_production = 100000,
+    // Production-mode Outpost build cost, in pounds. Bumped 2026-06-01
+    // from £100,000 to £500,000 to match the Stage 1.10 economy
+    // (post-HQ-reward budget = £1.05M; first 5 Outposts free; further
+    // ones cost £500k each). Demolition refund is floor(0.5 * this).
+    outpost_build_cost_production = 500000,
 
     // ---------------------------------------------------------------
     // Terraform rate-limit (Stage 1.3 Phase 3)
@@ -278,12 +327,13 @@ Config <- {
     // Victory
     // ---------------------------------------------------------------
 
-    // Fraction of buildable map tiles the player must claim (cover
-    // with stocked Outpost territory) to trigger Stage 1 victory.
-    // 0.5 = 50%. Stage 1 has only the human company so this is
-    // essentially "dominate half the map". Stage 2+ replaces this
-    // with a competitive condition.
-    victory_tile_ratio = 0.5,
+    // Fraction of buildable map tiles a company must claim (cover
+    // with stocked Outpost territory) to trigger sudden-death
+    // victory. 0.75 = 75% (raised 2026-06-02 from 0.5). The threshold
+    // is also rendered into the welcome briefing intro paragraph
+    // (BuildWelcomeBody) so the player always sees the live number.
+    // Stage 2+ keeps the same knob but evaluates per company.
+    victory_tile_ratio = 0.75,
 
     // ---------------------------------------------------------------
     // HQ relocation (Stage 1.6)

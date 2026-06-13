@@ -1,4 +1,4 @@
-/*
+﻿/*
  * info.nut — Game Script descriptor for the Battle mod companion GS.
  *
  * Stage 1: minimal skeleton that, on game start, scans for Outpost
@@ -7,13 +7,13 @@
  */
 
 class OutpostGS extends GSInfo {
-    function GetAuthor()      { return "openttd-battle"; }
-    function GetName()        { return "Warworks Battle GS (Stage 1.6)"; }
-    function GetShortName()   { return "OPGS"; }
-    function GetDescription() { return "Companion Game Script for the Battle mod. Stage 1.6: Materiel/Troops production chain, Outpost territory, raw-coverage corner setup, and HQ relocation (native-button trigger, snap-back, 18-month construction window)."; }
-    function GetVersion()     { return 7; }
+    function GetAuthor()      { return "YK7942"; }
+    function GetName()        { return "Warworks (V1.10)"; }
+    function GetShortName()   { return "YK74"; }
+    function GetDescription() { return "Warworks (V1.10) — single-player opening: mandatory HQ placement, HQ-sustained first Outpost (within 10 tiles), first-time briefing on HQ build, raw producers removed from the fund dialog, starting balance £1M cash with loans disabled."; }
+    function GetVersion()     { return 110; }
     function GetAPIVersion()  { return "1.11"; }
-    function GetDate()        { return "2026-05-24"; }
+    function GetDate()        { return "2026-06-01"; }
     function CreateInstance() { return "MainGS"; }
 }
 

@@ -1,4 +1,4 @@
-/*
+﻿/*
  * main.nut — Stage 1.2 MainGS.
  *
  * History:
@@ -319,6 +319,75 @@ class MainGS extends GSController {
     boundary_fence_type            = -1;
     boundary_use_objects           = false;
 
+    // --- Stage 1.10 — single-player opening state -------------------
+    //
+    //   welcome_shown           : company_id -> true once the welcome
+    //                             modal has fired for that company.
+    //   welcome_nudge_sent      : company_id -> true once the pre-HQ
+    //                             "build your headquarters first" news
+    //                             entry has been sent (one-shot per
+    //                             company at RegisterCompany).
+    //   hq_seen                 : company_id -> true on first valid
+    //                             GetCompanyHQ sighting (drives the
+    //                             one-shot welcome trigger).
+    //   raw_industry_types      : { type_id -> true } — vanilla raw
+    //                             producers (Coal Mine, Oil Wells/Rig,
+    //                             Iron Ore Mine, Farm, Forest, Power
+    //                             Plant). Resolved lazily by name
+    //                             match; players cannot fund these
+    //                             (Phase 5 — refund + demolish-best-
+    //                             effort + news).
+    //   raw_industry_types_resolved : true once the resolver has run
+    //                             at least once after the GRF + vanilla
+    //                             industry types are loaded.
+    //   gs_funded_industries    : { industry_id -> true } — populated
+    //                             by RunPostGenSetup so HandleIndustry-
+    //                             Open can distinguish GS-funded raws
+    //                             from player-funded ones (the HQ-first
+    //                             gate and Phase-5 raw filter both
+    //                             skip GS-funded entries).
+    //   welcome_story_page      : the GSStoryPage id for the persistent
+    //                             "Warworks Briefing" page (-1 until
+    //                             created).
+    //
+    // HQ-supply-MATE state (`first_outpost`, supply_active, etc.) was
+    // explored during the Stage 1.10 planning session and ABANDONED —
+    // the supply-cut on HQ-relocation interacted badly with the
+    // existing HQ-relocation flow. The 10-tile proximity rule was
+    // re-aimed at HQ-from-corner (see L2 in design/stage1.10_tasks.md
+    // updated 2026-06-01).
+    welcome_shown                  = null;
+    welcome_nudge_sent             = null;
+    hq_seen                        = null;
+    raw_industry_types             = null;
+    raw_industry_types_resolved    = false;
+    gs_funded_industries           = null;
+    welcome_story_page             = -1;   // global page (COMPANY_INVALID)
+    welcome_story_page_company     = null; // per-company page; company_id -> page id
+    // Stage 1.10 Option 1 — one-shot pre-reward news flags. Both
+    // single-shot per company so the news ticker doesn't repeat.
+    hq_corner_warning_sent         = null;
+    pre_hq_industry_warning_sent   = null;
+    pre_hq_raw_warning_sent        = null;
+    // Stage 1.10 Option 1 — engine-side news suppression done once
+    // at Start(). Tracks success so a save/load doesn't re-spam the
+    // GSGameSettings.SetValue call (cheap, but tidy).
+    news_suppression_configured    = false;
+    // Stage 1.10 — global goal id (win-threshold readout visible to
+    // every company). Per-company goals stay in `territory_goals`.
+    global_goal                    = -1;
+    // Stage 1.10 (revised 2026-06-01) — one-shot HQ-placement reward
+    // and per-company Outpost counter for the "first N free" rule.
+    //   hq_reward_paid   : company_id -> true once Config.hq_placement_
+    //                      reward has been credited (idempotent on
+    //                      poll re-entry / save-reload).
+    //   outpost_count    : company_id -> integer (Outposts opened for
+    //                      that company over the match's lifetime).
+    //                      Used to decide whether to refund the build
+    //                      cost in HandleIndustryOpen.
+    hq_reward_paid                 = null;
+    outpost_count                  = null;
+
     /* `compound_fence_type` (Stage 1.8 compound-ring fence) was
      * removed 2026-05-30 along with PlaceCompoundFence — see the
      * commented-out hook in HandleIndustryOpen. Kept as a comment
@@ -393,6 +462,29 @@ function MainGS::Start() {
     if (this.claim_matrix               == null) this.claim_matrix               = {};
     if (this.company_founding           == null) this.company_founding           = {};
     if (this.territory_goals            == null) this.territory_goals            = {};
+    // Stage 1.10 — single-player opening state init.
+    if (this.welcome_shown                == null) this.welcome_shown                = {};
+    if (this.welcome_nudge_sent           == null) this.welcome_nudge_sent           = {};
+    if (this.hq_seen                      == null) this.hq_seen                      = {};
+    if (this.raw_industry_types           == null) this.raw_industry_types           = {};
+    if (this.gs_funded_industries         == null) this.gs_funded_industries         = {};
+    if (this.hq_reward_paid               == null) this.hq_reward_paid               = {};
+    if (this.outpost_count                == null) this.outpost_count                = {};
+    if (this.hq_corner_warning_sent       == null) this.hq_corner_warning_sent       = {};
+    if (this.pre_hq_industry_warning_sent == null) this.pre_hq_industry_warning_sent = {};
+    if (this.pre_hq_raw_warning_sent      == null) this.pre_hq_raw_warning_sent      = {};
+    if (this.welcome_story_page_company   == null) this.welcome_story_page_company   = {};
+
+    // Stage 1.10 Option 1 — suppress engine industry-open news ticker
+    // so the GS-funded coverage industries at game start don't flood
+    // the player's news feed. Idempotent (tracked via flag).
+    this.ConfigureSuppressNews();
+
+    // Stage 1.10 (revised 2026-06-02) — set the engine's max-loan
+    // setting to Config.max_loan_amount BEFORE company registration
+    // so the Finances window advertises the right borrowing capacity.
+    // Combined starting capacity = Config.starting_cash + max_loan.
+    this.ConfigureMaxLoan();
 
     // Force the game setting that allows multiple industries of the
     // same type per town. Without this, OpenTTD's
@@ -464,6 +556,7 @@ function MainGS::Tick() {
     this.MaybeProcessMonth();
     this.MaybeProcessWeek();
     this.PollHQRelocation();   // Stage 1.6 — daily HQ relocation poll
+    this.PollWelcomeBriefing();// Stage 1.10 — first-time briefing trigger
 }
 
 // Run the weekly tasks (border-sign decay) if a game-week has
@@ -610,26 +703,175 @@ function MainGS::DrainEvents() {
 // (facility charges, HQ relocation poll, territory loss check).
 function MainGS::RegisterCompany(cid, source) {
     if (this.company_founding == null) this.company_founding = {};
-    if (!(cid in this.company_founding)) {
+    local first_sight = !(cid in this.company_founding);
+    if (first_sight) {
         this.company_founding[cid] <- GSDate.GetCurrentDate();
         GSLog.Info("[company] Registered company " + cid + " (via " + source +
                    "); founding " + _FormatDate(this.company_founding[cid]) +
                    ", grace " + Config.grace_months + " months.");
     }
+
+    // Stage 1.10 — first-sight setup for a company:
+    //   1. Force balance to Config.starting_cash (£10k Option 1).
+    //   2. Build / show the welcome story pages (one global, one
+    //      per-company — same body).
+    //   3. Fire the welcome modal (GSGoal.Question) immediately so
+    //      the player reads the briefing BEFORE doing anything.
+    //   4. Drop a single pre-HQ news entry as a fallback for players
+    //      who dismiss the modal without reading.
+    // All four are guarded so they only fire once per company even
+    // under repeated registration scans / save reloads.
+    if (first_sight) {
+        this.ApplyStartingFinances(cid);
+        this.EnsureWelcomeStoryPages(cid);
+        this.ShowWelcomeFor(cid);
+        if (this.welcome_nudge_sent == null) this.welcome_nudge_sent = {};
+        if (!(cid in this.welcome_nudge_sent)) {
+            this.welcome_nudge_sent[cid] <- true;
+            GSNews.Create(GSNews.NT_GENERAL,
+                "Welcome to Warworks. Place your headquarters within " +
+                Config.hq_corner_max_distance +
+                " tiles of a map corner to claim your \xC2\xA3" +
+                Config.hq_placement_reward + " startup grant. " +
+                "Open the Story Book for the full briefing.",
+                cid, GSNews.NR_NONE, 0);
+        }
+    }
+
     // Legacy single-company hook: the FIRST company drives the Stage-1
     // single-company features (territory, victory, signs, offense, facility
-    // cost) and gets the one-off starter bonus. Multi-company generalisation
-    // of those is Stage 2; HQ relocation below is already per-company.
+    // cost). Multi-company generalisation of those is Stage 2; HQ
+    // relocation below is already per-company.
     if (this.human_company == -1) {
         this.human_company = cid;
         this.founding_date = this.company_founding[cid];
-        if (this.bonus_pending && Config.starter_cash_bonus > 0) {
-            GSCompany.ChangeBankBalance(cid, Config.starter_cash_bonus,
-                GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
-            GSLog.Info("[company] Starter bonus granted to company " + cid +
-                       ": " + Config.starter_cash_bonus);
-            this.bonus_pending = false;
+        // Stage 1.10 — the £100M starter_cash_bonus path is superseded by
+        // ApplyStartingFinances above (exact £1M cash, no loan). The
+        // bonus_pending flag is cleared so an old save that still had it
+        // set does not double-credit on load.
+        this.bonus_pending = false;
+    }
+}
+
+// Stage 1.10 Option 1 — suppress the engine's "Construction of new
+// <industry> is starting" news ticker. The Stage 1.5 corner-coverage
+// post-gen funds ~6-8 vanilla raw industries per company at game
+// start; each one fires an industry-open news entry that scrolls
+// past before the player can even read the welcome briefing. Setting
+// news_display.open to 0 disables that entire category. Idempotent.
+function MainGS::ConfigureSuppressNews() {
+    if (this.news_suppression_configured) return;
+    local key = "news_display.open";
+    if (!GSGameSettings.IsValid(key)) {
+        GSLog.Warning("[news] Setting '" + key + "' not recognised " +
+                      "by this build; industry-open ticker will keep firing.");
+        return;
+    }
+    local cur = GSGameSettings.GetValue(key);
+    if (cur == 0) {
+        this.news_suppression_configured = true;
+        GSLog.Info("[news] '" + key + "' already 0 — industry-open ticker " +
+                   "already suppressed.");
+        return;
+    }
+    if (GSGameSettings.SetValue(key, 0)) {
+        this.news_suppression_configured = true;
+        GSLog.Info("[news] '" + key + "' set " + cur + " -> 0 " +
+                   "(industry-open ticker suppressed, Stage 1.10 Option 1).");
+    } else {
+        GSLog.Warning("[news] SetValue refused for '" + key +
+                      "'; industry-open ticker may still fire.");
+    }
+}
+
+// Stage 1.10 (revised 2026-06-02) — write the engine's max-loan
+// setting to Config.max_loan_amount. Was ConfigureNoLoans (which
+// hard-coded 0); the cap is now configurable so the Stage 1.10
+// economy can split the £500k total spend across cash + loan.
+// Idempotent. Called from Start() before any company is registered.
+// Falls back loudly if the engine build does not recognise the key
+// (older builds used "max_loan").
+function MainGS::ConfigureMaxLoan() {
+    local target = Config.max_loan_amount;
+    local keys = ["difficulty.max_loan", "max_loan"];
+    foreach (key in keys) {
+        if (!GSGameSettings.IsValid(key)) continue;
+        local cur = GSGameSettings.GetValue(key);
+        if (cur == target) {
+            GSLog.Info("[finances] '" + key + "' already " + target +
+                       " (max-loan ceiling).");
+            return;
         }
+        if (GSGameSettings.SetValue(key, target)) {
+            GSLog.Info("[finances] '" + key + "' set " + cur + " -> " +
+                       target + " (Stage 1.10 L6 max-loan ceiling).");
+            return;
+        }
+        GSLog.Warning("[finances] SetValue refused for '" + key + "'.");
+    }
+    GSLog.Warning("[finances] No max-loan key was settable; loan ceiling " +
+                  "unchanged. The per-company SetLoanAmount(0) below " +
+                  "still wipes the starting loan, but the Finances window " +
+                  "will show the engine default.");
+}
+
+// Stage 1.10 Phase 6 — force the company's bank balance to exactly
+// Config.starting_cash (default £1,000,000) and clear its loan. The
+// vanilla start credits ~£100k cash + a default loan; we wipe both and
+// then ChangeBankBalance by the delta to land on the target.
+function MainGS::ApplyStartingFinances(cid) {
+    local target = Config.starting_cash;
+
+    // Clear any starting loan first. GSCompany.GetLoanAmount /
+    // SetLoanAmount take no company arg — they read/write the
+    // active GSCompanyMode's company. So we wrap the calls in a
+    // GSCompanyMode(cid) scope.
+    {
+        local cm   = GSCompanyMode(cid);
+        local loan = GSCompany.GetLoanAmount();
+        if (loan > 0) {
+            if (GSCompany.SetLoanAmount(0)) {
+                GSLog.Info("[finances] Company " + cid + " loan " + loan +
+                           " -> 0 (Stage 1.10 L6).");
+            } else {
+                GSLog.Warning("[finances] SetLoanAmount(0) refused for company " +
+                              cid + " — " + GSError.GetLastErrorString());
+            }
+        }
+    }
+
+    // Stage 2.0 (2026-06-05) — the global Config.max_loan_amount is
+    // applied to difficulty.max_loan via ConfigureMaxLoan, but that
+    // setting is engine-flagged NewgameOnly (src/table/settings/
+    // difficulty_settings.ini line 115), so the SetValue refuses to
+    // change it once the game has started. The Finances window then
+    // shows the engine default (£300k) regardless. Override per-
+    // company via SetMaxLoanAmountForCompany (deity-only; not
+    // NewgameOnly-gated; rounds down to LOAN_INTERVAL = £10k = 0).
+    // Lifted out of GSCompanyMode because the call is deity-scoped.
+    local target_max = Config.max_loan_amount;
+    if (target_max >= 0) {
+        if (GSCompany.SetMaxLoanAmountForCompany(cid, target_max)) {
+            GSLog.Info("[finances] Company " + cid + " max loan ceiling " +
+                       "-> " + target_max + " (per-company override; the " +
+                       "engine NewgameOnly global setting cannot be " +
+                       "changed in-game).");
+        } else {
+            GSLog.Warning("[finances] SetMaxLoanAmountForCompany(" + cid +
+                          ", " + target_max + ") refused — " +
+                          GSError.GetLastErrorString());
+        }
+    }
+
+    local cur   = GSCompany.GetBankBalance(cid);
+    local delta = target - cur;
+    if (delta != 0) {
+        GSCompany.ChangeBankBalance(cid, delta,
+            GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
+        GSLog.Info("[finances] Company " + cid + " balance " + cur +
+                   " -> " + target + " (delta " + delta + ").");
+    } else {
+        GSLog.Info("[finances] Company " + cid + " balance already " + target + ".");
     }
 }
 
@@ -667,11 +909,85 @@ function MainGS::OutpostBuildCost() {
 // and signs are still drawn by the monthly Gather/Sync pass — no GS
 // polling for build completion (the Outpost is functional the moment
 // the engine finishes its build animation).
+//
+// Stage 1.10 gating order (do these BEFORE the cost / first-facility
+// machinery below):
+//   - Phase 2: hard-block any player-funded industry while the funder
+//     has no HQ — refund + best-effort demolish + news.
+//   - Phase 5: raw producers (Coal Mine etc.) cannot be player-funded
+//     at all — refund + best-effort demolish + news. World gen +
+//     EnsureResourceCoverage still spawn them (those are GS-owned).
+//
+// (The Stage 1.10 planning session also explored a "first Outpost
+// within 10 tiles of the HQ" gate paired with GS-injected MATE
+// supply. Both were ABANDONED 2026-06-01 because the supply-cut
+// interaction with HQ relocation was clumsy. The 10-tile rule was
+// re-aimed at HQ-from-corner — enforced in PollHQRelocationFor and
+// BeginRelocation rather than here.)
 function MainGS::HandleIndustryOpen(industry_id) {
     if (this.outpost_type == -1) {
         this.outpost_type = this.FindOutpostType();
     }
     if (!GSIndustry.IsValidIndustry(industry_id)) return;
+
+    // GS-funded industries (resource coverage + corner setup) carry an
+    // entry in this.gs_funded_industries. Skip every gate for them so
+    // the GS does not demolish its own spawns.
+    local gs_owned = (this.gs_funded_industries != null &&
+                      industry_id in this.gs_funded_industries);
+
+    // Resolve the vanilla raw-producer type ids on first call after
+    // industry types are loaded (cached thereafter).
+    this.ResolveRawIndustryTypes();
+
+    if (!gs_owned) {
+        local itype_g = GSIndustry.GetIndustryType(industry_id);
+        local owner_g = this.OutpostOwner(industry_id);
+
+        // Phase 5 — refuse player-funded raw producers. Refund the
+        // build cost; engine refuses to demolish the industry tile
+        // so the building stays standing. News fires once per
+        // company (flag in pre_hq_raw_warning_sent).
+        if (this.raw_industry_types != null &&
+            itype_g in this.raw_industry_types) {
+            local nm = GSIndustryType.GetName(itype_g);
+            GSLog.Info("[gate/raw] Player funded raw producer '" + nm +
+                       "' (#" + industry_id + ") — refunded.");
+            if (this.pre_hq_raw_warning_sent == null) {
+                this.pre_hq_raw_warning_sent = {};
+            }
+            local txt = null;
+            if (owner_g != -1 && !(owner_g in this.pre_hq_raw_warning_sent)) {
+                this.pre_hq_raw_warning_sent[owner_g] <- true;
+                txt = "Raw producers (Coal Mine, Oil Wells/Rig, Iron Ore " +
+                      "Mine, Farm, Forest, Power Station) cannot be funded " +
+                      "directly. They appear via world generation; you can " +
+                      "only TRANSPORT from existing ones. Cost refunded.";
+            }
+            this.RefundIndustryFunding(industry_id, owner_g, txt);
+            return;
+        }
+
+        // Phase 2 — HQ-first gate. Refund + one-shot news. The engine
+        // refuses to demolish the industry tile so the building
+        // stays standing; the cash refund + low starter is the real
+        // enforcement.
+        if (owner_g != -1 && !this.HasHQ(owner_g)) {
+            GSLog.Info("[gate/hq] Player funded industry #" + industry_id +
+                       " before placing HQ — refunded.");
+            if (this.pre_hq_industry_warning_sent == null) {
+                this.pre_hq_industry_warning_sent = {};
+            }
+            local txt = null;
+            if (!(owner_g in this.pre_hq_industry_warning_sent)) {
+                this.pre_hq_industry_warning_sent[owner_g] <- true;
+                txt = "Build your headquarters before funding industries. " +
+                      "Cost refunded.";
+            }
+            this.RefundIndustryFunding(industry_id, owner_g, txt);
+            return;
+        }
+    }
 
     // Munitions Works / Barracks pricing (Stage 1.6 model, refined 1.7):
     // the NewGRF fund_cost_multiplier makes the ENGINE charge ~£500k at
@@ -715,14 +1031,30 @@ function MainGS::HandleIndustryOpen(industry_id) {
 
     local cost = this.OutpostBuildCost();
     local tile = GSIndustry.GetLocation(industry_id);
+
+    // Stage 1.10 (revised 2026-06-01) — first `outpost_free_count`
+    // Outposts per company are refunded. Increment-then-test so the
+    // first Outpost is index 1 and the Nth is the last free one.
+    if (this.outpost_count == null) this.outpost_count = {};
+    local prior = (owner in this.outpost_count) ? this.outpost_count[owner] : 0;
+    local n = prior + 1;
+    this.outpost_count[owner] <- n;
+    local free = (n <= Config.outpost_free_count);
+
     GSLog.Info("");
     GSLog.Info("[event] Outpost funded — industry #" + industry_id +
                " at tile " + tile + " (mode='" + Config.outpost_cost_mode +
-               "', cost=" + cost + ").");
-    if (cost > 0) {
+               "', cost=" + cost + ", #" + n + " for company, free<=" +
+               Config.outpost_free_count + ").");
+    if (free) {
+        GSLog.Info("        Outpost #" + n + " for company " + owner +
+                   " — within the free quota (" + Config.outpost_free_count +
+                   "). No charge.");
+    } else if (cost > 0) {
         GSCompany.ChangeBankBalance(
             owner, -cost, GSCompany.EXPENSES_CONSTRUCTION, tile);
-        GSLog.Info("        Charged £" + cost + " to company #" + owner + ".");
+        GSLog.Info("        Charged £" + cost + " to company #" + owner +
+                   " (Outpost #" + n + " is past the free quota).");
     } else {
         GSLog.Info("        Testing mode — no charge.");
     }
@@ -769,6 +1101,544 @@ function MainGS::EnsureNoClosure(industry_id) {
     } else {
         GSLog.Warning("        Failed to set NO_CLOSURE on Outpost #" +
                       industry_id + " — it may self-close after ~5 years.");
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// Stage 1.10 — single-player opening helpers
+//
+// HQ-first gate, HQ-from-corner enforcement, raw-producer fund
+// refusal, welcome briefing, £1M cash + zero-loan finances. See
+// design/stage1.10_tasks.md (revised locks L1..L6) and CLAUDE.md §14.
+// The first-Outpost-from-HQ proximity rule + GS-injected MATE
+// supply originally planned were abandoned 2026-06-01 — see
+// design/stage1.10_notes.md Phase 3.
+// ════════════════════════════════════════════════════════════════
+
+// True iff the company currently has a built HQ on the map.
+function MainGS::HasHQ(company_id) {
+    if (company_id < 0) return false;
+    if (GSCompany.ResolveCompanyID(company_id) == GSCompany.COMPANY_INVALID) {
+        return false;
+    }
+    local hq = GSCompany.GetCompanyHQ(company_id);
+    return hq != null && hq != GSMap.TILE_INVALID;
+}
+
+// Resolve the set of vanilla raw-producer industry type ids by name
+// match. Cached in this.raw_industry_types; safe to call from every
+// HandleIndustryOpen until the resolve succeeds.
+//
+// The list matches Concept §11: vanilla raws that the Munitions Works
+// chain consumes (Coal, Oil, Iron Ore, Farm cargoes, Lumber from
+// Forest) plus Power Plant (a consumer of raws, but listed in the
+// brief as a fund-list exclusion). Names match the engine's English
+// labels; matched by GetName so we don't need cargo introspection.
+function MainGS::ResolveRawIndustryTypes() {
+    if (this.raw_industry_types_resolved) return;
+    if (this.raw_industry_types == null) this.raw_industry_types = {};
+    // Squirrel table literals require identifier keys, NOT string
+    // keys — `{ "Coal Mine": true }` is a parse error. Build the
+    // wanted-set via slot-insertion (`<-`) which does accept arbitrary
+    // string keys.
+    local wanted = {};
+    wanted["Coal Mine"]     <- true;
+    wanted["Oil Wells"]     <- true;
+    wanted["Oil Rig"]       <- true;
+    wanted["Iron Ore Mine"] <- true;
+    wanted["Farm"]          <- true;
+    wanted["Forest"]        <- true;
+    wanted["Power Station"] <- true;    // temperate name
+    wanted["Power Plant"]   <- true;    // alt label (paranoia)
+    local n = 0;
+    foreach (type_id, _ in GSIndustryTypeList()) {
+        local nm = GSIndustryType.GetName(type_id);
+        if (nm != null && (nm in wanted)) {
+            this.raw_industry_types[type_id] <- true;
+            n++;
+        }
+    }
+    if (n > 0) {
+        this.raw_industry_types_resolved = true;
+        GSLog.Info("[raw-filter] Resolved " + n + " vanilla raw-producer " +
+                   "industry types — player funding will be refused " +
+                   "(world-gen + GS coverage paths unaffected).");
+    }
+}
+
+// Refund the engine's build charge to `owner` and emit one news
+// entry. Stage 1.10 Option 1: we do NOT attempt to demolish the
+// industry or label it as wrecked. OpenTTD's GS API refuses
+// GSTile.DemolishTile on industry tiles, and SetText("DECOMMISSIONED…")
+// just leaves a confusing label on the building. The player keeps
+// their money; the industry sits as a small consolation prize until
+// natural engine cleanup. The pre-HQ industry gate is enforced via
+// the cash-clamp (£10k starter — too small to fund anything once the
+// HQ build cost has been paid).
+//
+// `news_text` is a single per-company news entry; the caller is
+// responsible for one-shot guarding via flags (e.g. pre_hq_industry_
+// warning_sent) so the ticker doesn't repeat on every refusal.
+function MainGS::RefundIndustryFunding(industry_id, owner, news_text) {
+    if (!GSIndustry.IsValidIndustry(industry_id)) return;
+    local tile = GSIndustry.GetLocation(industry_id);
+    local itype = GSIndustry.GetIndustryType(industry_id);
+
+    // Refund the engine's construction charge. GetConstructionCost
+    // reads the same _price index the engine just charged on Fund.
+    local cost = (itype != -1)
+               ? GSIndustryType.GetConstructionCost(itype) : 0;
+    if (owner != -1 && cost > 0) {
+        GSCompany.ChangeBankBalance(owner, cost,
+            GSCompany.EXPENSES_CONSTRUCTION, tile);
+        GSLog.Info("[gate] Refunded \xC2\xA3" + cost + " to company " + owner +
+                   " for refused industry #" + industry_id + ".");
+    }
+
+    // Per-company news (NR_TILE → click-target points at the
+    // industry tile). Caller decides whether to actually fire by
+    // passing news_text or null.
+    if (owner != -1 && news_text != null) {
+        GSNews.Create(GSNews.NT_GENERAL, news_text, owner,
+                      GSNews.NR_TILE, tile);
+    }
+}
+
+// Back-compat alias for any test scenario or comment that still
+// references the older name; the body is the new behaviour.
+function MainGS::RefundAndWreck(industry_id, owner, news_text) {
+    this.RefundIndustryFunding(industry_id, owner, news_text);
+}
+
+// Stage 1.10 L2 — Chebyshev distance from `tile` to the nearest of
+// the four map-corner anchors. Used to enforce the "HQ within 10
+// tiles of a corner" rule. CornerAnchors() returns the inset corners
+// the GS already uses for resource coverage; reusing them keeps the
+// rule consistent with where industry coverage already exists.
+function MainGS::DistanceToNearestCorner(tile) {
+    local best = -1;
+    foreach (a in this.CornerAnchors()) {
+        local d = GSMap.DistanceMax(tile, a);
+        if (best == -1 || d < best) best = d;
+    }
+    return best;
+}
+
+// Same, but also returns the corner tile itself. Returns
+// { corner, distance }. Used by the snap-on-violation path so we
+// know where to relocate the HQ to.
+function MainGS::NearestCorner(tile) {
+    local best_c = GSMap.TILE_INVALID;
+    local best_d = -1;
+    foreach (a in this.CornerAnchors()) {
+        local d = GSMap.DistanceMax(tile, a);
+        if (best_d == -1 || d < best_d) {
+            best_d = d;
+            best_c = a;
+        }
+    }
+    return { corner = best_c, distance = best_d };
+}
+
+// True if `tile` lies within Config.hq_corner_max_distance Chebyshev
+// tiles of at least one map corner.
+function MainGS::HQTileNearCorner(tile) {
+    if (!GSMap.IsValidTile(tile)) return false;
+    return this.DistanceToNearestCorner(tile) <=
+           Config.hq_corner_max_distance;
+}
+
+// End-of-match year used by the welcome briefing wording. Computed
+// from a company's founding date plus Config.match_months so the year
+// text matches the company that opened the briefing (single-player
+// will only have one). Falls back to the current year + 3 if the
+// founding date hasn't been recorded yet.
+// Stage 1.10 — credit the one-shot HQ-placement reward to `cid`.
+// Idempotent: tracked in `hq_reward_paid` so subsequent polls (or a
+// save/load round-trip) do not pay twice. No-op if the reward is
+// zero or already paid.
+function MainGS::PayHQPlacementReward(cid) {
+    if (Config.hq_placement_reward <= 0) return;
+    if (this.hq_reward_paid == null) this.hq_reward_paid = {};
+    if (cid in this.hq_reward_paid) return;
+    this.hq_reward_paid[cid] <- true;
+    local hq = GSCompany.GetCompanyHQ(cid);
+    GSCompany.ChangeBankBalance(cid, Config.hq_placement_reward,
+        GSCompany.EXPENSES_OTHER,
+        (hq != null && hq != GSMap.TILE_INVALID) ? hq : GSMap.TILE_INVALID);
+    GSLog.Info("[finances] HQ-placement reward " +
+               Config.hq_placement_reward + " credited to company " +
+               cid + ".");
+    GSNews.Create(GSNews.NT_GENERAL,
+        "Headquarters established. \xC2\xA3" +
+        Config.hq_placement_reward +
+        " has been credited to your treasury.",
+        cid, (hq != null && hq != GSMap.TILE_INVALID)
+                ? GSNews.NR_TILE : GSNews.NR_NONE,
+        (hq != null && hq != GSMap.TILE_INVALID) ? hq : 0);
+}
+
+function MainGS::EndOfMatchYear(company_id) {
+    local founded = -1;
+    if (this.company_founding != null &&
+        company_id in this.company_founding) {
+        founded = this.company_founding[company_id];
+    } else if (this.founding_date != -1) {
+        founded = this.founding_date;
+    }
+    if (founded == -1) {
+        return GSDate.GetYear(GSDate.GetCurrentDate()) + 3;
+    }
+    local end_date = this.DateAddMonths(founded, Config.match_months);
+    return GSDate.GetYear(end_date);
+}
+
+// (Pre-HQ map-sweep was REMOVED 2026-06-01 — operator deemed the
+// O(map_area) cost too high. Enforcement is now via the cash clamp:
+// `Config.starting_cash` = £50,000 is too small to fund meaningful
+// infrastructure or any Outpost (£500k each), and the £1M reward is
+// only credited when the HQ is placed legitimately. See
+// design/stage1.10_notes.md Q2 revision.)
+
+// Stage 1.10 Option 1 (2026-06-03) — kept as a no-op for backward
+// compatibility with the Tick() loop and any saved-game references.
+// Both jobs that used to live here have moved:
+//   - Welcome modal + story page creation → RegisterCompany (fires
+//     at game start, not on first HQ sighting).
+//   - HQ-placement reward → PollHQRelocationFor (gated on
+//     HQTileNearCorner, fires when the player gets the placement
+//     right, whether on first placement or after a relocation).
+// Removing the function entirely would mean editing the Tick()
+// caller too, which is harmless to leave as a no-op call.
+function MainGS::PollWelcomeBriefing() {
+    return;
+}
+
+// Author tag rendered into the welcome body.
+WW_AUTHOR_TAG <- "YK7942";
+// Display version string rendered into the welcome body. Bumped in
+// lock-step with the GRF / info.nut version numbers.
+WW_DISPLAY_VERSION <- "V1.10";
+
+// Compose the welcome body for a given company. Centralised so the
+// Story Page (persistent reference) and any other surface that wants
+// the same wording can share one source of truth.
+//
+// User-composed copy (locked 2026-06-01). The two runtime
+// substitutions are:
+//   - {ver}  : warworks display version ("V1.10").
+//   - {year} : end-of-match year, computed from company founding +
+//              Config.match_months.
+// Surface-specific line break for GSGoal.Question / GSNews bodies.
+// OpenTTD's StrMakeValid (script_text.cpp:67) strips `\n` from GS
+// RawText since AllowNewline isn't set on that path — `\n` becomes
+// `?` in the rendered popup. U+2028 (LINE SEPARATOR, UTF-8 bytes
+// E2 80 A8) passes IsPrintable and is rendered as a soft line
+// break by the OpenTTD text layout. Use this whenever a Stage 1.10
+// popup body needs a hard break the player will actually see.
+WW_LB <- "\xE2\x80\xA8";
+
+function MainGS::BuildWelcomeBody(cid) {
+    // Join with U+2028 (line separator) so the modal honours the
+    // breaks. Story Book takes the array form directly via
+    // BuildWelcomeBodyLines / _FillWelcomeStoryPage.
+    return _Join(this.BuildWelcomeBodyLines(cid), WW_LB);
+}
+
+// Array form of the welcome body. Each entry is one logical line.
+// Empty strings render as paragraph spacers in the Story Book.
+function MainGS::BuildWelcomeBodyLines(cid) {
+    local ver  = WW_DISPLAY_VERSION;
+    local year = this.EndOfMatchYear(cid);
+    local pct  = (Config.victory_tile_ratio * 100.0).tointeger();
+    local lines = [];
+    lines.append("Welcome to Warworks (" + ver + ") by " + WW_AUTHOR_TAG + ".");
+    lines.append("");
+    lines.append("A conflict is arising in the region. Local powers are " +
+                 "militarizing and claiming territory by placing outposts " +
+                 "and stocking them with materiel and troops.");
+    lines.append("Stake your own territory, place defences, push the " +
+                 "opponents back. The victor will be decided on the first " +
+                 "day of year " + year + " by territory majority, earlier " +
+                 "if any company holds " + pct + "% of the map, or when " +
+                 "only one company remains.");
+    lines.append("");
+    lines.append("1. HQ must be placed first within ten tiles of a corner.");
+    lines.append("2. Outposts must be built and supplied with materiel to " +
+                 "maintain your territory. The cost of the first " +
+                 Config.outpost_free_count +
+                 " outposts will be refunded.");
+    lines.append("3. Materiel is made from any resource in the munitions " +
+                 "works. The cost of your first munitions works will be " +
+                 "refunded.");
+    lines.append("4. Outpost stockpiles are consumed over time and when " +
+                 "an opponent deploys troops to a nearby outpost.");
+    lines.append("5. Troops are trained from brave civilians at a " +
+                 "barracks. The cost of your first barracks will be " +
+                 "refunded.");
+    lines.append("6. When an outpost materiel stockpile is zero in two " +
+                 "consecutive months, the territory it controls is lost. " +
+                 "This is checked at the end of each month. Player " +
+                 "infrastructure outside player territory will then get " +
+                 "destroyed. There is a nine month grace period before any " +
+                 "infrastructure gets demolished in this way.");
+    lines.append("7. If a HQ ever falls into enemy territory the player loses.");
+    return lines;
+}
+
+// Build (or rebuild) the persistent "Warworks Briefing" story pages.
+// Stage 1.10 (2026-06-03) creates TWO pages with the same body text:
+//   - one GLOBAL page (`COMPANY_INVALID`) so the rules show in every
+//     company's Story Book under the "All companies" tab;
+//   - one per-company page so the player sees the same text under
+//     their own tab.
+// Idempotent: each page is created once per company and cached.
+//
+// 2026-06-04: the body is split into MULTIPLE SPET_TEXT elements
+// (one per paragraph + one per rule), not a single multi-line block.
+// Story Book rendered a single long-text element as title + date
+// only; multiple single-line elements all show. SPET_TEXT goes
+// through STR_JUST_RAW_STRING which renders one logical line per
+// element — `\n` inside one RawText isn't honoured.
+function MainGS::EnsureWelcomeStoryPages(cid) {
+    local body_lines = this.BuildWelcomeBodyLines(cid);
+
+    // Global page — created once for the whole match.
+    if (this.welcome_story_page == -1 ||
+        !GSStoryPage.IsValidStoryPage(this.welcome_story_page)) {
+        local gpage = GSStoryPage.New(GSCompany.COMPANY_INVALID,
+                                      "Warworks Briefing");
+        if (GSStoryPage.IsValidStoryPage(gpage)) {
+            this.welcome_story_page = gpage;
+            this._FillWelcomeStoryPage(gpage, body_lines);
+            GSLog.Info("[welcome] Global story page created (id=" +
+                       gpage + ").");
+        } else {
+            GSLog.Warning("[welcome] Global GSStoryPage.New failed.");
+        }
+    }
+    // Per-company page — created once for each registered company.
+    if (this.welcome_story_page_company == null) {
+        this.welcome_story_page_company = {};
+    }
+    if (!(cid in this.welcome_story_page_company) ||
+        !GSStoryPage.IsValidStoryPage(this.welcome_story_page_company[cid])) {
+        local pcpage = GSStoryPage.New(cid, "Warworks Briefing");
+        if (GSStoryPage.IsValidStoryPage(pcpage)) {
+            this.welcome_story_page_company[cid] <- pcpage;
+            this._FillWelcomeStoryPage(pcpage, body_lines);
+            GSLog.Info("[welcome] Per-company story page created (id=" +
+                       pcpage + ", company=" + cid + ").");
+        } else {
+            GSLog.Warning("[welcome] Per-company GSStoryPage.New failed " +
+                          "for company " + cid + ".");
+        }
+    }
+    return this.welcome_story_page;
+}
+
+// Push one SPET_TEXT element per non-empty line in `lines`. Empty
+// strings render as visual paragraph spacing.
+function MainGS::_FillWelcomeStoryPage(page, lines) {
+    local pushed = 0;
+    foreach (line in lines) {
+        // Story Book rejects empty strings (EnforcePreconditionEncoded
+        // Text). Use a single non-breaking space for blank-line
+        // spacing.
+        local txt = (line == null || line == "") ? " " : line;
+        local eid = GSStoryPage.NewElement(page, GSStoryPage.SPET_TEXT,
+                                           0, txt);
+        if (GSStoryPage.IsValidStoryPageElement(eid)) {
+            pushed++;
+        } else {
+            GSLog.Warning("[welcome] NewElement refused for line: '" +
+                          txt + "'");
+        }
+    }
+    GSLog.Info("[welcome] Story page " + page + " filled with " +
+               pushed + " element(s).");
+}
+
+// Backward-compat shim — older callers expect a single-page helper.
+function MainGS::EnsureWelcomeStoryPage(cid) {
+    return this.EnsureWelcomeStoryPages(cid);
+}
+
+// Fire a victory pop-up for `cid` with the given title + body text.
+// Generic over win condition: CheckVictory's tile-ratio threshold
+// calls this with the current map-coverage wording; Stage 2.x
+// triggers (HQ engulfment, last-standing, time-limit winner) will
+// call the same helper with their own wording.
+//
+// Modal goes via GSGoal.Question (QT_INFORMATION, OK button). Falls
+// back to a GSNews ticker if Question refuses. The unique-id offset
+// (2000+cid) keeps victory question events distinct from the welcome
+// modal (1000+cid).
+function MainGS::ShowVictoryPopup(cid, log_label, body) {
+    local QID  = 2000 + cid;
+    local fired = GSGoal.Question(QID, cid, body,
+                                  GSGoal.QT_INFORMATION, GSGoal.BUTTON_OK);
+    if (!fired) {
+        GSLog.Info("[victory] Question modal refused; news fallback for " +
+                   "company " + cid + " (" + log_label + ").");
+        GSNews.Create(GSNews.NT_GENERAL, body, cid, GSNews.NR_NONE, 0);
+    } else {
+        GSLog.Info("[victory] Pop-up fired for company " + cid +
+                   " (" + log_label + ").");
+    }
+}
+
+// Loss pop-up — mirror of ShowVictoryPopup, used by every loss
+// condition (HQ engulfment, voluntary surrender, time-limit
+// non-winner, tile-ratio non-winner). QID offset (3000+cid) keeps
+// it distinct from welcome (1000+cid) and victory (2000+cid).
+function MainGS::ShowLossPopup(cid, log_label, body) {
+    local QID  = 3000 + cid;
+    local fired = GSGoal.Question(QID, cid, body,
+                                  GSGoal.QT_INFORMATION, GSGoal.BUTTON_OK);
+    if (!fired) {
+        GSLog.Info("[loss] Question modal refused; news fallback for " +
+                   "company " + cid + " (" + log_label + ").");
+        GSNews.Create(GSNews.NT_GENERAL, body, cid, GSNews.NR_NONE, 0);
+    } else {
+        GSLog.Info("[loss] Pop-up fired for company " + cid +
+                   " (" + log_label + ").");
+    }
+}
+
+// ════════════════════════════════════════════════════════════════
+// Win / loss orchestrators — one per concept §11 condition. Each
+// generates appropriately-addressed pop-ups for every affected
+// company (winner gets victory, every other live company gets the
+// matching loss notification). Caller is responsible for the
+// underlying state mutation (bankruptcy, victory_achieved flag,
+// etc.); these helpers only handle the user-facing surface.
+//
+// Stage 1.10 only wires one of these (tile-ratio sudden-death,
+// via CheckVictory). The other three are infrastructure for
+// Stage 2.x — wire them from the matching trigger when it lands.
+// ════════════════════════════════════════════════════════════════
+
+// Return the list of company ids OTHER than `winner_cid` that are
+// still alive. Used by the win-announcement helpers to address loss
+// popups at the survivors of a sudden-death.
+function MainGS::_LiveOpponents(winner_cid) {
+    local out = [];
+    if (this.company_founding == null) return out;
+    foreach (cid, _ in this.company_founding) {
+        if (cid == winner_cid) continue;
+        if (GSCompany.ResolveCompanyID(cid) == GSCompany.COMPANY_INVALID) continue;
+        out.append(cid);
+    }
+    return out;
+}
+
+// (a) Sudden-death tile-ratio win. `pct` is the winning share for
+// the body wording. Winner gets victory; survivors get a loss notice
+// telling them who hit the threshold.
+function MainGS::AnnounceTileRatioVictory(winner_cid, pct) {
+    local tgt_pct = (Config.victory_tile_ratio * 100.0).tointeger();
+    local win_body = "Victory! Your Outposts now hold " + pct +
+        "% of the map, meeting the " + tgt_pct +
+        "% sudden-death threshold.\n\n" +
+        "The match continues if you want to keep building, but the " +
+        "Warworks rules consider the war won.";
+    this.ShowVictoryPopup(winner_cid,
+        "tile-ratio win at " + pct + "%", win_body);
+
+    local loss_body = "Defeat. An opposing company has claimed " +
+        tgt_pct + "% of the map and won the Warworks campaign by " +
+        "sudden death.";
+    foreach (op in this._LiveOpponents(winner_cid)) {
+        this.ShowLossPopup(op, "tile-ratio loss", loss_body);
+    }
+}
+
+// (b) HQ engulfed by enemy territory. The engulfed company loses;
+// surviving opponents are notified separately when the engine's
+// bankruptcy + last-standing detection fires their own announcement.
+// Stage 1.6 wires this from CheckHQEnemyTerritoryLoss; the loss
+// path is still stubbed (no enemy in Stage 1).
+function MainGS::AnnounceHQEngulfment(loser_cid) {
+    local body = "Defeat. Your headquarters has fallen inside enemy " +
+        "territory. Your company has been disbanded.";
+    this.ShowLossPopup(loser_cid, "HQ engulfment", body);
+}
+
+// (c) Voluntary surrender via Story Page button. The surrendering
+// company gets a confirmation-style loss notification; survivors
+// are not addressed here (the last-standing announcer handles that
+// when only one remains).
+function MainGS::AnnounceVoluntarySurrender(cid) {
+    local body = "Surrender accepted. Your company has been disbanded " +
+        "and removed from the match.";
+    this.ShowLossPopup(cid, "voluntary surrender", body);
+}
+
+// (d) Last company standing. Fires after a bankruptcy / surrender
+// reduces the live count to one. No loss popup — the eliminated
+// company already saw its own loss popup when it fell.
+function MainGS::AnnounceLastStanding(winner_cid) {
+    local body = "Victory! Your last remaining opponent has fallen. " +
+        "The Warworks campaign is yours.";
+    this.ShowVictoryPopup(winner_cid, "last standing", body);
+}
+
+// (e) Time-limit expiry. Winner is the company with the largest
+// territory at that moment. All other live companies get a loss
+// popup naming the metric.
+function MainGS::AnnounceTimeLimit(winner_cid) {
+    local win_body = "Victory! The match clock has run out and your " +
+        "territory is the largest. The Warworks campaign is yours.";
+    this.ShowVictoryPopup(winner_cid, "time-limit win", win_body);
+
+    local loss_body = "Defeat. The match clock has run out. An " +
+        "opposing company held the largest territory.";
+    foreach (op in this._LiveOpponents(winner_cid)) {
+        this.ShowLossPopup(op, "time-limit loss", loss_body);
+    }
+}
+
+// Fire the welcome modal for `cid`. Tries GSGoal.Question first; on
+// failure (older engine or refused call) falls back to a GSNews ticker
+// pointing at the Story Book toolbar. The modal body uses the same
+// user-composed copy as the Story Page so there's a single canonical
+// "what is this game" text.
+function MainGS::ShowWelcomeFor(cid) {
+    if (this.welcome_shown == null) this.welcome_shown = {};
+    if (cid in this.welcome_shown) return;   // idempotent
+    this.welcome_shown[cid] <- true;
+
+    local page = this.EnsureWelcomeStoryPages(cid);
+    local QID  = 1000 + cid;
+    local mask = GSGoal.BUTTON_OK;
+
+    // 2026-06-04: use GSText with a lang-file STR_xxx code so the
+    // engine renders {} as a line break (the BTPro / CityBuilder
+    // pattern). RawText goes through StrMakeValid which strips `\n`
+    // to `?` (script_text.cpp:67), so the previous "\n in body"
+    // approach rendered punctuation marks instead of breaks.
+    // Substitutions match the order of {NUM} placeholders in
+    // mod/gs/lang/english.txt: end-of-match year, victory %, free
+    // outpost count.
+    local year     = this.EndOfMatchYear(cid);
+    local vict_pct = (Config.victory_tile_ratio * 100.0).tointeger();
+    local body = GSText(GSText.STR_WARWORKS_BRIEFING,
+                        year, vict_pct, Config.outpost_free_count);
+
+    local fired = false;
+    if (page != -1) {
+        fired = GSGoal.Question(QID, cid, body,
+                                GSGoal.QT_INFORMATION, mask);
+    }
+    if (!fired) {
+        GSLog.Info("[welcome] Question modal not available; news fallback " +
+                   "for company " + cid + ".");
+        GSNews.Create(GSNews.NT_GENERAL,
+            "Welcome to Warworks. Open the Story Book for the briefing.",
+            cid, GSNews.NR_NONE, 0);
+    } else {
+        GSLog.Info("[welcome] Question modal fired for company " + cid + ".");
     }
 }
 
@@ -960,24 +1830,68 @@ function MainGS::PollHQRelocationFor(c) {
     local hq = GSCompany.GetCompanyHQ(c);
     if (hq == null || hq == GSMap.TILE_INVALID) return;  // no HQ built yet
 
-    // First sighting of this company's HQ: record the baseline.
+    // First sighting of this company's HQ. Stage 1.10 Option 1
+    // (2026-06-03): the engine refuses to let the GS demolish the
+    // HQ tile, so we cannot "undo" a misplaced HQ. Instead:
+    //   - ALWAYS record a baseline so the detect-move branch can
+    //     observe future relocations.
+    //   - If corner-valid: pay the HQ placement reward.
+    //   - If corner-invalid: fire ONE news entry (flagged) telling
+    //     the player to relocate to claim the startup grant. Don't
+    //     attempt demolition.
     if (!(c in this.hq_current_tile)) {
         this.hq_current_tile[c] <- hq;
+        local d = this.DistanceToNearestCorner(hq);
         GSLog.Info("[hq-reloc] baseline HQ tile for company " + c +
-                   " recorded as " + hq);
+                   " recorded as " + hq + " (corner distance " + d +
+                   "/" + Config.hq_corner_max_distance + ").");
+        if (this.HQTileNearCorner(hq)) {
+            // Valid placement → reward immediately.
+            this.PayHQPlacementReward(c);
+        } else {
+            this._SendHQCornerWarningOnce(c, hq, d);
+        }
         return;
     }
 
     local active = (c in this.hq_relocation);
 
-    // Detected move: the engine put the HQ somewhere other than the last
-    // sanctioned tile. (Our own moves keep hq_current_tile in sync.)
+    // Detected move: the engine put the HQ somewhere other than the
+    // last sanctioned tile. Stage 1.10 Option 1 forks here on whether
+    // the HQ-placement reward has been paid yet.
     if (hq != this.hq_current_tile[c]) {
         local target = hq;
         local old    = this.hq_current_tile[c];
+        local reward_paid = (this.hq_reward_paid != null &&
+                             c in this.hq_reward_paid);
         GSLog.Info("[hq-reloc] native relocation detected for company " +
-                   c + ": " + old + " -> " + target);
-        this.SnapBackHQ(c, old);   // also resets hq_current_tile[c] = old
+                   c + ": " + old + " -> " + target +
+                   " (reward_paid=" + reward_paid + ")");
+
+        if (!reward_paid) {
+            // Player is still fixing their initial placement (reward
+            // hasn't been claimed). Don't snap back, don't start a
+            // construction-site delay — accept the move immediately
+            // and refund the engine relocation fee so the player
+            // can keep retrying within their £10k starter budget.
+            // Re-evaluate corner validity at the new tile.
+            this._RefundEngineHQFee(c);
+            this.hq_current_tile[c] <- target;
+            local d = this.DistanceToNearestCorner(target);
+            GSLog.Info("[hq-reloc] pre-reward relocation accepted; " +
+                       "new baseline " + target + " (corner distance " +
+                       d + "/" + Config.hq_corner_max_distance + ").");
+            if (this.HQTileNearCorner(target)) {
+                this.PayHQPlacementReward(c);
+            } else {
+                this._SendHQCornerWarningOnce(c, target, d);
+            }
+            return;
+        }
+
+        // Post-reward path — standard Stage 1.6 snap-back + Stage 1.6
+        // territory-rule check inside BeginRelocation.
+        this.SnapBackHQ(c, old);   // resets hq_current_tile[c] = old
 
         if (active) {
             this.RelocationFeedback(c,
@@ -990,6 +1904,44 @@ function MainGS::PollHQRelocationFor(c) {
     }
 
     if (active) this.ServiceRelocation(c);
+}
+
+// Stage 1.10 Option 1 — single-shot per-company news telling the
+// player to relocate their misplaced HQ to claim the startup grant.
+// Flag tracked in hq_corner_warning_sent so subsequent polls of the
+// same invalid placement don't re-spam the ticker.
+function MainGS::_SendHQCornerWarningOnce(c, hq, d) {
+    if (this.hq_corner_warning_sent == null) {
+        this.hq_corner_warning_sent = {};
+    }
+    if (c in this.hq_corner_warning_sent) return;
+    this.hq_corner_warning_sent[c] <- true;
+    GSNews.Create(GSNews.NT_GENERAL,
+        "Headquarters at " + d + " tiles from the nearest map corner — " +
+        "the rules require it within " + Config.hq_corner_max_distance +
+        ". Use the Build HQ button to relocate within range to claim " +
+        "your \xC2\xA3" + Config.hq_placement_reward + " startup grant.",
+        c, GSNews.NR_TILE, hq);
+    GSLog.Info("[hq-corner] One-shot relocation prompt sent to company " +
+               c + " (HQ at " + hq + ", distance " + d + ").");
+}
+
+// Stage 1.10 Option 1 — refund the engine's HQ build / relocation
+// fee to a company that is still fixing its initial placement (reward
+// not yet paid). Uses the same _price index the engine charges.
+// Conservative: if the fee isn't computable, no refund.
+function MainGS::_RefundEngineHQFee(c) {
+    // The engine HQ build cost = _price[PR_BUILD_COMPANY_HQ] *
+    // build_object_size (= 4 for the 2x2 HQ). No GSGoal-style
+    // API exposes the live price, so we approximate with a small
+    // fixed amount the player can afford within Config.starting_cash.
+    // If a future API lands GetHQBuildCost(), wire it in here.
+    local approx = 8000;   // ~vanilla early-game HQ build cost ballpark
+    GSCompany.ChangeBankBalance(c, approx,
+        GSCompany.EXPENSES_CONSTRUCTION, GSMap.TILE_INVALID);
+    GSLog.Info("[hq-corner] Refunded approx \xC2\xA3" + approx +
+               " HQ relocation fee to company " + c +
+               " (pre-reward fix-up phase).");
 }
 
 // Cancel an in-flight relocation (company disappeared): drop the signs and
@@ -1067,6 +2019,12 @@ function MainGS::BeginRelocation(company, target, old) {
                    company + " to " + target + " (outside own territory).");
         return;
     }
+    // (Stage 1.10 L2 corner-radius check used to live here. Removed
+    // 2026-06-02: relocation is governed by the Stage 1.6 territory
+    // rule above — post-grace HQ may only move into own territory —
+    // and that is sufficient. The corner-radius rule applies to
+    // INITIAL HQ placement only, enforced in PollHQRelocationFor's
+    // first-sight branch.)
 
     // Spawn the 2x2 construction object on the target (now clear, since
     // snap-back moved the real HQ away from it). The CompanyMode scope is
@@ -1213,11 +2171,18 @@ function MainGS::TileInEnemyTerritory(company, tile) {
     return false;
 }
 
-// STUB (Stage 1.6): log only. Stage 2.4 routes this to the real
-// bankruptcy / surrender / HQ-engulfed-win path.
+// STUB (Stage 1.6): bankruptcy itself not wired until Stage 2.4 —
+// no enemy can engulf an HQ in single-player so this only ever
+// runs via test fixtures. Stage 1.10 added the user-facing pop-up:
+// the loser sees a defeat modal even though the engine-side
+// bankruptcy is still log-only. When Stage 2.4 wires the real
+// CmdCompanyCtrl(Delete) path, leave the AnnounceHQEngulfment
+// call in place ahead of the bankruptcy command so the popup
+// reaches the player before their company is gone.
 function MainGS::TriggerCompanyLoss(company) {
+    this.AnnounceHQEngulfment(company);
     GSLog.Warning("[hq-loss] STUB TriggerCompanyLoss(" + company + ") — " +
-                  "no loss path wired until Stage 2.4.");
+                  "loss popup fired; bankruptcy path still stubbed until Stage 2.4.");
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -1307,6 +2272,16 @@ function MainGS::BuildIndustryNear(type_id, anchor, max_ring) {
                 local tile = GSMap.GetTileIndex(x, y);
                 if (!GSMap.IsValidTile(tile)) continue;
                 if (GSIndustryType.BuildIndustry(type_id, tile)) {
+                    // Stage 1.10 — flag the spawned industry as
+                    // GS-funded so HandleIndustryOpen skips the
+                    // HQ-first / raw-filter gates for it.
+                    local iid = GSIndustry.GetIndustryID(tile);
+                    if (GSIndustry.IsValidIndustry(iid)) {
+                        if (this.gs_funded_industries == null) {
+                            this.gs_funded_industries = {};
+                        }
+                        this.gs_funded_industries[iid] <- true;
+                    }
                     return tile;
                 }
             }
@@ -1591,6 +2566,7 @@ function MainGS::RunPostGenSetup() {
     GSLog.Info("[postgen] Corner setup complete (4 corners processed).");
 }
 
+
 // Integer square root (deterministic; avoids float sqrt and any
 // Squirrel math-lib sandbox concerns). Returns floor(sqrt(n)) for
 // n >= 0, 0 otherwise.
@@ -1776,6 +2752,7 @@ function MainGS::GatherOutposts(in_grace) {
     }
     return { list = list, seen = seen };
 }
+
 
 // --- labels (monthly) ----------------------------------------------
 //
@@ -2512,6 +3489,7 @@ function MainGS::ProcessMonthEnd() {
     // Step 1: gather Outposts, sync labels, run per-Outpost state
     // machine (which fires the depletion / demolition news).
     local outposts = this.GatherOutposts(in_grace);
+
     this.LogOutpostInventory(outposts, in_grace);
     this.SyncLabels(outposts);
     this.SyncSigns(outposts, in_grace);
@@ -2531,6 +3509,9 @@ function MainGS::ProcessMonthEnd() {
     // AFTER the territory recompute, so it reads fresh borders. Stub at
     // 1.6 (no enemy); see CheckHQEnemyTerritoryLoss.
     this.CheckHQEnemyTerritoryLoss(claim);
+
+    // (The Stage 1.10 MonthlyHQSupplyTick was removed along with the
+    // HQ-MATE-supply mechanism on 2026-06-01.)
 
     if (in_grace) {
         GSLog.Info("");
@@ -2599,25 +3580,43 @@ function MainGS::LogOutpostInventory(outposts, in_grace) {
 // 1.7 the array carries a single (human) row.
 function MainGS::UpdateTerritoryGoal(shares, tgt_pct) {
     if (this.territory_goals == null) this.territory_goals = {};
+
+    // Per-company goals — visible to the owning company only. Text
+    // shows just that company's current share.
     foreach (row in shares) {
         local company = (row.company == -1)
             ? GSCompany.COMPANY_INVALID : row.company;
         local label = (row.company == this.human_company || row.company == -1)
-            ? "Territory owned" : (this.ColourName(this.CompanyColour(row.company)) + " territory");
-        local txt = label + ": " + row.pct + "%  (win at " + tgt_pct + "%)";
+            ? "Your territory" : (this.ColourName(this.CompanyColour(row.company)) + " territory");
+        local txt = label + ": " + row.pct + "%";
         local existing = (row.company in this.territory_goals)
             ? this.territory_goals[row.company] : -1;
         if (existing == -1 || !GSGoal.IsValidGoal(existing)) {
             local gid = GSGoal.New(company, txt, GSGoal.GT_NONE, 0);
             this.territory_goals[row.company] <- (gid == null ? -1 : gid);
-            // Keep the legacy single-company field in sync for the human
-            // so older saves and any stray reads still resolve.
             if (row.company == this.human_company) {
                 this.territory_goal = this.territory_goals[row.company];
             }
         } else {
             GSGoal.SetText(existing, txt);
         }
+    }
+
+    // Global goal — visible to every company under the "Global" tab.
+    // Shows the win threshold + current leader (single-player Stage
+    // 1.10 = the only company; Stage 2.x extends to N companies).
+    local leader_pct = 0;
+    foreach (row in shares) {
+        if (row.pct > leader_pct) leader_pct = row.pct;
+    }
+    local global_txt = "Sudden-death victory at " + tgt_pct +
+        "% map coverage. Current leader: " + leader_pct + "%.";
+    if (this.global_goal == -1 || !GSGoal.IsValidGoal(this.global_goal)) {
+        local ggid = GSGoal.New(GSCompany.COMPANY_INVALID, global_txt,
+                                GSGoal.GT_NONE, 0);
+        this.global_goal = (ggid == null) ? -1 : ggid;
+    } else {
+        GSGoal.SetText(this.global_goal, global_txt);
     }
 }
 
@@ -2676,13 +3675,11 @@ function MainGS::CheckVictory(claim) {
     GSLog.Info("  Target:        " + tgt_pct + "%");
     GSLog.Info("  Game continues; this flag will not fire again.");
     GSLog.Info("************************************************************");
-    GSNews.Create(
-        GSNews.NT_GENERAL,
-        "Stage 1 victory: " + pct + "% of the map claimed by your Outposts.",
-        this.human_company,
-        GSNews.NR_NONE,
-        0
-    );
+    // Stage 1.10 — orchestrator fires a victory pop-up for the
+    // winner AND loss popups for any other live companies (Stage 2.x
+    // multi-company path; Stage 1 single-player has no opponents so
+    // only the winner sees a popup).
+    this.AnnounceTileRatioVictory(this.human_company, pct);
 }
 
 function MainGS::BuildClaimMatrix(outposts) {
@@ -2857,6 +3854,20 @@ function MainGS::Save() {
         hq_relocation                  = {},
         company_founding               = {},
         territory_goals                = {},
+        // Stage 1.10 — single-player opening state.
+        welcome_shown                    = {},
+        welcome_nudge_sent               = {},
+        hq_seen                          = {},
+        gs_funded_industries             = {},
+        welcome_story_page               = this.welcome_story_page,
+        welcome_story_page_company       = {},
+        hq_reward_paid                   = {},
+        outpost_count                    = {},
+        hq_corner_warning_sent           = {},
+        pre_hq_industry_warning_sent     = {},
+        pre_hq_raw_warning_sent          = {},
+        news_suppression_configured      = this.news_suppression_configured,
+        global_goal                      = this.global_goal,
     };
     if (this.prev_marked_for_demolition != null) {
         foreach (t, _ in this.prev_marked_for_demolition) {
@@ -2950,6 +3961,57 @@ function MainGS::Save() {
             };
         }
     }
+    // Stage 1.10 — single-player opening state.
+    if (this.welcome_shown != null) {
+        foreach (cid, v in this.welcome_shown) {
+            out.welcome_shown[cid.tostring()] <- v;
+        }
+    }
+    if (this.welcome_nudge_sent != null) {
+        foreach (cid, v in this.welcome_nudge_sent) {
+            out.welcome_nudge_sent[cid.tostring()] <- v;
+        }
+    }
+    if (this.hq_seen != null) {
+        foreach (cid, v in this.hq_seen) {
+            out.hq_seen[cid.tostring()] <- v;
+        }
+    }
+    if (this.gs_funded_industries != null) {
+        foreach (iid, v in this.gs_funded_industries) {
+            out.gs_funded_industries[iid.tostring()] <- v;
+        }
+    }
+    if (this.hq_reward_paid != null) {
+        foreach (cid, v in this.hq_reward_paid) {
+            out.hq_reward_paid[cid.tostring()] <- v;
+        }
+    }
+    if (this.outpost_count != null) {
+        foreach (cid, n in this.outpost_count) {
+            out.outpost_count[cid.tostring()] <- n;
+        }
+    }
+    if (this.hq_corner_warning_sent != null) {
+        foreach (cid, v in this.hq_corner_warning_sent) {
+            out.hq_corner_warning_sent[cid.tostring()] <- v;
+        }
+    }
+    if (this.pre_hq_industry_warning_sent != null) {
+        foreach (cid, v in this.pre_hq_industry_warning_sent) {
+            out.pre_hq_industry_warning_sent[cid.tostring()] <- v;
+        }
+    }
+    if (this.pre_hq_raw_warning_sent != null) {
+        foreach (cid, v in this.pre_hq_raw_warning_sent) {
+            out.pre_hq_raw_warning_sent[cid.tostring()] <- v;
+        }
+    }
+    if (this.welcome_story_page_company != null) {
+        foreach (cid, pid in this.welcome_story_page_company) {
+            out.welcome_story_page_company[cid.tostring()] <- pid;
+        }
+    }
     return out;
 }
 
@@ -2982,6 +4044,22 @@ function MainGS::Load(version, data) {
     this.claim_matrix                   = {};
     this.company_founding               = {};
     this.territory_goals                = {};
+    // Stage 1.10 — single-player opening state.
+    this.welcome_shown                  = {};
+    this.welcome_nudge_sent             = {};
+    this.hq_seen                        = {};
+    this.raw_industry_types             = {};   // re-resolved lazily after GRF load
+    this.raw_industry_types_resolved    = false;
+    this.gs_funded_industries           = {};
+    this.welcome_story_page             = -1;
+    this.welcome_story_page_company     = {};
+    this.hq_reward_paid                 = {};
+    this.outpost_count                  = {};
+    this.hq_corner_warning_sent         = {};
+    this.pre_hq_industry_warning_sent   = {};
+    this.pre_hq_raw_warning_sent        = {};
+    this.news_suppression_configured    = false;
+    this.global_goal                    = -1;
 
     if (typeof data != "table") {
         GSLog.Warning("Load v" + version + ": unexpected data shape, resetting");
@@ -3107,6 +4185,74 @@ function MainGS::Load(version, data) {
                 closes_sign = e.closes_sign,
             };
         }
+    }
+    // Stage 1.10 — single-player opening state.
+    if ("welcome_shown" in data && typeof data.welcome_shown == "table") {
+        foreach (k, v in data.welcome_shown) {
+            this.welcome_shown[k.tointeger()] <- v;
+        }
+    }
+    if ("welcome_nudge_sent" in data &&
+        typeof data.welcome_nudge_sent == "table") {
+        foreach (k, v in data.welcome_nudge_sent) {
+            this.welcome_nudge_sent[k.tointeger()] <- v;
+        }
+    }
+    if ("hq_seen" in data && typeof data.hq_seen == "table") {
+        foreach (k, v in data.hq_seen) {
+            this.hq_seen[k.tointeger()] <- v;
+        }
+    }
+    if ("gs_funded_industries" in data &&
+        typeof data.gs_funded_industries == "table") {
+        foreach (k, v in data.gs_funded_industries) {
+            this.gs_funded_industries[k.tointeger()] <- v;
+        }
+    }
+    if ("welcome_story_page" in data) {
+        this.welcome_story_page = data.welcome_story_page;
+    }
+    if ("hq_reward_paid" in data &&
+        typeof data.hq_reward_paid == "table") {
+        foreach (k, v in data.hq_reward_paid) {
+            this.hq_reward_paid[k.tointeger()] <- v;
+        }
+    }
+    if ("outpost_count" in data &&
+        typeof data.outpost_count == "table") {
+        foreach (k, n in data.outpost_count) {
+            this.outpost_count[k.tointeger()] <- n;
+        }
+    }
+    if ("hq_corner_warning_sent" in data &&
+        typeof data.hq_corner_warning_sent == "table") {
+        foreach (k, v in data.hq_corner_warning_sent) {
+            this.hq_corner_warning_sent[k.tointeger()] <- v;
+        }
+    }
+    if ("pre_hq_industry_warning_sent" in data &&
+        typeof data.pre_hq_industry_warning_sent == "table") {
+        foreach (k, v in data.pre_hq_industry_warning_sent) {
+            this.pre_hq_industry_warning_sent[k.tointeger()] <- v;
+        }
+    }
+    if ("pre_hq_raw_warning_sent" in data &&
+        typeof data.pre_hq_raw_warning_sent == "table") {
+        foreach (k, v in data.pre_hq_raw_warning_sent) {
+            this.pre_hq_raw_warning_sent[k.tointeger()] <- v;
+        }
+    }
+    if ("welcome_story_page_company" in data &&
+        typeof data.welcome_story_page_company == "table") {
+        foreach (k, pid in data.welcome_story_page_company) {
+            this.welcome_story_page_company[k.tointeger()] <- pid;
+        }
+    }
+    if ("news_suppression_configured" in data) {
+        this.news_suppression_configured = data.news_suppression_configured;
+    }
+    if ("global_goal" in data) {
+        this.global_goal = data.global_goal;
     }
     GSLog.Info("");
     GSLog.Info("[load] Save file restored. Version recorded: " + version);

@@ -26,12 +26,12 @@
  */
 
 grf {
-    grfid:                  "JP\01\01";
+    grfid:                  "YK\01\01";
     name:                   string(STR_GRF_NAME);
     desc:                   string(STR_GRF_DESC);
     url:                    string(STR_GRF_URL);
-    version:                9;          /* Stage 1.9 */
-    min_compatible_version: 9;          /* Stage 1.9 industry-tile + perimeter rewrite is not save-compatible with v8 */
+    version:                110;        /* Stage 1.10 = 1.10 encoded as MAJOR*100+MINOR. "Warworks (V1.10)" rename + single-player opening (HQ-first gate, GS-injected first-Outpost MATE, £1M cash, raw producers hidden). */
+    min_compatible_version: 110;        /* Stage 1.10 GS-injection + HQ-first gate state not save-compatible with v9 (encoded as 9). */
 
     /* NOTE: conversion ratios are NOT NewGRF parameters. NML def_value
      * only seeds the GUI; a GRF loaded without explicit config reads its
