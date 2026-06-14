@@ -329,6 +329,42 @@ working area with `GSTile.RaiseTile` / `GSTile.LowerTile` to build a
 1-tile hill, or build a small parallel fixture in a different map
 quadrant where terrain naturally permits.
 
+## Phase 3 — construction + vehicle-management probes (2026-06-14, DONE)
+
+Scenario: `testing/scenarios/s2.1_phase3_construction_probes.nut`.
+16/16 cases PASS at @seed:17. Verifies the rail-side primitives the
+§S2-5 sweep depends on under the victim's `GSCompanyMode`:
+
+| primitive                                       | verdict | notes                                                                 |
+|-------------------------------------------------|---------|-----------------------------------------------------------------------|
+| `GSVehicle.SendVehicleToDepot(loco)`            | CAN-DO  | running train autopilots to its home depot                            |
+| `GSVehicle.SellVehicle(loco)` parked in depot   | CAN-DO  | sold loco_id immediately fails `IsValidVehicle`                       |
+| `GSRail.BuildRailDepot(tile, front)` at remote (b.base_x + 18) | CAN-DO  | flat 2×1 area + 1 rail track tile under front → depot builds          |
+
+Engine doesn't enforce mod-territory rules; the victim can build /
+send / sell their own assets regardless of where the tile sits in
+the §S2 ownership matrix. This validates §S2-5 steps 1 (sell trains
+in foreign rail depots) and 3 (build adjacent depot for sacrificial
+loco) at the API level. The actual sacrificial-crash mechanism is
+Phase 4.
+
+Implicitly verified elsewhere:
+- `GSVehicle.BuildVehicle` — Phase 4 sacrificial loco build.
+- `GSVehicle.StartStopVehicle` — Phase 1 fixture + Phase 4.
+- `GSOrder.AppendOrder` — Phase 1 + Phase 4.
+- `GSRail.BuildRailTrack` — Phase 1 + Phase 3 inline.
+
+Out of scope for this scenario (covered later):
+- `BuildShipDepot`, `BuildDock` — Phase 5 (water).
+- Airport-related primitives — Phase 6 (planes + airports).
+- Cross-co build under conqueror's mode targeting foreign tiles —
+  established by Phase 2a as universally REFUSED for demolish; build
+  follows the same ownership boundary, so by symmetry conqueror
+  cannot build on the victim's existing infra tiles either. Not
+  separately tested.
+
+---
+
 ## Phase 4 — sacrificial-crash dry run (2026-06-14, DONE)
 
 Scenario `testing/scenarios/s2.1_phase4_sacrificial_crash.nut`,
