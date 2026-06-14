@@ -57,20 +57,31 @@ function RunTests(t) {
 	}
 
 	// --- Post-build geometry sanity ----------------------------------
-	t.Case("supplier_at_24_34");
-	t.AssertEq(b.supplier_tile, GSMap.GetTileIndex(24, 34), null);
+	// Asserts are STRUCTURAL — they check the relationships the rest
+	// of Phase 2+ relies on, not the absolute coordinates (the fixture
+	// is anchor-relative since the 2026-06-14 auto-locate refactor;
+	// pinning literal tile indices would break on any seed where the
+	// flat-region scan lands the fixture somewhere other than (24,34)).
 
-	t.Case("outpost_at_32_34");
-	t.AssertEq(b.outpost_tile, GSMap.GetTileIndex(32, 34), null);
+	t.Case("base_resolved");
+	t.AssertTrue(b.base_x >= 2 && b.base_y >= 6,
+		"base resolved at sane coordinates: (" + b.base_x + "," + b.base_y + ")");
 
-	t.Case("station_a_at_24_30");
-	t.AssertEq(b.station_a, GSMap.GetTileIndex(24, 30), null);
+	t.Case("supplier_to_outpost_distance");
+	t.AssertEq(GSMap.GetTileX(b.outpost_tile) - GSMap.GetTileX(b.supplier_tile), 8,
+		"Outpost is 8 tiles east of supplier");
 
-	t.Case("station_b_at_32_30");
-	t.AssertEq(b.station_b, GSMap.GetTileIndex(32, 30), null);
+	t.Case("rail_row_offset");
+	t.AssertEq(GSMap.GetTileY(b.supplier_tile) - GSMap.GetTileY(b.station_a), 4,
+		"station A is 4 tiles north of supplier");
 
-	t.Case("depot_at_23_30");
-	t.AssertEq(b.depot_tile, GSMap.GetTileIndex(23, 30), null);
+	t.Case("stations_aligned_on_rail_row");
+	t.AssertEq(GSMap.GetTileY(b.station_a), GSMap.GetTileY(b.station_b),
+		"both stations sit on the same rail row");
+
+	t.Case("depot_west_of_station_a");
+	t.AssertEq(GSMap.GetTileX(b.station_a) - GSMap.GetTileX(b.depot_tile), 1,
+		"depot is 1 tile west of station A");
 
 	t.Case("train_shape");
 	// GSVehicle.GetNumWagons reports total parts INCLUDING the loco

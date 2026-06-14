@@ -110,9 +110,13 @@ function RunTests(t) {
 	// behaviour so a future engine bump that loosens the rule gets
 	// caught.
 
-	local track_probe   = GSMap.GetTileIndex(29, 30);  // middle of gap
-	local stationA_mid  = GSMap.GetTileIndex(25, 30);
-	local stationB_mid  = GSMap.GetTileIndex(33, 30);
+	// Probe-target tiles come from the SpikeBuilder fields populated
+	// by _ComputeGeometry — anchor-relative, so the scenario keeps
+	// working under the auto-locate refactor (2026-06-14) regardless
+	// of which flat patch the scan picks.
+	local track_probe   = b.track_middle;
+	local stationA_mid  = b.station_a_middle;
+	local stationB_mid  = b.station_b_middle;
 
 	// 1. Rail track tile (29, 30) under conqueror. REFUSED expected.
 	_probe(t, conqueror, track_probe,  true, "c_rail_track");

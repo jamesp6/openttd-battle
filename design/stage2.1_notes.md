@@ -53,11 +53,24 @@ Train: 1 engine + 5 MATE-refit wagons. Orders A=`OF_NONE`,
 B=`OF_UNLOAD | OF_NO_LOAD`. Single-platform terminus at B forces vanilla
 auto-reverse.
 
-### Seed lock
+### Seed lock + auto-locate refactor
 
-- **Seed 17, map 6 (64×64), temperate, smoothness=0, variety=0.**
-  Sweep 1..30 on the openttd-test VM (2026-06-14) — only seed 17 (and
-  later 24, 25, 27) reached `train_shape`; seed 17 was the first.
+- **Original seed lock: 17, map 6 (64×64), temperate, smoothness=0,
+  variety=0.** Sweep 1..30 on the openttd-test VM (2026-06-14) — only
+  seed 17 (and later 24, 25, 27) reached `train_shape`; seed 17 was
+  the first.
+- **2026-06-14 auto-locate refactor: SpikeBuilder now floats the
+  fixture on any seed.** `_ResolveBase` runs a two-pass scan from
+  map centre — pass 1 looks for a fully-flat 12×7 region (works on
+  most seeds); pass 2 relaxes the requirement to only the 20 tiles
+  the fixture actually BUILDS on (industries + depot + station
+  platforms), tolerating slopes on the 5 track gap tiles. Verified
+  PASS across seeds 1, 5, 7, 10, 13, 15, 17, 20, 21, 25, 30, 42, 99,
+  100, 4242, 9999.
+- The headless scenarios keep `@seed:17` pinned for regression
+  determinism. The standalone SpikeGS in `testing/spike_gs/main.nut`
+  passes no anchor so the laptop operator can start a game with any
+  seed and the fixture still materialises.
 
 ### Amendments to the task-file geometry
 

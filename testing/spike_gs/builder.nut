@@ -5,17 +5,27 @@
  *               (testing/scenarios/s2.1_spike_fixture.nut), so the
  *               same geometry exercises both probe paths.
  *
- * Fixture (locked in CLAUDE.md + design/stage2.1_tasks.md, with the
- * 2026-06-14 amendment: HQ dropped from the shared fixture because it
- * collides with the rail row at y=30 and is not itself a Phase 1
- * dependency. Phase 2's HQ-refused probe builds its HQ ad-hoc):
+ * Fixture geometry (locked in CLAUDE.md + design/stage2.1_tasks.md,
+ * with the 2026-06-14 amendments: HQ dropped from the shared fixture
+ * because it collides with the rail row and is not a Phase 1
+ * dependency; coordinates expressed RELATIVE to the supplier's NW
+ * corner (`base_x`, `base_y`) which `_ResolveBase` resolves either
+ * from an explicit anchor or by scanning for the first flat 12×7
+ * region near the map centre — the fixture floats on any seed):
  *
- *     Outpost industry               (32, 34)   3x3
- *     [TEST] All Supplies            (24, 34)   2x2   8 W of Outpost
- *     Station A (load, 3 plat NE_SW) (24, 30)         24..26, y=30
- *     Station B (unload, 3 plat)     (32, 30)         32..34, y=30
- *     Track                          27..31, y=30     5 straight tiles
- *     Rail depot                     (23, 30) front (24, 30)
+ *     Outpost industry               (bx+8, by+0)   3x3
+ *     [TEST] All Supplies            (bx+0, by+0)   2x2   8 W of Outpost
+ *     Station A (load, 3 plat NE_SW) (bx+0, by-4)         bx+0..bx+2
+ *     Station B (unload, 3 plat)     (bx+8, by-4)         bx+8..bx+10
+ *     Track                          bx+3..bx+7, by-4     5 straight tiles
+ *     Rail depot                     (bx-1, by-4) front (bx+0, by-4)
+ *
+ * Caller-facing probe-target tiles (all on the rail row, y = by-4):
+ *
+ *     station_a_middle = bx+1   station_b_middle = bx+9
+ *     track_middle     = bx+5
+ *     signal_tile      = bx+3   signal_front     = bx+4
+ *     waypoint_tile    = bx+6
  *
  * Train = 1 loco + 5 MATE-refit wagons. Orders: A=OF_NONE, B=OF_UNLOAD|
  * OF_NO_LOAD. Single platform at B forces vanilla auto-reverse.
@@ -45,20 +55,48 @@ class SpikeBuilder {
 	supplier_type = -1;
 	railtype     = -1;
 
-	// Materialised geometry (filled as steps complete)
-	supplier_tile = -1;
-	outpost_tile  = -1;
-	station_a    = -1;
-	station_b    = -1;
-	depot_tile   = -1;
-	depot_front  = -1;
+	// Anchor of the fixture. base_x / base_y = the SUPPLIER's NW corner.
+	// Resolved by _ResolveBase via a flat-region scan unless the caller
+	// passes an explicit anchor to the constructor. All other geometry
+	// is computed relative to (base_x, base_y) so the fixture floats on
+	// any seed without coordinate-equality assertions breaking.
+	base_x       = -1;
+	base_y       = -1;
+
+	// Materialised geometry (filled as steps complete). All are tile
+	// indices, computed from the resolved base + the canonical offset
+	// table in _ComputeGeometry().
+	supplier_tile     = -1;   // base_x+0,  base_y+0  (NW of 2x2)
+	outpost_tile      = -1;   // base_x+8,  base_y+0  (NW of 3x3)
+	station_a         = -1;   // base_x+0,  base_y-4  (NW of 3 plat NE_SW)
+	station_b         = -1;   // base_x+8,  base_y-4
+	depot_tile        = -1;   // base_x-1,  base_y-4
+	depot_front       = -1;   // base_x+0,  base_y-4  (= station_a NW)
+
+	// Convenience tiles exposed for the demolition-probe matrix. Same
+	// canonical offsets the scripted-test scenarios used to hard-code
+	// at the absolute (25, 30) / (33, 30) / (29, 30) / (27, 30) /
+	// (30, 30) coordinates pre-auto-locate.
+	station_a_middle  = -1;   // base_x+1,  base_y-4   (middle of station A)
+	station_b_middle  = -1;   // base_x+9,  base_y-4   (middle of station B)
+	track_middle      = -1;   // base_x+5,  base_y-4   (middle of 5-tile gap)
+	signal_tile       = -1;   // base_x+3,  base_y-4   (gap, depot side)
+	signal_front      = -1;   // base_x+4,  base_y-4   (next track east)
+	waypoint_tile     = -1;   // base_x+6,  base_y-4   (gap, station-B side)
+
 	loco         = -1;
 	wagons       = null;   // array of vehicle ids
 
-	constructor(company, harness, auto_start = true) {
+	// Optional explicit anchor — if non-null, used verbatim as
+	// (base_x, base_y) instead of running the flat-region scan.
+	// Useful for regression-locking the fixture to a known seed/tile.
+	_anchor      = -1;
+
+	constructor(company, harness, auto_start = true, anchor = -1) {
 		this.company    = company;
 		this.t          = harness;
 		this.auto_start = auto_start;
+		this._anchor    = anchor;
 		this.wagons     = [];
 	}
 
@@ -113,11 +151,64 @@ class SpikeBuilder {
 		return GSMap.TILE_INVALID;
 	}
 
+	// List of (dx, dy) offsets — relative to the bounding-box NW corner
+	// — that must be SLOPE_FLAT for the fixture to build. The 5 track
+	// gap tiles ((bx+3..bx+7, by-4) → offsets (4..8, 0)) are NOT in
+	// this list because BuildRailTrack tolerates non-flat slopes.
+	// Everything else (industries, depot, station platforms) demands flat.
+	//
+	// Bounding box NW corner = (base_x - 1, base_y - 4) so offsets:
+	//   depot       = (0, 0)
+	//   station_a   = (1, 0), (2, 0), (3, 0)
+	//   station_b   = (9, 0), (10, 0), (11, 0)
+	//   supplier    = (1, 4), (2, 4), (1, 5), (2, 5)
+	//   outpost     = (9, 4)..(11, 4) × (9, 5)..(11, 5) × (9, 6)..(11, 6)
+	function _required_flat_offsets() {
+		return [
+			[0, 0],
+			[1, 0], [2, 0], [3, 0],
+			[9, 0], [10, 0], [11, 0],
+			[1, 4], [2, 4], [1, 5], [2, 5],
+			[9, 4], [10, 4], [11, 4],
+			[9, 5], [10, 5], [11, 5],
+			[9, 6], [10, 6], [11, 6],
+		];
+	}
+
+	// Spiral outward from (cx, cy) looking for an NW corner where every
+	// `_required_flat_offsets()` position is flat + buildable. Tiles
+	// between those positions are NOT checked (they're decorative
+	// frontage or sloped track tiles).
+	function _find_partial_flat_anchor(cx, cy, max_r) {
+		local offsets = this._required_flat_offsets();
+		for (local r = 0; r <= max_r; r++) {
+			for (local dx = -r; dx <= r; dx++) {
+				for (local dy = -r; dy <= r; dy++) {
+					local adx = (dx < 0) ? -dx : dx;
+					local ady = (dy < 0) ? -dy : dy;
+					if (r > 0 && adx != r && ady != r) continue;
+					local ox = cx + dx, oy = cy + dy;
+					if (ox < 2 || oy < 2) continue;
+					local ok = true;
+					foreach (off in offsets) {
+						if (!this._flat(this._xy(ox + off[0], oy + off[1]))) {
+							ok = false;
+							break;
+						}
+					}
+					if (ok) return this._xy(ox, oy);
+				}
+			}
+		}
+		return GSMap.TILE_INVALID;
+	}
+
 	// --- pipeline ----------------------------------------------------
 
 	function BuildAll() {
 		this._TopUpCash();
 		if (!this._ResolveTypes())   return false;
+		if (!this._ResolveBase())    return false;
 		if (!this._BuildSupplier())  return false;
 		if (!this._BuildOutpost())   return false;
 		if (!this._BuildRail())      return false;
@@ -178,20 +269,90 @@ class SpikeBuilder {
 	// HQ ad-hoc on demand. Method intentionally absent so any caller
 	// expecting it errors loudly rather than silently regressing.
 
+	function _ResolveBase() {
+		// Bounding box for the canonical fixture (NW corner at the
+		// depot's tile, extending 12 east to the Outpost's east edge
+		// and 7 south to the Outpost's south edge):
+		//   NW = (base_x - 1, base_y - 4)         (depot tile)
+		//   SE = (base_x + 10, base_y + 2)        (Outpost SE corner)
+		// → 12 wide × 7 tall flat region needed.
+
+		local W = 12, H = 7;
+
+		// If the caller explicitly pinned an anchor, honour it
+		// verbatim — useful for regression locking. Otherwise scan
+		// outward from the map centre for the first flat W×H region
+		// and derive (base_x, base_y) from its NW corner.
+		local bx, by;
+		if (this._anchor != -1 && GSMap.IsValidTile(this._anchor)) {
+			bx = GSMap.GetTileX(this._anchor);
+			by = GSMap.GetTileY(this._anchor);
+		} else {
+			local cx = GSMap.GetMapSizeX() / 2;
+			local cy = GSMap.GetMapSizeY() / 2;
+
+			// Pass 1: strict — require the FULL bounding box flat.
+			// Fastest path; works on most seeds.
+			local nw = this._find_flat_rect_near(cx - 1, cy - 4, W, H, 40);
+
+			// Pass 2: relaxed — only the 20 tiles actually BUILT need
+			// to be flat. The 5 track gap tiles and the unused frontage
+			// can be sloped. Verified by sweep (seeds 5, 42) where the
+			// strict pass fails but enough mandatory positions land
+			// flat in a wider radius.
+			if (nw == GSMap.TILE_INVALID) {
+				this._say("strict flat scan failed; trying partial scan");
+				nw = this._find_partial_flat_anchor(cx - 1, cy - 4, 50);
+			}
+
+			if (nw == GSMap.TILE_INVALID) {
+				return this._step("base_resolved", false,
+					"no anchor with required-flat tiles within radius 50 of centre");
+			}
+			// base_x / base_y = supplier NW = NW corner + (1, 4).
+			bx = GSMap.GetTileX(nw) + 1;
+			by = GSMap.GetTileY(nw) + 4;
+		}
+
+		this.base_x = bx;
+		this.base_y = by;
+		this._ComputeGeometry();
+
+		return this._step("base_resolved", true,
+			"supplier_NW=(" + bx + "," + by + ")");
+	}
+
+	function _ComputeGeometry() {
+		local bx = this.base_x, by = this.base_y;
+		this.supplier_tile    = this._xy(bx + 0, by + 0);
+		this.outpost_tile     = this._xy(bx + 8, by + 0);
+		this.station_a        = this._xy(bx + 0, by - 4);
+		this.station_b        = this._xy(bx + 8, by - 4);
+		this.depot_tile       = this._xy(bx - 1, by - 4);
+		this.depot_front      = this._xy(bx + 0, by - 4);
+		this.station_a_middle = this._xy(bx + 1, by - 4);
+		this.station_b_middle = this._xy(bx + 9, by - 4);
+		this.track_middle     = this._xy(bx + 5, by - 4);
+		this.signal_tile      = this._xy(bx + 3, by - 4);
+		this.signal_front     = this._xy(bx + 4, by - 4);
+		this.waypoint_tile    = this._xy(bx + 6, by - 4);
+	}
+
 	function _BuildSupplier() {
-		// BuildIndustry is exact-tile placement; if (24,34) is unsuitable
-		// the seed is wrong and the spike author has to bump @seed:N.
-		local tile = this._xy(24, 34);
-		local ok = GSIndustryType.BuildIndustry(this.supplier_type, tile);
-		if (ok) this.supplier_tile = tile;
-		return this._step("supplier_built", ok, "tile=(24,34)");
+		// Computed in _ResolveBase / _ComputeGeometry; placement is
+		// exact-tile via BuildIndustry. If the flat-region scan picked
+		// a region with a sub-tile obstruction (industry placement
+		// has tighter rules than IsBuildable in some edge cases), the
+		// scenario stops here.
+		local ok = GSIndustryType.BuildIndustry(this.supplier_type, this.supplier_tile);
+		return this._step("supplier_built", ok,
+			"tile=(" + this.base_x + "," + this.base_y + ")");
 	}
 
 	function _BuildOutpost() {
-		local tile = this._xy(32, 34);
-		local ok = GSIndustryType.BuildIndustry(this.outpost_type, tile);
-		if (ok) this.outpost_tile = tile;
-		return this._step("outpost_built", ok, "tile=(32,34)");
+		local ok = GSIndustryType.BuildIndustry(this.outpost_type, this.outpost_tile);
+		return this._step("outpost_built", ok,
+			"tile=(" + (this.base_x + 8) + "," + this.base_y + ")");
 	}
 
 	function _BuildRail() {
@@ -206,29 +367,28 @@ class SpikeBuilder {
 		}
 
 		local NE = GSRail.RAILTRACK_NE_SW;
-		local stA = this._xy(24, 30);   // station A NW corner; tiles 24..26
-		local stB = this._xy(32, 30);   // station B NW corner; tiles 32..34
-		local dep = this._xy(23, 30);
-		local depF = this._xy(24, 30);
+		local bx = this.base_x;
+		local ry = this.base_y - 4;   // rail row y
 
 		local sA_ok = false, sB_ok = false, track_ok = true, dep_ok = false;
 		{
 			local cm = GSCompanyMode(this.company);
-			sA_ok = GSRail.BuildRailStation(stA, NE, 1, 3, GSStation.STATION_NEW);
-			sB_ok = GSRail.BuildRailStation(stB, NE, 1, 3, GSStation.STATION_NEW);
-			// Track gap: x=27..31 at y=30.
-			for (local x = 27; x <= 31; x++) {
-				if (!GSRail.BuildRailTrack(this._xy(x, 30), NE)) track_ok = false;
+			sA_ok = GSRail.BuildRailStation(this.station_a, NE, 1, 3, GSStation.STATION_NEW);
+			sB_ok = GSRail.BuildRailStation(this.station_b, NE, 1, 3, GSStation.STATION_NEW);
+			// Track gap: bx+3..bx+7 at rail row y. (Stations occupy
+			// bx..bx+2 and bx+8..bx+10.)
+			for (local x = bx + 3; x <= bx + 7; x++) {
+				if (!GSRail.BuildRailTrack(this._xy(x, ry), NE)) track_ok = false;
 			}
-			dep_ok = GSRail.BuildRailDepot(dep, depF);
+			dep_ok = GSRail.BuildRailDepot(this.depot_tile, this.depot_front);
 		}
 
-		if (sA_ok) this.station_a = stA;
-		if (sB_ok) this.station_b = stB;
-		if (dep_ok) {
-			this.depot_tile  = dep;
-			this.depot_front = depF;
-		}
+		// Geometry tiles already populated by _ComputeGeometry; clear
+		// them on partial failure so the harness sees -1 rather than a
+		// half-real coordinate.
+		if (!sA_ok)  this.station_a   = -1;
+		if (!sB_ok)  this.station_b   = -1;
+		if (!dep_ok) { this.depot_tile = -1; this.depot_front = -1; }
 
 		local ok = sA_ok && sB_ok && track_ok && dep_ok;
 		return this._step("rail_built", ok,

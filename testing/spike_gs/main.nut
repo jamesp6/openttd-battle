@@ -92,43 +92,37 @@ class SpikeMain extends GSController {
 		           " conqueror=" + conqueror);
 
 		// Extend fixture with a signal + waypoint, same as
-		// s2.1_phase2b1_signal_waypoint_probes.nut.
-		local signal_tile   = GSMap.GetTileIndex(27, 30);
-		local signal_front  = GSMap.GetTileIndex(28, 30);
-		local waypoint_tile = GSMap.GetTileIndex(30, 30);
+		// s2.1_phase2b1_signal_waypoint_probes.nut. Anchor-relative
+		// since the auto-locate refactor (2026-06-14).
 		{
 			local cm = GSCompanyMode(victim);
-			GSRail.BuildSignal(signal_tile, signal_front,
+			GSRail.BuildSignal(b.signal_tile, b.signal_front,
 				GSRail.SIGNALTYPE_NORMAL);
-			GSRail.BuildRailWaypoint(waypoint_tile);
+			GSRail.BuildRailWaypoint(b.waypoint_tile);
 		}
-
-		local track_tile    = GSMap.GetTileIndex(29, 30);
-		local stationA_mid  = GSMap.GetTileIndex(25, 30);
-		local stationB_mid  = GSMap.GetTileIndex(33, 30);
 
 		// Pass 1: conqueror — intact fixture (no CAN-DO outcome will
 		// remove anything, so signs paint a clean before/after).
-		this._Probe(conqueror, track_tile,    "c_track");
-		this._Probe(conqueror, stationA_mid,  "c_sta_A");
-		this._Probe(conqueror, stationB_mid,  "c_sta_B");
-		this._Probe(conqueror, signal_tile,   "c_signal");
-		this._Probe(conqueror, waypoint_tile, "c_waypt");
-		this._Probe(conqueror, b.supplier_tile, "c_supp");
-		this._Probe(conqueror, b.outpost_tile,  "c_outp");
-		this._Probe(conqueror, b.depot_tile,    "c_depot");
+		this._Probe(conqueror, b.track_middle,     "c_track");
+		this._Probe(conqueror, b.station_a_middle, "c_sta_A");
+		this._Probe(conqueror, b.station_b_middle, "c_sta_B");
+		this._Probe(conqueror, b.signal_tile,      "c_signal");
+		this._Probe(conqueror, b.waypoint_tile,    "c_waypt");
+		this._Probe(conqueror, b.supplier_tile,    "c_supp");
+		this._Probe(conqueror, b.outpost_tile,     "c_outp");
+		this._Probe(conqueror, b.depot_tile,       "c_depot");
 
 		// Pass 2: victim (§S2-5 mechanic). CAN-DO outcomes will remove
 		// the probed tile — the sign stays on the resulting clear
 		// ground / wreckage with the verdict frozen in.
-		this._Probe(victim, b.supplier_tile, "v_supp");
-		this._Probe(victim, b.outpost_tile,  "v_outp");
-		this._Probe(victim, b.depot_tile,    "v_depot");
-		this._Probe(victim, stationA_mid,    "v_sta_A");
-		this._Probe(victim, stationB_mid,    "v_sta_B");
-		this._Probe(victim, track_tile,      "v_track");
-		this._Probe(victim, signal_tile,     "v_signal");
-		this._Probe(victim, waypoint_tile,   "v_waypt");
+		this._Probe(victim, b.supplier_tile,    "v_supp");
+		this._Probe(victim, b.outpost_tile,     "v_outp");
+		this._Probe(victim, b.depot_tile,       "v_depot");
+		this._Probe(victim, b.station_a_middle, "v_sta_A");
+		this._Probe(victim, b.station_b_middle, "v_sta_B");
+		this._Probe(victim, b.track_middle,     "v_track");
+		this._Probe(victim, b.signal_tile,      "v_signal");
+		this._Probe(victim, b.waypoint_tile,    "v_waypt");
 
 		GSLog.Info("[spike] probe matrix complete; idling");
 	}

@@ -82,13 +82,14 @@ function RunTests(t) {
 	if (!b.BuildAll()) return;
 
 	// --- Extend the fixture under the victim ----------------------------
-	// Signal on (27, 30) facing east (the rail tile just east of the
-	// station A platform end). Front = (28, 30) — the next track tile.
-	// Waypoint on (30, 30) — replaces the plain rail track there.
+	// Signal at b.signal_tile facing b.signal_front (= rail tile just
+	// east of station A's platform end, facing the next track tile).
+	// Waypoint at b.waypoint_tile (replaces plain rail there).
+	// Anchor-relative since the 2026-06-14 auto-locate refactor.
 
-	local signal_tile   = GSMap.GetTileIndex(27, 30);
-	local signal_front  = GSMap.GetTileIndex(28, 30);
-	local waypoint_tile = GSMap.GetTileIndex(30, 30);
+	local signal_tile   = b.signal_tile;
+	local signal_front  = b.signal_front;
+	local waypoint_tile = b.waypoint_tile;
 
 	local signal_ok = false, waypoint_ok = false;
 	{
@@ -99,11 +100,11 @@ function RunTests(t) {
 	}
 	t.Case("signal_built");
 	t.AssertTrue(signal_ok,
-		"victim built signal at (27,30) facing (28,30): err=" +
+		"victim built signal at b.signal_tile facing b.signal_front: err=" +
 		GSError.GetLastError() + " str=" + GSError.GetLastErrorString());
 	t.Case("waypoint_built");
 	t.AssertTrue(waypoint_ok,
-		"victim built waypoint at (30,30): err=" +
+		"victim built waypoint at b.waypoint_tile: err=" +
 		GSError.GetLastError() + " str=" + GSError.GetLastErrorString());
 	if (!signal_ok || !waypoint_ok) return;
 
