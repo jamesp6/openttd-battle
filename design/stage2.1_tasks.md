@@ -182,15 +182,76 @@ regardless of depot reachability, with a magic-cleanup workaround).
 
 ---
 
-## Phase 7 — Concept doc updates + handoff
+## Phase 7 — Concept doc updates + handoff (DONE 2026-06-14)
 
-- Update concept §S2-8 with spike findings (each class's verdict).
-- Update concept §S2-5 step-by-step path if any class proves
-  REFUSED with no fallback (mechanic redesign required).
-- Write `design/stage2.1_notes.md` with the full verdict matrix +
-  the working seed.
-- Hand off to 2.2 + 2.3 (territory rules + sweep impl) for
-  productionisation.
+- §S2-8 rewritten in `design/concept.md` with the full verdict
+  matrix summary + API gotchas. ✓
+- §S2-5 step-3 train-handling mechanic amended to document the
+  signal-place-then-remove hack the spike found (block-reservation
+  defeat). The other §S2-5 paths (ship build-depot-and-sell, plane
+  sell-in-hangar / send-to-depot) match the spec; no redesign
+  needed. ✓
+- `design/stage2.1_notes.md` carries the full verdict matrix +
+  per-phase recipes + locked seed + API gotchas. ✓
+- Stage 2.1 ships **10 scripted-test scenarios, 203 cases, all
+  PASS**. Verdict matrix is the binding spec for the 2.3 sweep
+  implementation. ✓
+
+## Handoff to 2.2 + 2.3
+
+**For 2.2 (territory rules + multi-co M2):** no new locks needed
+from 2.1. §S2-1..§S2-4 + §S2-6..§S2-9 stand. The mid-flight scope
+reduction (§Stage 2 scope reduction) already covered the single-
+cargo MATE rewrite.
+
+**For 2.3 (sweep impl):** the 2.3 sweep code follows the recipe
+documented per phase in `design/stage2.1_notes.md`. Concrete
+structure (drawn verbatim from the Phase 2a finding):
+
+```
+for each company A:
+    for each A-owned tile that sits on B's territory:
+        with GSCompanyMode(A):
+            attempt A's cleanup primitive:
+                rail tile / signal / waypoint / station / bridge head /
+                tunnel head / road tile / road depot / road station /
+                ship depot / airport tile  →  GSTile.DemolishTile(tile)
+
+                vehicle in own depot                            →  SellVehicle(vid)
+                vehicle in flight / mid-water / mid-rail        →  SendVehicleToDepot(vid)
+                                                                   then poll for arrival,
+                                                                   then SellVehicle.
+
+                trapped train no longer reachable via depot     →  sacrificial-crash recipe
+                                                                   (place TWOWAY signal,
+                                                                    build sacrificial loco,
+                                                                    remove signal when sac
+                                                                    leaves depot, drain
+                                                                    GSEventController for
+                                                                    ET_VEHICLE_CRASHED).
+                industry / HQ tile                              →  skip (§S2-9 lock).
+                occupied depot / bridge / hangar                →  retry next monthly pass;
+                                                                   if persistent, route to
+                                                                   sacrificial-crash.
+```
+
+`design/stage2.1_notes.md` carries the exact API gotchas and
+per-class error codes the sweep code should expect.
+
+**Outstanding non-blocking work** (can be picked up in 2.3 or later
+as polish):
+
+- Dock-tile direct probe (Phase 5 left this inferred). Build dock
+  on natural coastline (find tile via slope-detection scan), probe
+  both puppets.
+- Tunnel-with-train-inside direct probe (Phase 2b3 left this
+  inferred). Build tunnel with a controlled hill width so exit
+  position is deterministic; drive a train through; pause; probe.
+- Visual demo extension (`testing/spike_gs/main.nut`) for Phases
+  3-6. Standalone GS currently only renders Phase 1 fixture +
+  Phase 2 verdict signs. Sacrificial-crash, ship lifecycle, plane
+  lifecycle, RV-in-depot could each be added as visual sequences
+  for the Windows playtest laptop.
 
 ---
 

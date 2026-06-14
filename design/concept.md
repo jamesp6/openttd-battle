@@ -1791,12 +1791,25 @@ ownership matrix:
    train's track to a buildable location and build the depot
    there. Build the cheapest available locomotive in the new
    depot. Refund all build costs to A.
-4. Sacrificial loco exits the depot. Direction of travel is
-   irrelevant — the trapped train's own rail is being
-   progressively demolished elsewhere this same month, so the
-   train hits a dead end and bounce-reverses (vanilla auto-
-   reverse on lost path). Sacrificial and trapped train
-   eventually collide.
+4. Sacrificial loco exits the depot. **Block-reservation defeat
+   via signal-place-then-remove (Stage 2.1 spike finding,
+   2026-06-14):** the signal-free rail row is one block reserved
+   end-to-end by whichever train entered first. Without
+   intervention the two trains alternate perfectly across the
+   block, never co-occupying any tile. To force collision the
+   sweep:
+   - Places a `SIGNALTYPE_NORMAL_TWOWAY` signal on a rail tile
+     between the sacrificial depot and the trapped train. Splits
+     the block in two — block A (sacrificial side) and block B
+     (trapped side).
+   - Sacrificial loco physically advances within block A toward
+     the signal (block A is empty, reservation succeeds).
+   - As soon as sacrificial leaves its depot tile, sweep
+     `GSRail.RemoveSignal` removes the signal under owner's mode.
+     Blocks merge. Engine sees one block with two reserved trains
+     → collision logic fires immediately. `ET_VEHICLE_CRASHED`
+     events for both vehicles.
+   - Verified by `testing/scenarios/s2.1_phase4_sacrificial_crash.nut`.
 5. Crashed vehicles do not refund (vanilla collision = total
    loss).
 6. Wreckage and remaining tiles cleaned up by subsequent monthly
@@ -1805,12 +1818,22 @@ ownership matrix:
 Trains at foreign stations follow the same sacrificial-crash
 path (only depot-parked trains get the clean sell-and-refund).
 
-**Spike unknowns** for trains (resolved by Stage 2.1 spike):
-cross-co rail extension on foreign territory; signal blocking
-on residual foreign rail between sacrificial depot and trapped
-train; bridge/tunnel-only-trapped trains (leave + revisit if
-unreachable); whether any pure-script path forces a vehicle to
-ignore signals on depot exit.
+**Spike unknowns** (RESOLVED by Stage 2.1, 2026-06-14):
+- Cross-co rail extension on foreign territory — engine doesn't
+  enforce mod-territory; victim's `BuildRailDepot` /
+  `BuildRailTrack` CAN-DO on any flat buildable tile.
+- Signal blocking on residual foreign rail between sacrificial
+  depot and trapped train — see signal-place-then-remove hack in
+  step 4 above.
+- Bridge / tunnel-only-trapped trains — bridge head with train on
+  span REFUSES demolish under owner with err=265
+  `ERR_VEHICLE_IN_THE_WAY` (verdict in `stage2.1_phase2b3`); sweep
+  retries on next pass; persistently trapped trains route through
+  the sacrificial-crash mechanism via the signal hack.
+- Whether any pure-script path forces a vehicle to ignore signals
+  on depot exit — NO direct flag exists in `GSOrder` / `GSVehicle`
+  / `GSGameSettings`. The signal-place-then-remove hack above is
+  the workaround.
 
 **Ship handling — build-depot-and-sell.**
 
@@ -1883,27 +1906,70 @@ for a new Outpost the GS reads territory at the footprint centre:
 - `Config.foreign_outpost_fine_mult = 1` (knob; multiplier on
   standard purchase price).
 
-#### S2-8. Cross-company demolition feasibility (spike-resolved)
+#### S2-8. Cross-company demolition feasibility (RESOLVED 2026-06-14)
 
-The 2.1 spike's purpose is to verify the per-tile-class
-demolition paths assumed above. Specifically:
+Stage 2.1 spike landed 10 scripted-test scenarios (203 cases, all
+PASS). Full verdict matrix and per-mechanic notes in
+`design/stage2.1_notes.md`. Headline findings the 2.3 sweep code
+needs:
 
-- Cross-co `GSTile.DemolishTile` under `GSCompanyMode(A)` for
-  every in-scope tile class (rail, signal, waypoint, rail
-  bridge head, rail tunnel head, depot, airport tile, station
-  tile). Per-class verdict matrix.
-- Cross-co `BuildRailDepot`, `BuildShipDepot` on foreign
-  territory (S2-5 train and ship handling depend on it).
-- Cross-co `BuildVehicle` under puppeted mode (sacrificial
-  loco).
-- Whether any pure-script path forces "ignore signals on depot
-  exit" — if not, the bounce-on-dead-end fallback covers it.
-- Cross-co `SendVehicleToDepot`, `SellVehicle`.
+1. **"Puppet = conqueror" is universally REFUSED** with err=261
+   `ERR_OWNED_BY_ANOTHER_COMPANY` on every foreign rail / station /
+   depot / road / airport tile. No pure-script direct-attack path
+   exists. The sweep MUST puppet the foreign infrastructure OWNER
+   (the victim of conquest) and use the GS's omniscient privilege
+   to drive the cleanup.
 
-Spike findings land in `design/stage2.1_notes.md` (to be
-created) and may revise S2-5 mechanics if a class refuses
-across the board. Locks above are the intended policy; spike
-resolves implementation.
+2. **"Puppet = victim" CAN-DO** on the in-scope tile classes
+   (rail track, signal, waypoint, rail bridge head, rail tunnel
+   head, rail station, road station, road depot, ship depot,
+   airport hangar/non-hangar). Same mechanic for all.
+
+3. **Industry tiles (Outpost, supplier) REFUSE under both puppets**
+   with err=1 `ERR_UNKNOWN`. §S2-9 lock confirmed by direct probe.
+
+4. **HQ tile REFUSES under both puppets** — conqueror with err=261,
+   own-puppet with **err=260 `ERR_AREA_NOT_CLEAR`** (engine treats
+   HQ as universally indestructible, not just foreign-protected).
+
+5. **Occupied tiles refuse with err=265 `ERR_VEHICLE_IN_THE_WAY`**
+   under the victim puppet:
+   - rail depot with train inside
+   - rail bridge head with train on the span
+   - airport hangar with plane parked
+   - road depot with RV inside
+   Tunnel-head with train inside is INFERRED to match (same engine
+   code path).
+
+6. **API verdicts under victim mode** all CAN-DO:
+   `SendVehicleToDepot`, `SellVehicle` (parked vehicle),
+   `BuildVehicle` (all VTs), `BuildRailDepot` at arbitrary location,
+   `BuildShipDepot` / `BuildWaterDepot`, `BuildCanal`,
+   `BuildAirport`, `BuildRoadDepot`, `BuildRoadStation`, `BuildRoad`.
+
+7. **`GSMarine.BuildDock` requires sloped coastline** — flat land
+   adjacent to flat canal water refuses with err=266
+   `ERR_SITE_UNSUITABLE`. Sweep does NOT need dock construction (only
+   needs to demolish foreign ones); the 2.3 sweep code can rely on
+   the standard demolition path for dock tiles. Dock-tile demolition
+   verdict INFERRED from the ship-depot pattern (REFUSED conqueror,
+   CAN-DO victim); direct probe deferred to a follow-on.
+
+8. **API gotchas for the 2.3 sweep code:**
+   - `GSAirport.GetHangarOfAirport(station_id)` returns -1 in
+     practice. Scan footprint via `GSAirport.IsHangarTile(tile)`
+     instead.
+   - `GSStation.GetStationID(tile)` returns invalid id on non-marker
+     airport tiles. Scan footprint until the first
+     non-`STATION_INVALID` value.
+   - `GSVehicle.GetNumWagons(loco)` counts the loco part. A "loco
+     + N wagons" train reports `N+1`.
+
+**Tier-D-territory items still impossible** (matches §S2-9): no API
+to flip ownership matrix from script, no event for foreign builds.
+
+**Sacrificial-crash mechanism update for §S2-5 step 3** documented
+in the §S2-5 amendment below.
 
 #### S2-9. Engine-blocked items (consolidated)
 
