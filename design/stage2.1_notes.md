@@ -90,16 +90,97 @@ The remaining tile-class verdicts (Phase 2+) inherit seed 17.
 
 ---
 
-## Phase 2+ — verdict matrix (TODO)
+## Design notes accumulated mid-implementation
 
-Populated as each probe scenario lands. Format:
+- **Phase 4 must assert an actual crash event, not infer.** The
+  scenario polls `GSEvent.ET_VEHICLE_CRASHED` via the event queue
+  and PASSes only when an event arrives whose `GetVehicleID()` is
+  the trapped train or the sacrificial loco. A silent `SellVehicle`
+  fallback (or any cleanup that just removes the vehicle) would
+  satisfy a naive "train no longer exists" check, so that weaker
+  check is not used. Task-file exit criterion updated to match.
+- **`GSVehicle.GetNumWagons` counts the loco** (verified on seed 17).
+  Any 2.3 sweep code that counts attached wagons needs `- 1`.
+
+---
+
+## Phase 2a — demolition probe matrix, fixture tile classes (2026-06-14, DONE)
+
+Scenario: `testing/scenarios/s2.1_phase2a_demolition_probes.nut`.
+20/20 cases PASS at @seed:17, @map:6 on the openttd-test VM. Every
+probe is `GSTile.DemolishTile(tile)` under `GSCompanyMode(puppet)`,
+with the GSError captured. Two passes — conqueror runs first on the
+intact fixture (so the same probe tiles get clean before/after
+readings), then victim runs the §S2-5 sweep mechanic.
+
+| tile class                 | puppet     | verdict | error                                  |
+|----------------------------|------------|---------|----------------------------------------|
+| rail track (gap)           | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| rail station A middle      | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| rail station B middle      | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| industry (supplier)        | conqueror  | REFUSED | err=1   ERR_UNKNOWN                    |
+| industry (Outpost)         | conqueror  | REFUSED | err=1   ERR_UNKNOWN                    |
+| rail depot (train inside)  | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| industry (supplier)        | victim     | REFUSED | err=1   ERR_UNKNOWN                    |
+| industry (Outpost)         | victim     | REFUSED | err=1   ERR_UNKNOWN                    |
+| rail depot (train inside)  | victim     | REFUSED | err=265 ERR_VEHICLE_IN_THE_WAY         |
+| rail station A middle      | victim     | CAN-DO  | —                                      |
+| rail station B middle      | victim     | CAN-DO  | —                                      |
+| rail track (gap)           | victim     | CAN-DO  | —                                      |
+
+### Findings for §S2-5
+
+1. **The "puppet = conqueror" path is universally REFUSED**
+   (`ERR_OWNED_BY_ANOTHER_COMPANY`). No pure-script direct-attack on
+   foreign rail/station/depot exists. Any 2.3 sweep code that tries
+   to puppet the conqueror against a foreign tile will silently fail
+   on every tile. The sweep MUST puppet the foreign infrastructure
+   OWNER (the victim of conquest) and use the GS's omniscient
+   privilege to drive the cleanup.
+
+2. **Puppet-the-victim works on rail / station tiles** as §S2-5
+   assumed. Concrete confirmation: `c_rail_track` REFUSED then
+   `v_rail_track` CAN-DO on the same tile (29, 30); same paired
+   reading on station tiles (25, 30) and (33, 30).
+
+3. **Industry tiles refuse under both puppets** with a curious
+   `ERR_UNKNOWN` (err=1) — the engine doesn't expose a specific
+   industry-protection error. The §S2-9 lock holds.
+
+4. **Occupied rail depot refuses with `ERR_VEHICLE_IN_THE_WAY`
+   (err=265) under the victim puppet** — distinct from the
+   conqueror's universal `ERR_OWNED_BY_ANOTHER_COMPANY`. The §S2-5
+   mechanism for trains-in-depot is `SellVehicle` first (works under
+   victim puppet on own vehicle), THEN demolish the depot. Trains
+   that survive the sell pass (e.g. depot inaccessible to sell call)
+   need the sacrificial-crash path (Phase 4).
+
+### Decision implication for 2.3
+
+The 2.3 sweep code structure should be:
 
 ```
-| tile_class            | demolish_path           | verdict   | notes |
-|-----------------------|--------------------------|-----------|-------|
-| rail_track            | GSTile.DemolishTile     | ?         |       |
-| rail_signal           | GSTile.DemolishTile     | ?         |       |
-| ...                                                                |
+for each company A:
+    for each A-owned tile that sits on B's territory:
+        // GS puppets A — NOT B — under all script API calls below.
+        with GSCompanyMode(A):
+            attempt A's cleanup primitive (DemolishTile / SellVehicle / etc).
 ```
 
-Empty until Phase 2 starts.
+This is already what §S2-5 says ("Tile demolition under
+`GSCompanyMode(A)`") but my first-pass scenario read step 4 of the
+task file as "from second-company ownership context" — that step was
+phrased ambiguously and the §S2-5 reading is the right one.
+
+---
+
+## Phase 2b — demolition probes for fixture extensions (TODO)
+
+Tile classes that need extending the fixture before they can be
+probed: signals, waypoints, rail bridge / tunnel heads.
+
+## Phase 2c — demolition probes for non-rail infra (TODO)
+
+Tile classes needing standalone builds: bus station, truck station,
+road depot, dock station, ship depot, airport (with hangar/runway/
+taxi sub-tile probes), HQ.

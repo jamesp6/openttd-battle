@@ -148,9 +148,15 @@ fallback proposal documented inline.
   that the next sweep pass can clean?
 
 **Exit:** at least one verified pure-script train crash from the
-sacrificial mechanism. If no path works, document the failure
-mode and propose alternative (e.g. just `SellVehicle` regardless
-of depot reachability, with a magic-cleanup workaround).
+sacrificial mechanism. **"Verified" means the scenario captured a
+`GSEvent.ET_VEHICLE_CRASHED` event whose vehicle id matches either
+the trapped train or the sacrificial loco** — observation that "the
+trapped train no longer exists" is not sufficient, because a silent
+`SellVehicle` fallback (or any other cleanup) would also satisfy that
+weaker check. Hardened 2026-06-14 per implementation-session question
+about how the corner case is proved. If no path works, document the
+failure mode and propose alternative (e.g. just `SellVehicle`
+regardless of depot reachability, with a magic-cleanup workaround).
 
 ---
 

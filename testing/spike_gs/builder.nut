@@ -34,6 +34,10 @@ class SpikeBuilder {
 	company  = -1;     // company id (the puppet that owns the fixture)
 	t        = null;   // optional Harness — if set, each step opens a
 	                   // Case() and writes a PASS/FAIL via AssertTrue.
+	auto_start = true; // when false, _StartTrain is skipped — train
+	                   // built + orders wired but parked in depot.
+	                   // Used by the Phase 2 demolition-probe scenario
+	                   // so the rail row is empty when probed.
 
 	// Resolved during _ResolveTypes
 	mate_cargo  = -1;
@@ -51,10 +55,11 @@ class SpikeBuilder {
 	loco         = -1;
 	wagons       = null;   // array of vehicle ids
 
-	constructor(company, harness) {
-		this.company   = company;
-		this.t         = harness;
-		this.wagons    = [];
+	constructor(company, harness, auto_start = true) {
+		this.company    = company;
+		this.t          = harness;
+		this.auto_start = auto_start;
+		this.wagons     = [];
 	}
 
 	// --- step helpers ------------------------------------------------
@@ -118,7 +123,11 @@ class SpikeBuilder {
 		if (!this._BuildRail())      return false;
 		if (!this._BuildTrain())     return false;
 		if (!this._WireOrders())     return false;
-		if (!this._StartTrain())     return false;
+		if (this.auto_start) {
+			if (!this._StartTrain()) return false;
+		} else {
+			this._say("auto_start=false; train parked in depot, no StartStopVehicle");
+		}
 		this._say("BuildAll() complete");
 		return true;
 	}
