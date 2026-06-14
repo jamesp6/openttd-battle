@@ -174,10 +174,36 @@ phrased ambiguously and the §S2-5 reading is the right one.
 
 ---
 
-## Phase 2b — demolition probes for fixture extensions (TODO)
+## Phase 2b1 — signal + waypoint probes (2026-06-14, DONE)
 
-Tile classes that need extending the fixture before they can be
-probed: signals, waypoints, rail bridge / tunnel heads.
+Scenario: `testing/scenarios/s2.1_phase2b1_signal_waypoint_probes.nut`.
+13/13 cases PASS at @seed:17, @map:6 on the openttd-test VM. Extends
+the Phase 1 fixture with a signal at (27,30) facing east and a
+waypoint at (30,30) (replacing the plain rail there), both built
+under the victim's mode.
+
+| tile class    | puppet     | verdict | error                                  |
+|---------------|------------|---------|----------------------------------------|
+| rail signal   | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| rail waypoint | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| rail signal   | victim     | CAN-DO  | —                                      |
+| rail waypoint | victim     | CAN-DO  | —                                      |
+
+No surprises — both classes follow the same pattern as rail track:
+puppet=victim under §S2-5 mechanic CAN-DO, puppet=conqueror universally
+REFUSED. The §S2-5 sweep covers them with the existing recipe; no
+mechanic redesign required.
+
+## Phase 2b2 — bridge + tunnel head probes (TODO)
+
+Deferred. Bridges and tunnels require terrain topology not present
+in the flat seed-17 fixture (bridges need a span across water /
+varying elevation; tunnels need a hill). The scenario will either
+extend the fixture with `GSTile.RaiseTile` / `GSTile.LowerTile` to
+build a 1-tile hill near the rail row, or build a small parallel
+fixture in a different map quadrant where terrain naturally permits.
+
+## Phase 2c — demolition probes for non-rail infra (TODO)
 
 ## Phase 2c — demolition probes for non-rail infra (TODO)
 
