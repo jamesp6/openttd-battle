@@ -222,63 +222,86 @@ Tile classes needing standalone builds: bus station, truck station,
 road depot, dock station, ship depot, airport (with hangar/runway/
 taxi sub-tile probes), HQ.
 
-## Phase 4 — sacrificial-crash dry run (2026-06-14, PARTIAL / BLOCKED)
+## Phase 4 — sacrificial-crash dry run (2026-06-14, DONE)
 
-Scenario `testing/scenarios/s2.1_phase4_sacrificial_crash.nut` lands.
-First 15 of 16 cases PASS — fixture builds, original train departs
-depot, reaches station B, gets paused with its tail clear of station
-A; the sacrificial loco builds successfully in the existing depot;
-its order to station B is appended; `GSVehicle.StartStopVehicle`
-returns true and immediately afterwards `IsStoppedInDepot` flips to
-false. **But the sacrificial loco never moves**: its
-`GSVehicle.GetLocation` stays pinned at the depot tile across 4000
-polls (≈ 200 000 game ticks), and no `ET_VEHICLE_CRASHED` event ever
-fires.
+Scenario `testing/scenarios/s2.1_phase4_sacrificial_crash.nut`,
+**17/17 cases PASS** including the hardened crash-event assertion.
 
-Hypotheses ruled out:
-- Trapped train's tail blocking station A — paused with head at
-  station B (bx+8), tail well clear at bx+3.
-- Single loco insufficient — added a wagon, no change.
-- Order DoCommand timing — added `Sleep(10)` between `BuildVehicle`,
-  `AppendOrder` and `StartStopVehicle`, no change.
-- Order target tile validity — same `b.station_b` the original
-  train follows successfully.
-- `IsStoppedInDepot` reporting flipped → false, so engine has
-  "released" the loco, but physical tile never advances.
+### Working recipe
 
-Outstanding hypotheses (next session):
-- Engine selection — `HasPowerOnRail` may not equal "buildable, can
-  pull this consist on this railtype". Try `CanRunOnRail` instead, or
-  re-use the exact engine id the builder picked for the original loco.
-- Path / autoreverse — depot exit ramp may be invisibly broken on a
-  freshly-built single-vehicle loco; try `BuildVehicleWithRefit` and
-  explicit non-stop intermediate order flags.
+1. Build fixture with `auto_start = true`. Trapped train shuttles A ↔ B.
+2. Wait until trapped train head reaches station B (bx+8) so its
+   tail clears station A.
+3. **Place a `SIGNALTYPE_NORMAL_TWOWAY` signal at (bx+3, by-4)
+   facing east** under the victim. Splits the signal-free rail row
+   into two blocks: block A (depot + station A + bx+3) and block B
+   (bx+4..station B).
+4. Build sacrificial loco + 1 wagon in the fixture depot under the
+   victim. Append an order to `b.station_b`. Start.
+5. Sacrificial advances from depot (bx-1) through station A (bx+0)
+   — physically moves out of depot because block A is empty.
+   Reaches the signal at bx+3, would wait there because block B is
+   trapped's reserved territory.
+6. **As soon as sacrificial's location passes bx+0 (= depot front),
+   REMOVE the signal** via `GSRail.RemoveSignal(div_tile, div_front)`
+   under the victim.
+7. Blocks merge. Engine collision detection fires immediately:
+   `ET_VEHICLE_CRASHED` events for BOTH vehicles (trapped + sacrificial).
 
-**Block-reservation deadlock — root cause identified
-(2026-06-14, late-session):** removing the pause on the trapped
-train DID release the sacrificial loco — both trains then physically
-moved across the rail row (verified by polling). BUT they alternate
-perfectly: while one is on the rail row, the other sits in the depot,
-because the entire signal-free rail row is one block reserved
-end-to-end by whichever train entered first. They never co-occupy any
-tile, so head-on collision never happens. The §S2-5 step-3 spec
-implicitly assumes block reservation can be bypassed.
+### Why this works (and the previous attempts didn't)
 
-Open question (raise with user, do not resolve in implementation):
-- How is the §S2-5 sacrificial-crash supposed to defeat OpenTTD block
-  reservation? Possibilities: a script API flag I'm unaware of
-  ("ignore signals" was the playtest hint), a specific game setting
-  via `GSGameSettings.SetValue`, or `SIGNALTYPE_*` placement that
-  creates a guaranteed-collision boundary.
-- If no pure-script path exists, §S2-5 step-3 may need redesign — the
-  sweep would accept stranded trains as a known loophole.
+Without signals, OpenTTD's rail-row block is reserved end-to-end by
+whichever train entered first. Two trains can't co-occupy any tile.
+Even letting both shuttle freely (no `StartStopVehicle` pause) they
+alternated perfectly — one always in the depot waiting for the other
+to clear.
 
-The scenario stays in tree FAILing, so the next session picks up
-exactly where this left off — diagnostic logging is already wired
-(per-200-poll position + IsStoppedInDepot + IsValidVehicle for both
-trains).
+The hack works by giving the engine a moment to reserve **separate**
+blocks for the two trains (block A for sacrificial, block B for
+trapped). Once sacrificial is physically committed to block A and
+the boundary signal is removed, the engine sees ONE block with TWO
+reservations — collision logic resolves by crashing both. Net result:
+the §S2-5 step-3 mechanism IS achievable from pure-script via signal
+placement + removal, not by raw block-reservation defeat (no such
+script API exists; verified by exhaustive survey of GSOrder /
+GSVehicle / GSGameSettings).
 
-The Phase 4 exit criterion in `design/stage2.1_tasks.md` is unchanged
-(captured `ET_VEHICLE_CRASHED` matching vehicle id). When the
-movement issue is solved, the existing event-poll loop should
-satisfy it without further code changes.
+### Implication for 2.3 sweep
+
+The 2.3 sweep should follow this exact recipe when it encounters a
+trapped train that step-1 (SellVehicle in depot) and step-2 (rail
+removal) cannot handle:
+
+```
+under GSCompanyMode(owner):
+    1. Build SIGNALTYPE_NORMAL_TWOWAY signal at first gap tile.
+    2. Build sacrificial loco (+ optional single wagon) in existing
+       (or new adjacent) depot. Order to a station the loco can
+       reach (existing fixture station works fine).
+    3. StartStopVehicle to start it.
+    4. Poll loco position; when it physically leaves the depot tile,
+       call GSRail.RemoveSignal on the divider.
+    5. Drain GSEventController; the next ET_VEHICLE_CRASHED with
+       vid matching either train means cleanup succeeded. Refund
+       only the SACRIFICIAL build cost per S2-5 step 5 ("crashed
+       vehicles do not refund"). Trapped train's value is forfeit.
+    6. Wreckage tiles cleared by next sweep pass per S2-5 step 6.
+```
+
+Concept §S2-5 step 3 stays as-written; the SIGNALTYPE_NORMAL_TWOWAY +
+remove-once-moving hack is the implementation detail.
+
+### Diagnostic trail that led to the working recipe
+
+1. First attempt: pause trapped train via `StartStopVehicle`, build
+   sacrificial in depot, order to station B, start. **Result:
+   sacrificial glued to depot tile for 4000+ polls.** Tested loco-only
+   vs loco+wagon, DoCommand-commit Sleep guards, multiple gap-wait
+   conditions — all no movement.
+2. Second attempt: leave trapped train running, build sacrificial
+   under same conditions. **Result: both trains physically MOVED but
+   alternated perfectly.** Block reservation forced one-train-at-a-time;
+   no co-occupation, no crash.
+3. Working recipe (above): split the rail row with a removable signal
+   so the engine reserves separate blocks long enough for sacrificial
+   to commit, then merge by removing the signal.

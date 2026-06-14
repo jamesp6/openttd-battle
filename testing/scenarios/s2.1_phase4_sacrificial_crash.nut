@@ -86,20 +86,47 @@ function RunTests(t) {
 		"trapped train head reached station B (>= bx+8 = " + clear_x + ")");
 	if (!in_gap) return;
 
-	// --- DO NOT pause the trapped train. Without signals the rail row
-	// is a single block reserved by the only train on it; pausing
-	// leaves that reservation in place and the sacrificial loco can
-	// never enter the block. Let trapped continue: it'll proceed into
-	// station B, auto-reverse on the terminus, head west — meanwhile
-	// block reservation moves with it so sacrificial can exit the
-	// depot and chase eastward. They meet head-on in the gap when
-	// trapped reverses back. Verified empirically (this comment block
-	// land 2026-06-14 after the earlier StartStopVehicle pause kept
-	// the sacrificial loco glued to the depot tile for 4000+ polls).
+	// --- DO NOT pause the trapped train (un-pausing lets sacrificial
+	// physically move; pausing kept it glued to the depot, see
+	// design/stage2.1_notes.md Phase 4 finding). Both trains will
+	// physically move but the signal-free rail row is a single block
+	// and they alternate one-at-a-time. The hack below (per playtest
+	// guidance 2026-06-14) breaks that:
+	//   1. Place a signal at b.signal_tile to split the rail row into
+	//      block A (depot + station A + bx+3) and block B (bx+4 ..
+	//      station B). Sacrificial in block A can advance until
+	//      signal RED; trapped in block B keeps moving.
+	//   2. Build + start sacrificial; let it advance to the signal.
+	//   3. REMOVE the signal. Block A and block B merge into one
+	//      block already occupied by BOTH trains. Engine collision
+	//      logic fires → ET_VEHICLE_CRASHED.
 	local trapped_tile = GSVehicle.GetLocation(b.loco);
 	GSLog.Info("[phase4] trapped train at tile=" +
 	           GSMap.GetTileX(trapped_tile) + "," +
 	           GSMap.GetTileY(trapped_tile) + " (NOT paused)");
+
+	// --- place divider signal (block A / block B split) -----------------
+	// Signal sits on the first gap tile (bx+3) facing east into bx+4.
+	// SIGNALTYPE_NORMAL_TWOWAY so both directions see aspect (trapped
+	// reserved block B from the east; sacrificial approaches from
+	// block A — we want the signal RED for any direction). Distinct
+	// from b.signal_tile / b.signal_front (which were flipped per
+	// playtest to face west); Phase 4 needs an east-facing one-way
+	// boundary, so we use our own coordinates.
+	local div_tile  = GSMap.GetTileIndex(b.base_x + 3, b.base_y - 4);
+	local div_front = GSMap.GetTileIndex(b.base_x + 4, b.base_y - 4);
+	local signal_ok;
+	{
+		local cm = GSCompanyMode(victim);
+		signal_ok = GSRail.BuildSignal(div_tile, div_front,
+			GSRail.SIGNALTYPE_NORMAL_TWOWAY);
+	}
+	GSController.Sleep(5);
+	t.Case("divider_signal_built");
+	t.AssertTrue(signal_ok,
+		"placed block-divider signal at (bx+3): err=" +
+		GSError.GetLastError() + " (" + GSError.GetLastErrorString() + ")");
+	if (!signal_ok) return;
 
 	// --- build sacrificial loco in existing rail depot ------------------
 	local sacrificial = -1;
@@ -177,17 +204,20 @@ function RunTests(t) {
 		GSOrder.GetOrderCount(sacrificial));
 
 	// --- poll for ET_VEHICLE_CRASHED -----------------------------------
-	// Bouncing trains take many game days to actually meet. Generous
-	// budget; scenario is `@long`. Each poll drains the event queue and
-	// checks every event; we stop on the first match. Every 200 polls
-	// also log the sacrificial loco's position so a no-crash failure
-	// makes it obvious whether the loco moved at all.
+	// Phase A: wait for sacrificial to leave the depot AND reach (or
+	// nearly reach) the divider signal at bx+3. Block A holds the
+	// reservation while sacrificial advances within it; block B is
+	// reserved by trapped.
+	// Phase B: REMOVE the divider signal. Blocks merge. Engine
+	// re-evaluates reservations — both trains now occupy a single
+	// merged block. Collision detection fires → ET_VEHICLE_CRASHED.
+	// Phase C: keep polling for the event so the harness can assert.
 	t.Case("crash_event_captured");
 	local crashed   = false;
 	local crashed_ids = [];
-	local sac_depot_status = GSVehicle.IsStoppedInDepot(sacrificial);
+	local signal_removed = false;
 	GSLog.Info("[phase4] sacrificial IsStoppedInDepot right after start = " +
-	           sac_depot_status);
+	           GSVehicle.IsStoppedInDepot(sacrificial));
 	for (local i = 0; i < 4000 && !crashed; i++) {
 		while (GSEventController.IsEventWaiting()) {
 			local e = GSEventController.GetNextEvent();
@@ -203,22 +233,44 @@ function RunTests(t) {
 				}
 			}
 		}
+
+		// Phase B trigger: once sacrificial has physically left the
+		// depot tile (its location no longer equals depot_tile) AND
+		// has advanced into block A toward the signal, remove the
+		// signal. Generous check: sac_x >= bx+0 (station A entry).
+		if (!signal_removed) {
+			local sac_tile = GSVehicle.GetLocation(sacrificial);
+			local sac_x = GSMap.GetTileX(sac_tile);
+			local sac_y = GSMap.GetTileY(sac_tile);
+			if (sac_y == rail_y && sac_x >= b.base_x) {
+				GSLog.Info("[phase4] sacrificial at (" + sac_x + "," +
+				           sac_y + "); removing divider signal");
+				local removed;
+				{
+					local cm = GSCompanyMode(victim);
+					removed = GSRail.RemoveSignal(div_tile, div_front);
+				}
+				GSLog.Info("[phase4] RemoveSignal -> " + removed +
+				           " err=" + GSError.GetLastError());
+				signal_removed = true;
+			}
+		}
+
 		if (i % 200 == 0) {
 			local sac_tile = GSVehicle.GetLocation(sacrificial);
 			local trap_tile = GSVehicle.GetLocation(b.loco);
 			GSLog.Info("[phase4] poll=" + i +
 			           " sac_tile=(" + GSMap.GetTileX(sac_tile) + "," +
 			           GSMap.GetTileY(sac_tile) + ")" +
-			           " sac_in_depot=" + GSVehicle.IsStoppedInDepot(sacrificial) +
-			           " sac_valid=" + GSVehicle.IsValidVehicle(sacrificial) +
+			           " sig_removed=" + signal_removed +
 			           " trap_tile=(" + GSMap.GetTileX(trap_tile) + "," +
-			           GSMap.GetTileY(trap_tile) + ")" +
-			           " trap_valid=" + GSVehicle.IsValidVehicle(b.loco));
+			           GSMap.GetTileY(trap_tile) + ")");
 		}
-		if (!crashed) GSController.Sleep(50);
+		if (!crashed) GSController.Sleep(25);
 	}
 	t.AssertTrue(crashed,
 		"captured ET_VEHICLE_CRASHED for trapped or sacrificial vehicle; " +
 		"events seen=" + crashed_ids.len() +
+		" sig_removed=" + signal_removed +
 		" (trapped=" + b.loco + " sacrificial=" + sacrificial + ")");
 }
