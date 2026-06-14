@@ -207,6 +207,41 @@ puppet=victim under §S2-5 mechanic CAN-DO, puppet=conqueror universally
 REFUSED. The §S2-5 sweep covers them with the existing recipe; no
 mechanic redesign required.
 
+## Phase 2b2 — bridge + tunnel head probes (2026-06-14, DONE)
+
+Scenario: `testing/scenarios/s2.1_phase2b2_bridge_tunnel_probes.nut`.
+18/18 cases PASS at @seed:17 on the openttd-test VM.
+
+Constructs both topology pieces by hand under the victim:
+- **Bridge:** flat 6×1 region south of the canonical Outpost
+  (`b.base_y + 5`). Lower the two middle tiles via
+  `GSTile.LowerTile(tile, SLOPE_N|SLOPE_S|SLOPE_W|SLOPE_E)` to create
+  a 2-tile depression. Build the rail bridge with `GSBridge.BuildBridge`
+  picking the first VT_RAIL bridge type from `GSBridgeList_Length(3)`.
+- **Tunnel:** flat 5×1 region west of the canonical fixture. Raise
+  three adjacent tiles east of the tunnel head per-corner
+  (`SLOPE_N, SLOPE_E, SLOPE_S, SLOPE_W` in sequence) until the engine
+  refuses further (terrain-mesh-continuity limit, err=260
+  ERR_AREA_NOT_CLEAR). The partial hill that survives — slopes
+  (14, 4, 0) on the three tiles — is enough for `GSTunnel.BuildTunnel`
+  to accept the site. Per-corner strategy succeeded where the
+  initial all-at-once `RaiseTile(tile, SLOPE_N|S|W|E)` returned false
+  without raising anything.
+
+| tile class             | puppet     | verdict | error                                  |
+|------------------------|------------|---------|----------------------------------------|
+| rail bridge head start | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| rail bridge head end   | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| rail tunnel head       | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| rail bridge head start | victim     | CAN-DO  | — (removes the whole bridge)           |
+| rail tunnel head       | victim     | CAN-DO  | — (removes the whole tunnel)           |
+
+No surprises versus the rail-track pattern from Phase 2a. The §S2-5
+sweep mechanic covers both classes with the existing recipe; the
+sweep code just needs to call `DemolishTile` on the head tile under
+the owner's mode, the engine handles the rest of the span/bore
+internally.
+
 ## Phase 2c — non-rail demolition probes, road + HQ (2026-06-14, DONE for road+HQ)
 
 Scenario: `testing/scenarios/s2.1_phase2c_nonrail_demolition_probes.nut`.
