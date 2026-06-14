@@ -5,6 +5,123 @@ phase lands.
 
 ---
 
+## Session log — 2026-06-14 (entire Stage 2.1 spike)
+
+Single session took Stage 2.1 from "Phase 0 prereqs still pending"
+to "Phase 7 DONE, handoff written". Branch
+`feature-b-implementation`, 17 commits from `a662d5f18b` (Phase 0)
+through `7cbaba7201` (Phase 7).
+
+### Deliverables
+
+- 10 scripted-test scenarios under `testing/scenarios/s2.1_*.nut`.
+  203 cases total, all PASS at @seed:17 on the openttd-test VM.
+- Reusable `SpikeBuilder` library under `testing/spike_gs/` —
+  auto-locates a flat 12×7 (with relaxed fallback) anywhere near
+  map centre, builds canonical 2-company fixture, scales between
+  fixture-only / probe / Phase-4-style modes via constructor flags.
+- Standalone GS package (`warworks_spike_gs.tar`) for the Windows
+  playtest laptop. Probe-mode runs the Phase 2 verdict matrix and
+  drops `GSSign.BuildSign` on each probed tile so the player
+  watches verdicts land in real time.
+- Concept doc (`design/concept.md`) §S2-8 rewritten with the
+  resolved verdict matrix headlines + API gotchas; §S2-5 step-3
+  amended with the signal-place-then-remove block-reservation
+  defeat the spike discovered.
+- Task file Phase 7 marked DONE with explicit handoff pseudocode
+  for Stage 2.3 sweep implementation.
+
+### Major findings (load-bearing for 2.3)
+
+1. **Puppet=conqueror universally REFUSED** (err=261). Sweep must
+   puppet the OWNER, not the conqueror.
+2. **Industry + HQ universally REFUSED** under both puppets. HQ's
+   own-puppet error differs (err=260 `ERR_AREA_NOT_CLEAR` vs
+   foreign-puppet err=261) but both refuse → §S2-9 lock holds.
+3. **Occupied-tile rule** (depot, bridge span, hangar, road depot)
+   refuses with err=265 `ERR_VEHICLE_IN_THE_WAY` under owner mode.
+   Retry next pass; route to sacrificial-crash on persistence.
+4. **Sacrificial-crash mechanism requires the signal hack.**
+   Without intervention, two trains in a signal-free block
+   alternate perfectly. Signal placement splits the block, lets
+   sacrificial commit into block A, then signal removal merges
+   blocks → engine fires `ET_VEHICLE_CRASHED` for both. Single
+   `GSEvent.ET_VEHICLE_CRASHED` poll loop satisfies the hardened
+   exit criterion.
+
+### Dead ends + diagnostic loops worth flagging for future sessions
+
+- **Pause-then-probe (Phase 4):** pausing the trapped train kept
+  sacrificial glued to depot for 4000+ polls. Removed the pause →
+  both trains moved. Block-reservation deadlock was the next
+  layer (alternation, not co-occupation).
+- **All-at-once `RaiseTile(tile, SLOPE_N|S|W|E)` refuses** to
+  raise a flat tile. Switch to per-corner sequence
+  (`SLOPE_N`, then `SLOPE_E`, then `SLOPE_S`, then `SLOPE_W`).
+  Some calls late in the sequence refuse with err=260, but the
+  partial hill the loop accumulates is enough for `BuildTunnel`
+  to accept the site.
+- **`GSAirport.GetHangarOfAirport(station_id)` returns -1** on
+  the just-built airport. Fallback: scan footprint via
+  `GSAirport.IsHangarTile(tile)`.
+- **`GSMarine.BuildDock` needs sloped coastline**, not flat-land-
+  adjacent-to-flat-canal. Synthesising a proper coast via per-
+  corner LowerTile is brittle; the §S2-5 ship sweep doesn't need
+  dock construction anyway (only demolition); dock verdict
+  inferred from ship-depot pattern, direct probe deferred.
+- **Top-level Squirrel `local SLOPE_ALL = ...`** rejects with "the
+  index 'SLOPE_ALL' does not exist" at run time. Wrap into a
+  function (`function _slope_all()`) or inline the OR expression.
+- **`GSVehicle.GetNumWagons(loco)` counts the loco part.** A "loco
+  + N wagons" train reports `N+1`.
+
+### Auto-locate refactor (mid-session)
+
+Original geometry hard-coded supplier at (24, 34), Outpost at
+(32, 34), etc — seed-17 only. Refactored `SpikeBuilder._ResolveBase`
+to scan for a flat 12×7 region near map centre (strict pass), with
+a partial-flat fallback (only the 20 industry / depot / station
+tiles need to be flat — track gap tiles tolerate slopes). Verified
+PASS across 16 swept seeds (1, 5, 7, 10, 13, 15, 17, 20, 21, 25,
+30, 42, 99, 100, 4242, 9999). Scenarios stay seed-locked for
+regression determinism; standalone GS floats.
+
+### Open follow-ups (non-blocking; can land in 2.3 or later polish)
+
+- Direct dock-tile demolition probe — needs sloped coastline
+  setup (scan for natural coast or build slope via per-corner
+  LowerTile).
+- Direct tunnel-with-train probe — needs controlled hill width
+  for deterministic tunnel exit + drive train through.
+- Standalone GS visual demo extension for Phase 3-6 mechanics
+  (sacrificial crash, ship lifecycle, plane lifecycle, RV
+  depot probe) — current observable surface is Phase 1 fixture
+  + Phase 2 verdict signs only.
+
+### Commit list (chronological)
+
+```
+a662d5f Phase 0: ottd-test per-scenario seed/map/builder overrides
+109c1df Phase 1: spike GS + canonical fixture (seed 17, 64x64)
+e67258c Phase 2a: demolition probe matrix for fixture tile classes
+31abb4b Phase 2b1: signal + waypoint demolition probes
+0d41d9c auto-locate the spike fixture (seed-independent)
+6cb9f73 Windows-laptop observation path for the spike GS
+009e0ce spike GS: train departs depot + full rail-row sweep
+46d6063 signal direction flip + Phase 4 sacrificial-crash WIP
+ae189ff Phase 4: drop pause, identify block-reservation deadlock
+f5ddb39 Phase 4: DONE — sacrificial-crash via signal-remove hack
+b83c2d0 Phase 2c (road+HQ): non-rail demolition probe matrix
+8afc3cc Phase 2b2: bridge + tunnel head demolition probes
+8489e02 Phase 2b3: occupied bridge head demolition probes
+9513a57 Phase 3: construction + vehicle-management probes
+c26dd31 Phase 5: ship lifecycle dry run
+7591852 Phase 6: plane + RV lifecycle dry run
+7cbaba7 Phase 7: concept doc updates + handoff (Stage 2.1 DONE)
+```
+
+---
+
 ## Phase 0 — prerequisites (2026-06-14, DONE)
 
 - `scripts/ottd-test` patched to honour three new scenario-header
