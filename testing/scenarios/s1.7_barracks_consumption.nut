@@ -1,5 +1,6 @@
 /*
  * s1.7_barracks_consumption.nut — Stage 1.7 #77 per-Troop Materiel drain.
+ * @long
  * @requires-grf       (warworks.grf: Barracks + [TEST] All Supplies)
  * @requires-company   (idle AI creates a company the GS puppets to build rail)
  *

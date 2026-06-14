@@ -1,5 +1,6 @@
 /*
  * s2.0_damage_display_e2e.nut — full mechanic + display roundtrip.
+ * @long
  * @requires-grf
  * @requires-company
  *

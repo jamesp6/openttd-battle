@@ -152,8 +152,9 @@ function RunTests(t) {
 
 	// --- Sticky over multiple months ---------------------------------
 	// Month 1: company 4 claims tile.
-	// Month 2: company 4's Outpost has 0 radius (destroyed); tile must
-	// STAY owned by 4 (no other claimants).
+	// Month 2: company 4's Outpost has 0 radius (depleted / supplies
+	// drained out — industries themselves can't be destroyed by the
+	// engine); tile must STAY owned by 4 (no other claimants).
 	t.Case("no_sticky_month1_claimed");
 	local m1 = gs.ApplyM2Transitions({ [_at(200, 200)] = [4] }, {});
 	t.AssertEq(m1[_at(200, 200)], 4, "month 1: 4 takes the tile");

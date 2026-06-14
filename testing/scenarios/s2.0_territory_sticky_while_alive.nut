@@ -8,7 +8,8 @@
  * Design (2026-06-10, revised): a tile owned by company X with 0
  * claimants this month STAYS owned by X IF X owns at least one
  * Outpost on the map (active_owners set). It only reverts to
- * neutral when X has NO Outposts at all (all destroyed).
+ * neutral when X has NO Outposts at all (all transferred to other
+ * owners — industries cannot be destroyed by the engine).
  *
  * NOTE: stockpile is NOT a gate for sticky retention. A zero-MATE
  * Outpost still holds its territory. MATE=0 only disables OFFENCE.
@@ -17,8 +18,9 @@
  *   1. Player outpost present, claim shrinks slightly between months
  *      (e.g., one outer tile drops out of radius). Dropped tile stays
  *      owned by player because player still owns an Outpost.
- *   2. Dummy outpost destroyed (no longer in list, owner not in
- *      active_owners). All dummy tiles revert to neutral.
+ *   2. Dummy outpost no longer on map (removed from list, owner not in
+ *      active_owners — e.g. all ownership transferred away). All
+ *      dummy tiles revert to neutral.
  */
 require("modgs.nut");
 
@@ -74,11 +76,12 @@ function RunTests(t) {
 	t.AssertEq(gs.ownership_matrix[p_corner], PLAYER,
 		"corner tile stays player-owned while player alive (sticky)");
 
-	// --- Phase 3: dummy outpost destroyed (removed from list). --------
+	// --- Phase 3: dummy outpost no longer on map (removed from list). -
 	// Under revised design (2026-06-10) a 0-MATE outpost is STILL
-	// active for territory purposes. Only an actually-destroyed
-	// outpost (gone from outposts.list, owner has no other outposts)
-	// drops out of active_owners.
+	// active for territory purposes. Only an outpost that has actually
+	// left the map (gone from outposts.list, owner has no other
+	// outposts) drops out of active_owners. Engine doesn't destroy
+	// industries — this state arises from ownership transfer.
 	local per3 = gs.BuildPerCompanyClaims({ list = [p_shrunk], seen = {} });
 	// active_owners only carries PLAYER (DUMMY has no remaining outposts).
 	gs.ownership_matrix = gs.ApplyM2Transitions(per3, gs.ownership_matrix,

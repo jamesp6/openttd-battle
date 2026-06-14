@@ -4,7 +4,12 @@
  *
  * Tests real mod functions, no live state needed:
  *   - MainGS::ColourName       (company-colour id -> readable name)
- *   - MainGS::NextLabelNumber  (per-company counter, never reuses)
+ *   - MainGS::NextLabelNumber  (single global counter, monotonic)
+ *
+ * 2026-06-13: numbering switched from per-company to GLOBAL. All
+ * outposts pull from the same counter; ownership transfer just swaps
+ * the colour part of "Colour-N" without re-minting N. Collisions are
+ * impossible by construction.
  *
  * NOTE: sprite-state, sign placement, and border NewGRF-object tests
  * from stage1.1_tasks.md are NOT here — they are either visual (not
@@ -29,21 +34,21 @@ function RunTests(t) {
 	t.Case("colour_out_of_range_unknown");
 	t.AssertEq(gs.ColourName(99), "Unknown", "out-of-range id = Unknown");
 
-	// --- NextLabelNumber: starts at 1, increments, never reuses ------
-	gs.company_label_counter = {};   // ensure clean counter table
+	// --- NextLabelNumber: single global counter, monotonic -----------
+	gs.global_label_counter = 1;
 
 	t.Case("label_first_is_one");
-	t.AssertEq(gs.NextLabelNumber(0), 1, "first label for company 0 = 1");
+	t.AssertEq(gs.NextLabelNumber(), 1, "first global label = 1");
 
 	t.Case("label_second_is_two");
-	t.AssertEq(gs.NextLabelNumber(0), 2, "second label for company 0 = 2");
+	t.AssertEq(gs.NextLabelNumber(), 2, "second global label = 2");
 
-	// --- counters are independent per company ------------------------
-	t.Case("label_other_company_independent");
-	t.AssertEq(gs.NextLabelNumber(1), 1, "company 1 starts its own at 1");
+	t.Case("label_keeps_advancing_regardless_of_owner");
+	t.AssertEq(gs.NextLabelNumber(), 3,
+		"third call returns 3 (global pool, no per-company branching)");
 
 	t.Case("label_no_reuse_after_advance");
-	gs.NextLabelNumber(0);            // -> 3
-	t.AssertEq(gs.NextLabelNumber(0), 4,
-		"counter never decrements; next is 4 not a reused value");
+	gs.NextLabelNumber();   // -> 4
+	t.AssertEq(gs.NextLabelNumber(), 5,
+		"counter never decrements; next is 5 not a reused value");
 }

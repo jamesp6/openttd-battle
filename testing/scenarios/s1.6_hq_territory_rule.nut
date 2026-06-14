@@ -38,9 +38,9 @@ function _find_hq_spot(cx, cy, minr, avoid) {
 
 function RunTests(t) {
 	local gs = MainGS();
-	gs.hq_current_tile = {};
-	gs.hq_relocation   = {};
-	gs.claim_matrix    = {};
+	gs.hq_current_tile  = {};
+	gs.hq_relocation    = {};
+	gs.ownership_matrix = {};   // master territory record (replaced claim_matrix 2026-06-13)
 
 	gs.hqcs_object_type = gs.FindHQConstructionType();
 	t.Case("object_type_resolved");
@@ -83,8 +83,9 @@ function RunTests(t) {
 	if (A == -1) return;
 
 	// Relocation target — map centre, out of A's region. Stage 1.6
-	// territory rule rejects this post-grace (no claim_matrix
-	// coverage), which is exactly the contract this test verifies.
+	// territory rule rejects this post-grace (no ownership_matrix
+	// coverage for company c), which is exactly the contract this
+	// test verifies.
 	local mcx = GSMap.GetMapSizeX() / 2, mcy = GSMap.GetMapSizeY() / 2;
 	local B = _find_hq_spot(mcx, mcy, 6, A);
 	t.Case("target_found");
@@ -104,7 +105,7 @@ function RunTests(t) {
 		GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
 
 	// --- post-grace, OUTSIDE own territory → rejected ---------------------
-	gs.claim_matrix = {};    // own territory contains nothing
+	gs.ownership_matrix = {};    // own territory contains nothing
 	{ local cm = GSCompanyMode(c); GSCompany.BuildCompanyHQ(B); }   // simulate native relocate
 	GSController.Sleep(2);   // BuildCompanyHQ is a DoCommand; let it land
 	gs.PollHQRelocation();   // snap-back + BeginRelocation (should reject)
@@ -118,8 +119,8 @@ function RunTests(t) {
 		"HQ snapped back to A after rejected relocation; got " + GSCompany.GetCompanyHQ(c));
 
 	// --- post-grace, INSIDE own territory → accepted ----------------------
-	gs.claim_matrix = {};
-	gs.claim_matrix[B] <- true;   // B is now own territory
+	gs.ownership_matrix = {};
+	gs.ownership_matrix[B] <- c;   // B is now company c's territory
 	{ local cm = GSCompanyMode(c); GSCompany.BuildCompanyHQ(B); }   // simulate native relocate again
 	// BuildCompanyHQ is a DoCommand — needs a tick to land so the
 	// next GetCompanyHQ read reflects the move (mirrors s1.6_hq_relocation).

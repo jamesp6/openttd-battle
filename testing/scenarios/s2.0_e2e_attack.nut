@@ -1,5 +1,6 @@
 /*
  * s2.0_e2e_attack.nut — Stage 2.0 Phase 6 end-to-end pulse pipeline.
+ * @long
  * @requires-grf
  * @requires-company:2
  *

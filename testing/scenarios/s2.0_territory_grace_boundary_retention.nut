@@ -37,6 +37,7 @@
  * TestGS subclass (same pattern as retain_and_flip).
  */
 require("modgs.nut");
+require("cycle.nut");   // shared RunMonthCycle helper, see _runner/helpers/cycle.nut
 
 function _at(x, y) { return GSMap.GetTileIndex(x, y); }
 
@@ -98,35 +99,12 @@ function _count_markers_for(gs, owner) {
     return n;
 }
 
-// Drive one month of the production pipeline with a chosen in_grace
-// flag. Mirrors the post-bootstrap branch of ProcessMonthEnd
-// (main.nut:4897-4970). NOTE: explicitly does NOT re-implement the
-// active_owners build — calls into the production code paths so the
-// gate-on-stockpile bug (if present) reproduces here too. We rebuild
-// active_owners locally with the SAME rule production uses, mirroring
-// main.nut:4956-4960.
-function _run_month_cycle(gs, in_grace) {
-    local outposts = gs.GatherOutposts(in_grace);
-    gs.PollOutpostMateDeliveries(outposts);
-    if (!in_grace) {
-        gs.RunPulsePipeline(outposts);
-        gs.RecomputeOutpostRadii(outposts, in_grace);
-    }
-    local per_tile = gs.BuildPerCompanyClaims(outposts);
-
-    // Mirror main.nut:4956-4960. ANY change to that block must be
-    // reflected here, or this test stops matching production.
-    local active_owners = {};
-    foreach (op in outposts.list) {
-        local own = gs.OutpostOwner(op.id);
-        if (own != -1) active_owners[own] <- true;
-    }
-    gs.ownership_matrix = gs.ApplyM2Transitions(per_tile, gs.ownership_matrix,
-                                                active_owners);
-    local boundary_owners = gs.ComputeBoundaryByOwner(gs.ownership_matrix);
-    gs.ApplyBoundaryByOwner(boundary_owners);
-    return outposts;
-}
+// Cycle driver moved to _runner/helpers/cycle.nut::RunMonthCycle.
+// This test previously had its own _run_month_cycle that stopped after
+// ApplyBoundaryByOwner, so it never exercised ScanAndDemolish —
+// exactly the path that demolished sticky-retained markers in the
+// user-reported failure (backlog #100). All RunMonthCycle calls below
+// drive the SAME post-month pipeline as production.
 
 function RunTests(t) {
     local gs = TestGS();
@@ -185,7 +163,7 @@ function RunTests(t) {
     // --- Phase A: in-grace month. -------------------------------------
     // GatherOutposts(true) pins def_component at max_radius. Outpost
     // claims its full neighbourhood. Markers placed on the boundary.
-    _run_month_cycle(gs, true);
+    RunMonthCycle(gs, true);
     local count_A = _count_markers_for(gs, company);
     t.Case("phaseA_markers_placed_in_grace");
     t.AssertTrue(count_A > 0,
@@ -201,7 +179,7 @@ function RunTests(t) {
     //   - prev_owners has tiles, per_tile has none, n=0 sticky branch
     // ComputeBoundaryByOwner re-derives the same boundary; markers
     // unchanged.
-    _run_month_cycle(gs, false);
+    RunMonthCycle(gs, false);
     local count_B = _count_markers_for(gs, company);
     t.Case("phaseB_markers_retained_post_grace");
     t.AssertEq(count_B, count_A,
@@ -210,10 +188,26 @@ function RunTests(t) {
         "Empty outpost must NOT lose territory at end of grace.");
 
     // --- Phase C: second post-grace month, catches state-leakage. ----
-    _run_month_cycle(gs, false);
+    RunMonthCycle(gs, false);
     local count_C = _count_markers_for(gs, company);
     t.Case("phaseC_markers_retained_second_post_grace");
     t.AssertEq(count_C, count_A,
         "second post-grace month still retains marker count " +
         "(A=" + count_A + " C=" + count_C + ")");
+
+    // --- Phase D-H: months 3..7 post-grace. --------------------------
+    // User report 2026-06-12: "outpost built in grace, never supplied,
+    // territory became NEUTRAL in December". With grace_months=9 and
+    // founding January, December is month 3 post-grace (Phase E).
+    // Run 5 extra cycles so the test fails at the exact month the
+    // user observes if the bug is reproducible from synthetic state.
+    local long_phases = ["D", "E", "F", "G", "H"];
+    foreach (idx, name in long_phases) {
+        RunMonthCycle(gs, false);
+        local cnt = _count_markers_for(gs, company);
+        t.Case("phase" + name + "_markers_retained_month_" + (3 + idx) + "_post_grace");
+        t.AssertEq(cnt, count_A,
+            "month " + (3 + idx) + " post-grace still retains marker count " +
+            "(A=" + count_A + " " + name + "=" + cnt + ")");
+    }
 }

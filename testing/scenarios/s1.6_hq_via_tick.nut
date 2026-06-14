@@ -42,7 +42,7 @@ function RunTests(t) {
 	// the heavy corner setup so the test focuses on the HQ path.
 	gs.hq_current_tile = {};
 	gs.hq_relocation   = {};
-	gs.claim_matrix    = {};
+	gs.ownership_matrix = {};
 	gs.company_founding = {};
 	gs.postgen_done    = true;
 

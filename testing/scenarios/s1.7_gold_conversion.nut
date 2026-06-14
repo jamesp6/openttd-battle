@@ -1,5 +1,6 @@
 /*
  * s1.7_gold_conversion.nut — Stage 1.7 #73 Gold → Materiel at ×2.
+ * @long
  * @requires-grf       (warworks.grf: Munitions Works + [TEST] All Supplies)
  * @requires-company   (idle AI creates a company the GS puppets to build rail)
  *

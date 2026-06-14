@@ -28,7 +28,7 @@ function RunTests(t) {
     g.outpost_labels                 = {};
     g.outpost_label_signs            = {};
     g.outpost_label_number           = {};
-    g.company_label_counter          = {};
+    g.global_label_counter           = 1;
     g.outpost_warned                 = {};
     g.boundary_signs                 = {};
     g.pending_removal                = {};
@@ -39,9 +39,11 @@ function RunTests(t) {
     g.outpost_troops_last_month      = {};
     g.hq_current_tile                = {};
     g.hq_relocation                  = {};
-    g.claim_matrix                   = {};
     g.company_founding               = {};
     g.territory_goals                = {};
+    // claim_matrix was removed 2026-06-13 — ownership_matrix is now the
+    // single master territory record (concept §S2-2 + backlog #100).
+    g.ownership_matrix               = {};
 
     t.Case("boundary_signs-initialised");
     t.AssertTrue(g.boundary_signs != null, "boundary_signs is non-null");
@@ -52,8 +54,9 @@ function RunTests(t) {
     t.Case("hq_current_tile-initialised");
     t.AssertTrue(g.hq_current_tile != null, "hq_current_tile is non-null");
 
-    t.Case("claim_matrix-initialised");
-    t.AssertTrue(g.claim_matrix != null, "claim_matrix is non-null");
+    t.Case("ownership_matrix-initialised");
+    t.AssertTrue(g.ownership_matrix != null,
+        "ownership_matrix (master territory record) is non-null");
 
     /* Stage 1.8 transient fields must NOT be persisted. They default
      * to -1 / false at construction and the per-Tick() resolver in

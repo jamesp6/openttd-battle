@@ -1,5 +1,6 @@
 /*
  * s2.0_territory_retain_and_flip.nut — sticky vs neutral, flip vs enemy.
+ * @long
  * @requires-grf
  * @requires-company
  *

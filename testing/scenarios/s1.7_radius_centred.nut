@@ -11,19 +11,30 @@
  * Stage 1 Medium Outpost → offset (1,1) = the tower tile).
  *
  * This scenario exercises the offset on BOTH the synthetic
- * BuildClaimMatrix path (so the offset semantics are pinned by a unit-
- * style assertion that doesn't depend on industry placement) AND the
- * real GatherOutposts path against a placed Outpost (so the field is
- * actually computed when an Outpost exists).
+ * BuildPerCompanyClaims path (so the offset semantics are pinned by a
+ * unit-style assertion that doesn't depend on industry placement) AND
+ * the real GatherOutposts path against a placed Outpost (so the field
+ * is actually computed when an Outpost exists).
  *
- * Plus a tiny regression assertion that BuildClaimMatrix's fallback
- * still resolves `centre` for synthetic dicts that pre-date the
- * claim_centre field (s1.0 calls this with only `centre`).
+ * Plus a tiny regression assertion that BuildPerCompanyClaims's
+ * fallback still resolves `centre` for synthetic dicts that pre-date
+ * the claim_centre field (s1.0 calls this with only `centre`).
+ *
+ * Pre-2026-06-13 these tests called BuildClaimMatrix, the single-bool
+ * matrix that was deleted along with the parallel `claim_matrix`
+ * field. The geometry behaviour transferred unchanged to the master
+ * BuildPerCompanyClaims (concept §S2-2 + backlog #100).
  */
 require("modgs.nut");
 
 function RunTests(t) {
 	local gs = MainGS();
+	// BuildPerCompanyClaims calls OutpostOwner(id), which falls back
+	// to ownership_matrix lookup then human_company. Seed the fallback
+	// so synthetic outposts resolve to a real owner id.
+	gs.outpost_owner    = {};
+	gs.ownership_matrix = {};
+	gs.human_company    = 0;
 
 	// --- 1. Config knobs are present and sane. ------------------------
 	t.Case("footprint_config_present");
@@ -34,7 +45,7 @@ function RunTests(t) {
 		"footprint = 3×3 at Stage 1 (w=" + Config.outpost_footprint_w +
 		" h=" + Config.outpost_footprint_h + ")");
 
-	// --- 2. BuildClaimMatrix uses claim_centre when present. ---------
+	// --- 2. BuildPerCompanyClaims uses claim_centre when present. ----
 	// Synthesise an Outpost at a known anchor + claim_centre, radius 3.
 	// The claim square must be centred on claim_centre, not on the
 	// (different) anchor. We pick coordinates well away from the void
@@ -47,8 +58,8 @@ function RunTests(t) {
 	local claim_centre = GSMap.GetTileIndex(cx, cy);
 
 	local r = 3;
-	local claim = gs.BuildClaimMatrix({
-		list = [{ centre = anchor, claim_centre = claim_centre, radius = r }],
+	local claim = gs.BuildPerCompanyClaims({
+		list = [{ id = 9001, centre = anchor, claim_centre = claim_centre, radius = r }],
 		seen = {}
 	});
 
@@ -81,17 +92,17 @@ function RunTests(t) {
 		"claim does NOT reach the anchor-radius SW tile — proves offset");
 
 	// --- 3. Back-compat fallback: dict with ONLY `centre` still works.
-	// s1.0 exercises BuildClaimMatrix with synthetic dicts that pre-date
-	// the claim_centre field; the production code falls back to centre
-	// so those unit tests keep working.
+	// s1.0 exercises BuildPerCompanyClaims with synthetic dicts that
+	// pre-date the claim_centre field; the production code falls back
+	// to centre so those unit tests keep working.
 	local legacy_centre = GSMap.GetTileIndex(map_x / 2, map_y / 2);
-	local legacy_claim = gs.BuildClaimMatrix({
-		list = [{ centre = legacy_centre, radius = 2 }],
+	local legacy_claim = gs.BuildPerCompanyClaims({
+		list = [{ id = 9002, centre = legacy_centre, radius = 2 }],
 		seen = {}
 	});
 	t.Case("legacy_dict_falls_back_to_centre");
 	t.AssertTrue(legacy_centre in legacy_claim,
-		"BuildClaimMatrix falls back to .centre when .claim_centre absent");
+		"BuildPerCompanyClaims falls back to .centre when .claim_centre absent");
 	t.Case("legacy_claim_area_correct");
 	t.AssertEq(legacy_claim.len(), 5 * 5,
 		"radius-2 legacy claim is 25 tiles");

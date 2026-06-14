@@ -40,7 +40,7 @@ function RunTests(t) {
 	local gs = MainGS();
 	gs.hq_current_tile = {};
 	gs.hq_relocation   = {};
-	gs.claim_matrix    = {};
+	gs.ownership_matrix = {};
 	gs.company_founding = {};
 
 	gs.hqcs_object_type = gs.FindHQConstructionType();
