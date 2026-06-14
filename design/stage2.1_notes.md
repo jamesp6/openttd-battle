@@ -242,6 +242,46 @@ sweep code just needs to call `DemolishTile` on the head tile under
 the owner's mode, the engine handles the rest of the span/bore
 internally.
 
+### Phase 2b3 — bridge with train on it (2026-06-14, DONE)
+
+Scenario: `testing/scenarios/s2.1_phase2b3_occupied_bridge_probes.nut`.
+21/21 cases PASS. Follow-up to a playtest question ("what happens
+when there is a train on the bridge/tunnel?"). Builds a self-
+contained 9×1 bridge segment (depot + 2-tile station A + bridge with
+1-tile-each head + 2-tile-depression middle + station B), runs a
+loco+wagon train across it, pauses on the bridge, probes both heads
+under both puppets.
+
+| tile class                       | puppet     | verdict | error                                  |
+|----------------------------------|------------|---------|----------------------------------------|
+| bridge head start, train on span | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| bridge head end, train on span   | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| bridge head start, train on span | victim     | REFUSED | err=265 ERR_VEHICLE_IN_THE_WAY         |
+| bridge head end, train on span   | victim     | REFUSED | err=265 ERR_VEHICLE_IN_THE_WAY         |
+
+**Identical rule to "rail depot occupied by train":** under victim
+puppet, the sweep gets ERR_VEHICLE_IN_THE_WAY and must retry on the
+next monthly pass. Trapped trains stuck on a bridge persist exactly
+the same way as trapped trains parked in a depot; the Phase 4
+sacrificial-crash mechanism applies if the next pass also fails.
+
+Side note: `GSVehicle.GetLocation` for a train crossing a bridge
+returns the bridge HEAD tile it's facing toward (or has just left)
+— middle tiles of the bridge span are not regular tile entities
+and never appear as a vehicle location. The scenario's
+"is the loco on the bridge" check accepts either head OR the
+nominal middle indices for robustness.
+
+**Tunnel with train inside (INFERRED, not directly tested):** the
+engine's "tile occupied by vehicle" rule is centralised in
+`CmdLandscapeClear` / `CheckTileOwnership`; the same code path
+handles bridge head + tunnel head + depot + rail track + station
+tile. We can safely INFER that a tunnel head probe with a train in
+the bore refuses with the same err=265 ERR_VEHICLE_IN_THE_WAY.
+Direct verification would require a deterministic tunnel exit
+position (depends on hill width); deferred. The §S2-5 sweep code
+applies the same retry-then-sacrificial pattern regardless.
+
 ## Phase 2c — non-rail demolition probes, road + HQ (2026-06-14, DONE for road+HQ)
 
 Scenario: `testing/scenarios/s2.1_phase2c_nonrail_demolition_probes.nut`.
