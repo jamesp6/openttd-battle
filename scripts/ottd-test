@@ -37,6 +37,20 @@ TICKS="${OTTD_TICKS:-20000}"
 TIMEOUT="${OTTD_TIMEOUT:-120}"
 MAP="${OTTD_MAP:-8}"   # log2(map edge); 8=256x256 (default), 7=128x128, 9=512x512
 KEEP="${OTTD_KEEP:-0}"
+# Stage 2.0C: pin world-gen seed via the -G CLI flag because the cfg's
+# generation_seed has SettingFlag::NotInConfig (PR#11927) and is silently
+# ignored when written to openttd.cfg. Without -G, world-gen uses
+# InteractiveRandom() per genworld.cpp:328, which produced different
+# corner terrain run-to-run and flaked s1.10_hq_placement_rules at ~25%.
+#
+# Seed 3 picked empirically: smallest value that passes both
+# s1.10_hq_placement_rules (needs flat 2x2 within 10 tiles of some
+# corner) AND s1.6_hq_multicompany (needs the equivalent for both
+# Stage 1.10 corner anchors [0] and [3]). Re-pick if engine/genworld
+# changes invalidate it — sweep with `for s in $(seq 1 30); do
+# OTTD_SEED=$s scripts/ottd-test s1.10_hq_placement_rules
+# s1.6_hq_multicompany; done`.
+SEED="${OTTD_SEED:-3}"
 RUNS_ROOT="$REPO/testing/.runs"
 
 [ -x "$BIN" ] || { echo "FATAL: openttd binary not found/executable: $BIN" >&2; exit 2; }
@@ -66,7 +80,7 @@ for a in "$@"; do
 		*) args+=("$a") ;;
 	esac
 done
-set -- "${args[@]}"
+set -- ${args[@]+"${args[@]}"}
 
 is_long_scenario() {
 	# Grep first 25 lines of the file for the `@long` token.
@@ -223,16 +237,16 @@ run_one() {
 		landscape = temperate
 		map_x = $MAP
 		map_y = $MAP
-		# Stage 1.10 (2026-06-03) - pin the world for reproducible
-		# tests. generation_seed makes terrain identical run-to-run.
+		# Stage 2.0C: cfg generation_seed is silently ignored
+		# (SettingFlag::NotInConfig, PR#11927). Seed pinning is done
+		# via the -G CLI flag in the launch line below; this entry is
+		# kept for documentation but has no effect. See the SEED
+		# variable at the top of this script.
 		# tgen_smoothness=0 + variety=0 = very flat / very uniform
 		# so corner anchors are reliably buildable. Leave the engine
 		# water rim alone (the previous water_borders=0 attempt
 		# regressed s1.6_hq_multicompany).
-		# Seed picked empirically: 1 finds buildable 2x2 within
-		# 10 tiles of at least one of the four corners. Re-tune if
-		# the test starts flaking after engine/genworld changes.
-		generation_seed = 1
+		generation_seed = $SEED
 		tgen_smoothness = 0
 		variety = 0
 
@@ -252,12 +266,13 @@ run_one() {
 	#  -x  don't write the cfg back
 	#  -c  use our cfg
 	#  -g  start a new game immediately (configured GS auto-starts)
+	#  -G  world-gen seed (engine ignores cfg generation_seed; see above)
 	#  -snull -mnull -vnull:ticks=N  no sound/music/video, N-tick budget
 	#  -d script=4  emit GSLog.Info to stderr (level 2 suppresses it)
 	#  -Q  quit when done rather than dropping to a GUI
 	(
 		cd "$rundir" || exit 97
-		"$BIN" -x -c openttd.cfg -g -snull -mnull \
+		"$BIN" -x -c openttd.cfg -g -G "$SEED" -snull -mnull \
 			-vnull:ticks="$TICKS" -d script=4 -Q
 	) >"$log" 2>&1 &
 	local pid=$!

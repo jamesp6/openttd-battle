@@ -175,9 +175,10 @@ function MainGS::ProcessMonthEnd() {
     }
     GSLog.Info("");
 
-    // Stage 1.9 / backlog #79 — re-pin every raw producer back to the
-    // configured level before any Outpost work, so the supply numbers
-    // logged this month reflect the post-pin reality.
+    // Stage 1.9 / backlog #79 — raw-output pinning RETIRED in 2.0C
+    // (engine assertion crash under smooth economy). PinRawProduction
+    // is now a no-op stub; the monthly re-pin step is gone. See
+    // industries.nut for the full reasoning.
     this.PinRawProduction();
 
     // Stage 2.0 manual-test — re-stock the training dummy BEFORE the

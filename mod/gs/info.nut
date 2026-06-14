@@ -8,12 +8,12 @@
 
 class OutpostGS extends GSInfo {
     function GetAuthor()      { return "openttd-battle"; }
-    function GetName()        { return "Warworks (V1.10)"; }
+    function GetName()        { return "Warworks (V1.11)"; }
     function GetShortName()   { return "OPGS"; }
-    function GetDescription() { return "Warworks (V1.10) — single-player opening: mandatory HQ placement, HQ-sustained first Outpost (within 10 tiles), first-time briefing on HQ build, raw producers removed from the fund dialog, starting balance £1M cash with loans disabled."; }
-    function GetVersion()     { return 10; }
+    function GetDescription() { return "Warworks (V1.11) — single-player opening: mandatory HQ placement, HQ-sustained first Outpost (within 10 tiles), first-time briefing on HQ build, raw producers removed from the fund dialog, starting balance £1M cash with loans disabled. (1.11: ship missing lang/english.txt so the welcome briefing renders.)"; }
+    function GetVersion()     { return 11; }
     function GetAPIVersion()  { return "1.11"; }
-    function GetDate()        { return "2026-06-01"; }
+    function GetDate()        { return "2026-06-14"; }
     function CreateInstance() { return "MainGS"; }
 }
 

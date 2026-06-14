@@ -27,9 +27,13 @@ function RunTests(t) {
 	t.AssertEq(gs.OutpostBuildCost(), 0, "testing mode = free");
 
 	// --- production mode: configured baseline ------------------------
+	// Stage 1.10 (2026-06-01) raised outpost_build_cost_production
+	// from £100k to £500k as part of the £50k starter + £1M HQ-reward
+	// economy. The test value tracks the lock — see config.nut and
+	// design/stage2.0c_notes.md (s1.3 triage).
 	Config.outpost_cost_mode = "production";
-	t.Case("build_cost_production_is_100k");
-	t.AssertEq(gs.OutpostBuildCost(), 100000, "production mode = £100k");
+	t.Case("build_cost_production_is_500k");
+	t.AssertEq(gs.OutpostBuildCost(), 500000, "production mode = £500k");
 
 	t.Case("build_cost_matches_config");
 	t.AssertEq(gs.OutpostBuildCost(), Config.outpost_build_cost_production,
@@ -37,8 +41,8 @@ function RunTests(t) {
 
 	// --- 50% refund derived from the same source of truth ------------
 	t.Case("demolition_refund_is_half");
-	t.AssertEq((0.5 * gs.OutpostBuildCost()).tointeger(), 50000,
-		"refund = floor(0.5 * build cost) = £50k");
+	t.AssertEq((0.5 * gs.OutpostBuildCost()).tointeger(), 250000,
+		"refund = floor(0.5 * build cost) = £250k");
 
 	Config.outpost_cost_mode = saved_mode;   // restore
 

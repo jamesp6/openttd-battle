@@ -605,7 +605,18 @@ function MainGS::Start() {
     this.ConfigureTerraformBudget();
 
     while (true) {
-        this.Tick();
+        // 2026-06-14: catch Squirrel exceptions in Tick so a single
+        // missing API symbol or bad cargo lookup doesn't take the
+        // whole GS down. The 1.10 lang-file packaging slip surfaced
+        // this — GSText.STR_WARWORKS_BRIEFING threw on tick 1 and
+        // every Stage-1 feature (HQ bonus, Outpost cost, territory
+        // borders, sign labels) silently went dark.
+        try {
+            this.Tick();
+        } catch (e) {
+            GSLog.Error("[tick] Uncaught exception: " + e +
+                        " — continuing next tick.");
+        }
         GSController.Sleep(74);   // ~1 game day
     }
 }

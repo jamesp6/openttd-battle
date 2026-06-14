@@ -5,8 +5,13 @@
  * recommended setup for testing), the changes apply next launch.
  *
  * If running from a tar, rebuild and reinstall first:
- *     cd mod/gs && tar -cf ../build/warworks_gs.tar *.nut
+ *     cd mod/gs && tar -cf ../build/warworks_gs.tar .
  *     cp mod/build/warworks_gs.tar ~/Documents/OpenTTD/game/
+ *
+ * NOTE: Use `.` not `*.nut` — globbing only `*.nut` excludes the
+ * lang/ subdirectory, so GSText(GSText.STR_WARWORKS_BRIEFING, ...)
+ * fails at runtime with "STR_WARWORKS_BRIEFING does not exist".
+ * This bit the 1.10 Bananas upload.
  *
  * OpenTTD must be fully restarted to pick up changes. New values
  * apply at the next new game.
@@ -121,23 +126,13 @@ Config <- {
     // guarantees coverage for. Wood = vanilla "Lumber"/timber.
     munitions_raw_labels  = ["COAL", "OIL_", "IORE", "GRAI", "LVST", "WOOD"],
 
-    // Stage 1.9 / backlog #79 — raw-output pinning.
-    //
-    // The engine random-walks vanilla raw-industry production over time
-    // which can under-supply the Munitions Works during slumps. The GS
-    // re-applies GSIndustry.SetProductionLevel each month on every raw
-    // producer of a munitions_raw_labels cargo, holding the level near
-    // `raw_production_level`. The engine still walks between our pins —
-    // smooth_change=true on the call means the drift is gradual rather
-    // than jumpy — but the long-term mean is anchored.
-    //
-    //   raw_production_pin    : master kill switch. Disable to fall back
-    //                           to vanilla random-walk behaviour.
-    //   raw_production_level  : engine production multiplier, 4 (=25%)
-    //                           to 128 (=800%). 16 = 100% = vanilla
-    //                           default — predictable without changing
-    //                           absolute scale. Raise if supply at the
-    //                           Outpost feels too thin.
+    // Stage 1.9 / backlog #79 — raw-output pinning. RETIRED in Stage
+    // 2.0C (2026-06-14) — the engine's CmdIndustrySetProduction asserts
+    // (indspec->UsesOriginalEconomy()), which is false for vanilla raws
+    // under the default smooth economy → crash on every call. Knobs
+    // retained at their old defaults so old saves loading via
+    // lifecycle.nut Load do not trip on a missing key; PinRawProduction
+    // is now a no-op. See mod/gs/industries.nut for the full reasoning.
     raw_production_pin   = true,
     raw_production_level = 16,
 

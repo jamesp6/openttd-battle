@@ -34,6 +34,7 @@
 |---|---|---|---|
 | **2.0** | Combat-mechanic sandbox | Standalone scenario harness. Single-cargo pulse mechanic implemented in GS. Two-Outpost test: A delivers MATE; pulse fires at B; B's stockpile drains (§S2-3a NewGRF-callback drain); M2 transitions observable. AI-less; manual or scripted deliveries. Soak rig: matrix test of distance values and delivery rates. | Pulse mechanic green; concept §S2-3 formula verified end-to-end in scripted tests; constants `pulse_constant_k`, `pulse_auto_range`, `drain_quantum_mate` tuneable per soak run. |
 | **2.0B** | Refactor `mod/gs/main.nut` into per-domain modules | Pure refactor, no behaviour change. Split 5800-line monolith into ~10 named modules (`main.nut`, `lifecycle.nut`, `hq.nut`, `industries.nut`, `territory.nut`, `combat.nut`, `setup.nut`, `victory.nut`, `events.nut`, `testharness.nut`, `util.nut`). Extend `scripts/ottd-test` to copy multi-file `mod/gs/` into scenario rundir. Verify full scripted-test suite passes unchanged. | `main.nut` ≤ 800 lines; 2.2/2.3{a,b,c} land into the right module instead of growing a mega-file. |
+| **2.0C** ✅ **COMPLETE 2026-06-14** | Fix failing scripted tests | Bugfix-only. Triage and resolve regressions accumulated across 2.0 + 2.0B. Known failures: `s1.3` (numerical drift on facility cost/refund), `s1.5_placement_coverage` (engine crash at `Industry::RecomputeProductionMultipliers` via `SetProductionLevel`), `s1.6_hq_multicompany` (multi-co setup regression; `the index '0' does not exist`), `s2.0_simultaneous` (empty log). Each fix decided per-scenario: test-vs-code based on whether the assertion conflicts with a locked Stage-2 decision. NO feature work, NO concept revision; if a fix requires either, surface to user. | Shipped: bash-3 runner `args[@]` guard, `-G "$SEED"` seed pinning (default seed=3) since cfg `generation_seed` is `SettingFlag::NotInConfig`-ignored, `s1.3` test expectations updated to the Stage 1.10 £500k/£250k lock, and `PinRawProduction` retired (engine asserts `UsesOriginalEconomy()` on vanilla raws under default Smooth economy — user-confirmed feature drop, no backlog). `s1.6_hq_multicompany` + `s2.0_simultaneous` were already PASS before triage. Final scripted-test suite: 46/46 PASS on VM, twice in a row at seed=3. Phase 6 soak skipped on user direction; see `design/stage2.0c_notes.md`. |
 | **2.1** | Cross-co demolition spike | Per `design/stage2.1_spike_plan_draft.md`. Throwaway 2-co map. Probe `GSTile.DemolishTile` cross-company per tile class. Probe `BuildRailDepot` / `BuildShipDepot` under puppeted owner mode. Probe `BuildVehicle` cross-co. Probe `SendVehicleToDepot` + `SellVehicle` under puppet. | Per-tile-class verdict matrix recorded in `design/stage2.1_notes.md`. Any class that refuses across the board triggers a redesign of the §S2-5 sweep path for that class. |
 | **2.2** | Two-player territory rules + win condition | Productionise the M2 transition matrix from spike findings. Implement monthly sequence per §S2-4 (Troops sum → pulses → damage → radii → claim matrix → M2 transitions). Win condition 75% (already in `Config.victory_tile_ratio`) per company. Match duration knob. | Two human players can play a complete game with a working win screen. |
 | **2.3a** | Foreign-infrastructure sweep core | §S2-5 infra-side: foreign-tile detection, per-class demolition (rail, signals, waypoints, rail bridges/tunnels, depots, airports, all station types), refund, grace-skip, ascending-id ordering, wreckage cleanup, cargo-loss news. Vehicle handling deferred to 2.3b/c. | Sweep loop cleanly each month; per-class demolition paths land. |
@@ -54,9 +55,11 @@
 - 2.0 blocks 2.0B (refactor only safe after the latest feature work
   lands; 2.0 lands `combat.nut`-bound code first, then 2.0B
   extracts it).
-- 2.0B blocks 2.2 (so 2.2 lands into `territory.nut` + `lifecycle.nut`
-  instead of bloating a single mega-file).
-- 2.0 blocks 2.2 (via 2.0B).
+- 2.0B blocks 2.0C (run 2.0C only after the refactor has settled,
+  so failures are diagnosed against the final module layout).
+- 2.0C blocks every subsequent feature stage. Do NOT start 2.1 /
+  2.2 / 2.4 with a red test suite — fix the red first.
+- 2.0 blocks 2.2 (via 2.0B → 2.0C).
 - 2.1 blocks 2.3a (per-tile-class verdicts).
 - 2.3a blocks 2.3b + 2.3c (sweep core wraps the vehicle handling).
 - 2.3b and 2.3c are independent of each other; can run in parallel.
@@ -72,8 +75,8 @@
 - 2.7e needs 2.7d.
 - 2.8 last.
 
-**Total sub-stage count: 16** (2.0, **2.0B**, 2.1, 2.2, 2.3a, 2.3b,
-2.3c, 2.4, 2.5, 2.6, 2.7a, 2.7b, 2.7c, 2.7d, 2.7e, 2.8).
+**Total sub-stage count: 17** (2.0, **2.0B**, **2.0C**, 2.1, 2.2,
+2.3a, 2.3b, 2.3c, 2.4, 2.5, 2.6, 2.7a, 2.7b, 2.7c, 2.7d, 2.7e, 2.8).
 
 ## Held over / parked
 

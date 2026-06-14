@@ -385,8 +385,35 @@ function MainGS::ShowWelcomeFor(cid) {
     // outpost count.
     local year     = this.EndOfMatchYear(cid);
     local vict_pct = (Config.victory_tile_ratio * 100.0).tointeger();
-    local body = GSText(GSText.STR_WARWORKS_BRIEFING,
-                        year, vict_pct, Config.outpost_free_count);
+
+    // 2026-06-14: defend against a missing GS lang file. If the
+    // package was uploaded without lang/english.txt (the 1.10 footgun),
+    // GSText.STR_WARWORKS_BRIEFING throws "the index '…' does not
+    // exist", which kills the GS on the first Tick — taking HQ
+    // bonus, territory borders, Outpost cost, and sign labels with
+    // it. Guard the access; fall back to a plain-text modal so the
+    // rest of the GS keeps working.
+    local body = null;
+    local lang_ok = false;
+    try {
+        if ("STR_WARWORKS_BRIEFING" in GSText) {
+            body = GSText(GSText.STR_WARWORKS_BRIEFING,
+                          year, vict_pct, Config.outpost_free_count);
+            lang_ok = true;
+        }
+    } catch (e) {
+        GSLog.Warning("[welcome] GSText lookup threw: " + e);
+    }
+    if (!lang_ok) {
+        GSLog.Warning("[welcome] STR_WARWORKS_BRIEFING unavailable — " +
+                      "lang/english.txt missing from GS package? " +
+                      "Falling back to plain-text briefing.");
+        body = "Welcome to Warworks. Place your HQ within " +
+               Config.hq_corner_max_distance +
+               " tiles of a map corner to claim the startup grant. " +
+               "Match ends " + year + ", or earlier on " + vict_pct +
+               "% territory. Open the Story Book for full rules.";
+    }
 
     local fired = false;
     if (page != -1) {

@@ -613,71 +613,39 @@ function MainGS::BuildIndustryNear(type_id, anchor, max_ring) {
     return GSMap.TILE_INVALID;
 }
 
-// Stage 1.9 / backlog #79 — raw-output pinning.
+// Stage 1.9 / backlog #79 — raw-output pinning. RETIRED in Stage 2.0C.
 //
-// The engine random-walks vanilla raw-industry production over time
-// which can under-supply the Munitions Works. The earlier attempt
-// (Stage 1.5) tried to override production via the NewGRF
-// `produce_256_ticks` callback on vanilla types — confirmed IGNORED
-// (the engine does not let an external GRF override vanilla industry
-// production). The GS-side clamp is the only path the engine actually
-// supports: call SetProductionLevel each month on every raw producer
-// of a munitions_raw_labels cargo.
+// History:
+//   Stage 1.5 tried NewGRF produce_256_ticks override on vanilla types
+//   (ignored by engine). Stage 1.9 replaced it with the GS-side clamp
+//   below: call GSIndustry.SetProductionLevel on every raw producer
+//   each month to peg production around raw_production_level.
 //
-// API: SetProductionLevel(industry_id, prod_level, show_news, custom_news).
-// `show_news = false` suppresses the per-industry news popup the engine
-// would otherwise raise every month for every raw producer (would be a
-// torrent). `custom_news = null` is the no-text variant. The level snap
-// is immediate (no easing) — for our monthly re-pin that is the
-// behaviour we want; the engine's monthly random walk still moves the
-// level between our pins but the long-term mean is anchored.
+// Why retired (2026-06-14):
+//   The current engine's CmdIndustrySetProduction unconditionally calls
+//   Industry::RecomputeProductionMultipliers, which asserts
+//   `indspec->UsesOriginalEconomy()`. That returns true only when the
+//   game is in Original economy OR the industry carries a production
+//   callback. The default game economy is Smooth, and vanilla raws
+//   (Coal Mine, Oil Wells, Iron Ore, Farm, Livestock, Forest) carry no
+//   callbacks — so this call CRASHES the binary (assertion abort) under
+//   default smooth economy with our NewGRF loaded. The crash was the
+//   root cause of the s1.5_placement_coverage failure in 2.0C baseline.
 //
-// Must be called in deity mode (the GS default) — the engine refuses
-// SetProductionLevel inside a GSCompanyMode block.
+// Decision: the anti-slump backstop is not load-bearing. Vanilla
+// industries' natural drift is acceptable for now; the player-feel
+// alternative (flip to Original economy → monthly ±25/50% news
+// torrents) is worse. Discussed with user 2026-06-14, no follow-up
+// backlog. Future work, if a high-volume / variance-reduction tool is
+// wanted again, would be to ship NewGRF substitutes for the six
+// vanilla raws so they carry a produce_256_ticks callback — that puts
+// them on the SetProductionLevel-eligible side of UsesOriginalEconomy.
 //
-// Cached: the raw-cargo set + the raw-type set are recomputed on
-// every call. Both lookups are cheap (≤ 6 cargoes × ≤ 64 types) and
-// must re-run if a savegame is loaded with a different cargo subset.
+// Stub kept (rather than deleted) so ProcessMonthEnd / RunPostGenSetup
+// call sites compile during a graceful removal across modules; remove
+// when those call sites are scrubbed.
 function MainGS::PinRawProduction() {
-    if (!Config.raw_production_pin) return;
-    local target = Config.raw_production_level;
-    // Set of raw cargo ids the Munitions Works actually consumes.
-    local raw_cids = {};
-    foreach (label in Config.munitions_raw_labels) {
-        local cid = this.CargoIdByLabel(label);
-        if (cid != -1) raw_cids[cid] <- true;
-    }
-    if (raw_cids.len() == 0) return;
-    // Set of industry types that produce at least one of those cargoes.
-    // Built from the type list (not the live-industry list) so the
-    // membership test below is a single dict hit per industry.
-    local raw_types = {};
-    foreach (type_id, _ in GSIndustryTypeList()) {
-        local produced = GSIndustryType.GetProducedCargo(type_id);
-        foreach (cid, _ in raw_cids) {
-            if (produced.HasItem(cid)) {
-                raw_types[type_id] <- true;
-                break;
-            }
-        }
-    }
-    // Pin every live raw industry of one of those types back to target.
-    local pinned = 0;
-    local skipped = 0;
-    foreach (iid, _ in GSIndustryList()) {
-        if (!GSIndustry.IsValidIndustry(iid)) continue;
-        if (!(GSIndustry.GetIndustryType(iid) in raw_types)) continue;
-        if (GSIndustry.SetProductionLevel(iid, target, false, null)) {
-            pinned++;
-        } else {
-            skipped++;
-        }
-    }
-    if (Config.verbose_logging) {
-        GSLog.Info("[raw-pin] Re-pinned " + pinned + " raw industries to level " +
-                   target + " (~" + (target * 100 / 16) + "% of vanilla)" +
-                   (skipped > 0 ? "; " + skipped + " refused" : "") + ".");
-    }
+    /* no-op — retired 2026-06-14, see comment above */
 }
 
 // Found a town near the corner anchor so each start area has a Civilian

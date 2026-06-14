@@ -136,9 +136,10 @@ function MainGS::RunPostGenSetup() {
         GSLog.Info("[postgen] Corner " + corner + "/4 @ tile " + anchor +
                    " (from " + raw_anchor + "): raws " + covered + "/" + total_raws);
     }
-    // Stage 1.9 / backlog #79 — pin raw-industry output immediately so
-    // the first month of play does not inherit a random fluctuation.
-    // The monthly re-pin in ProcessMonthEnd handles drift after this.
+    // Stage 1.9 / backlog #79 — raw-output pinning RETIRED in 2.0C
+    // (engine assertion crash under smooth economy). PinRawProduction
+    // is now a no-op stub; call site kept for symmetry with the monthly
+    // tick removal but doing nothing. See industries.nut for context.
     this.PinRawProduction();
     this.postgen_done = true;
     GSLog.Info("[postgen] Corner setup complete (4 corners processed).");
