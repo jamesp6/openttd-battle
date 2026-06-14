@@ -126,3 +126,182 @@ Future 2.x task files should reference module files instead of
 - Post-gen setup, corner coverage → `mod/gs/setup.nut`
 - Dev playtest scaffolding → `mod/gs/testharness.nut`
 - Generic helpers (cargo lookup, corner math, colour) → `mod/gs/util.nut`
+
+---
+
+## Post-refactor follow-on (2026-06-12 → 2026-06-14)
+
+The original 2.0B work above stopped at the structural split. The
+two days that followed turned into a focused bug-and-redesign run on
+top of that split. Everything below landed in commits
+`5349123992` (code) + `15912e476c` (tests). All numbered items carry
+their backlog id; the scripted-test scenario each item is locked by
+is named at the end of the bullet.
+
+### Backlog #100 — empty outpost loses border markers + rails at grace-end
+
+Two root causes, fixed in sequence:
+
+1. **Save/Load did not persist the master records.** `ownership_matrix`
+   + `boundary_signs_owner` were reset to `{}` on `Load`, so the first
+   post-load `ApplyBoundaryByOwner` saw `prev_owner = -1` for every
+   tile and tried to `DemolishTile` under `GSCompanyMode(-1)`, which
+   the engine refuses with `ERR_PRECONDITION_INVALID_COMPANY`. GS state
+   was cleared per tile anyway → markers drifted out of tracking on
+   the next monthly tick. **Fix:** persist both dicts in
+   `mod/gs/lifecycle.nut` Save/Load. `boundary_signs` + `pending_removal`
+   are also CLEARED on Load so the first post-load tick re-derives
+   markers from the master. Scenarios:
+   `s2.0_save_load_master_records_roundtrip`,
+   `s2.0_grace_marker_count_long_horizon` (`@long`).
+
+2. **`ScanAndDemolish` ignored the master.** It walked the single-bool
+   `claim` matrix (built only from r > 0 outposts), so an empty outpost
+   post-grace contributed nothing to `claim`. `ownership_matrix`
+   sticky-retained the tiles, but `ScanAndDemolish` did not know,
+   marked them for demolition, and two months later
+   `GSTile.DemolishTile(t)` wiped the player's rails AND any boundary
+   marker on the tile. **Fix per user directive:** `ScanAndDemolish`
+   removed entirely. Player infrastructure in neutral territory is
+   never cleared by the GS. Scenarios: `s2.0_real_marker_capture`
+   (sticky-retained-tile rail intact), `s2.0_neutral_rail_persists`
+   (truly-neutral-tile rail intact). Backlog #104 tracks the
+   removal itself.
+
+Concurrent with the demolition removal, the parallel single-bool
+`claim_matrix` field + `BuildClaimMatrix` function were deleted.
+`ownership_matrix` is the single master territory record. Every
+caller (HQ relocation rule, victory check, boundary derivation,
+`OutpostOwner` fallback) consults it. Scenarios: `s1.0`,
+`s1.7_radius_centred`, `s1.6_hq_territory_rule`.
+
+### Backlog #105 — captured outpost collides with new owner's label
+
+`SyncLabels` minted the per-outpost integer N on FIRST SIGHT and
+kept it for life. When ownership flipped, only the colour part of
+`"Colour-N"` re-derived. Two outposts that both ended up owned by
+the same colour could render with identical strings. **First fix
+(brief):** track `outpost_label_owner[id]` and re-mint N from the
+new owner's counter on owner-change. **Final design** (replaces the
+re-mint): single GLOBAL counter (`global_label_counter`). N minted
+once on first sight, never re-minted, even on ownership transfer.
+Numbers are globally unique by construction; the colour part still
+re-derives every pass. `company_label_counter` field deleted.
+`outpost_label_owner` retained for colour-restamp / cleanup only.
+Save predating 2026-06-13 loads with `MAX(company_label_counter[*])`
+as the new global counter so in-flight outposts can never collide
+with newly-minted ones. Scenarios: `s2.0_label_unique_on_capture`,
+`s1.1` (NextLabelNumber now no-args), `s2.0_save_load_master_records_roundtrip`
+(global_label_counter round-trips).
+
+### Backlog #108 — label sign nudged NW + bankrupt-owner exclusion + corner-town drop
+
+Three small, related changes:
+
+- `OutpostLabelTile` now returns `(x-1, y-1)` so the label floats one
+  tile NW of the anchor in both axes. Each axis falls back
+  independently when the corresponding void-border row is hit
+  (`x <= 1` or `y <= 1`). Scenario: `s2.0_label_tile_nw_diagonal`.
+
+- `ProcessMonthEnd` + `_runner/helpers/cycle.nut::RunMonthCycle`
+  `active_owners` loop now excludes owners whose
+  `GSCompany.ResolveCompanyID` returns `COMPANY_INVALID` (bankrupt or
+  otherwise gone). The sticky-while-active rule fails for them and
+  their tiles revert to neutral on the next cycle. Scenario:
+  `s2.0_bankrupt_owner_cleanup`.
+
+- `RunPostGenSetup` no longer calls `FoundCornerTown`. `Start` no
+  longer calls `EnableFoundTown`. Function bodies retained for
+  back-compat with soak / save fixtures. No new scenario; covered
+  by the absence of new towns in `s2.0_no_autopilot_at_start`.
+
+### Backlog #103 — starting cash + autopilot removal
+
+`Config.starting_cash` bumped `10000` → `9999999`. The
+`autopilot_human` builder + every `autopilot_*` Config key (distance,
+wagons, platforms, platform_len, trps_trains) deleted from `config.nut`.
+`MaybeAutopilotHuman` + `BuildAutopilotHumanRig` deleted from
+`testharness.nut`. The Start-time call + the `autopilot_human_done`
+field deleted from `main.nut`. Welcome briefing rule 6 reworded for
+the no-demolish path (markers fade, infra stays). Scenarios:
+`s2.0_starting_cash`, `s2.0_no_autopilot_at_start`. Old test
+`s2.0_autopilot_human.nut` removed alongside the code.
+
+### Backlog #106 — test suite split into fast / long
+
+`scripts/ottd-test` scans the first 25 lines of each scenario for a
+`@long` token. By default the slow scenarios are skipped; `--long`
+includes them, `--only-long` runs only them. Naming a scenario
+explicitly always runs it regardless of tag. Tagged the 7 slowest
+tests (≥ 4 s wall): `s2.0_territory_retain_and_flip`,
+`s2.0_e2e_attack`, `s2.0_damage_display_e2e`,
+`s1.7_barracks_consumption`, `s1.7_gold_conversion`,
+`s2.0_grace_marker_count_long_horizon`, `s2.0_real_marker_capture`.
+Default suite went from ~2 m 43 s to ~2 m 1 s (−26 %). Long-only
+runs ~40 s.
+
+### Industry-destruction language scrub
+
+The engine cannot destroy industries; only ownership transfers
+between companies. Six comments in `mod/gs/{config,hq,lifecycle,main,util}.nut`
+and three in `testing/scenarios/s2.0_{m2_transitions,
+territory_sticky_while_alive}.nut` reworded to match. The single
+remaining `destroy` mention in `mod/gs/util.nut` is the explicit
+disclaimer ("industries themselves cannot be destroyed by the engine").
+
+### Tooling additions
+
+- `scripts/ottd-capture`: headless production GS + warworks dummy
+  AI runner on the VM. Supports fresh-game and `--savegame replay`
+  modes, optional `--overlay` for per-run Config tweaks, optional
+  `--label` for run-dir naming. Used to bisect the user-reported
+  backlog #100 case from `MilTest15.sav` + `MilTest16.sav`.
+- `scripts/windows/deploy-and-launch.ps1`: post-sync sanity check
+  that the expected 13 GS modules + `lang/` landed under
+  `warworks-gs/`. Added `-Capture` flag that runs OpenTTD with
+  `-d script=4` and tees stderr/stdout to a timestamped log on the
+  Unraid share, so the dev box can read the laptop's run without a
+  copy step. Companion `Capture OpenTTD-battle debug log.bat`.
+- `testing/scenarios/_runner/helpers/cycle.nut`: canonical
+  `RunMonthCycle(gs, in_grace)` shared across the territory / marker
+  tests. Mirrors `ProcessMonthEnd`'s post-bootstrap branch including
+  `SyncSigns` + `ApplyM2Transitions` + `ComputeBoundaryByOwner` +
+  `ApplyBoundaryByOwner`. (Originally also drove `BuildClaimMatrix`
+  + `ScanAndDemolish` to catch backlog #100; after the
+  `ScanAndDemolish` removal those calls are gone but the helper
+  remains the single source of truth.)
+
+### Build stamp on the running GS
+
+`MainGS::Start` now logs a `BUILD <YYYY-MM-DD HH:MM> <tag>` line
+right after the config dump. Lets the player confirm via the
+in-game console whether the Windows deploy mirror landed the new
+code. Last stamp before this notes section was committed:
+`2026-06-14 09:00 label-nw-diagonal+bankrupt-exclusion+no-corner-towns`.
+
+### Test suite state at end of follow-on
+
+`./scripts/ottd-test --long` on the VM: **53 PASS, 3 FAIL + 1
+ERROR**. The four red entries are all pre-existing backlog #99
+flakes (`s1.3` constant drift, `s1.5_placement_coverage` hang,
+`s1.6_hq_*` / `s1.7_gold_conversion` / `s2.0_training_dummy_rig`
+back-to-back flakes). Stage 2.0C is the dedicated session for
+triaging them — see `design/stage2.0c_tasks.md`.
+
+### Backlog items opened during the follow-on
+
+| Id | Kind | Title |
+|----|------|------|
+| #99 | bug | Test-suite flakes on VM under back-to-back runs |
+| #100 | bug | Empty outpost loses border markers + rails at grace-end |
+| #101 | bug | openttd crash: `Industry::RecomputeProductionMultipliers` on `SetProductionLevel` from `PinRawProduction` |
+| #102 | bug | soak: admin port never bound on seed 933259168 |
+| #103 | enh | autopilot_human removed; starting cash 9_999_999 |
+| #104 | enh | `ScanAndDemolish` removed; neutral-territory infra persists |
+| #105 | bug | outpost label collision after ownership flip |
+| #106 | enh | test suite split: `@long` + `--long` / `--only-long` |
+| #107 | enh | global label counter + NW diagonal label tile |
+| #108 | enh | bankrupt-owner exclusion + corner-town drop + new tests |
+
+#101 + #102 are engine-side and out of mod scope; they sit in the
+backlog as known-issue markers, not 2.0C work.
