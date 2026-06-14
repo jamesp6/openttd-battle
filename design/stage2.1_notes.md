@@ -365,6 +365,54 @@ Out of scope for this scenario (covered later):
 
 ---
 
+## Phase 5 — ship lifecycle dry run (2026-06-14, DONE)
+
+Scenario: `testing/scenarios/s2.1_phase5_ship_lifecycle.nut`.
+23/23 cases PASS at @seed:17. Verifies the §S2-5 step-2 ship cleanup
+mechanic end-to-end:
+
+1. `GSMarine.BuildCanal` over 5×3 area — 15/15 tiles converted to
+   water under victim.
+2. `GSMarine.BuildWaterDepot` × 2 — two ship depots at opposite ends
+   of the canal, both succeed.
+3. `GSVehicle.BuildVehicle` with `VT_WATER` engine — ship builds in
+   depot A.
+4. `GSOrder.AppendOrder(ship, depot_b_tile, OF_NONE)` — destination
+   set.
+5. `GSVehicle.StartStopVehicle(ship)` — ship departs.
+6. Poll until `IsStoppedInDepot == false`.
+7. `GSVehicle.SendVehicleToDepot(ship)` under victim — autopilots
+   back.
+8. Poll until `IsStoppedInDepot == true`.
+9. `GSVehicle.SellVehicle(ship)` — ship_id no longer valid.
+
+Demolition verdicts:
+
+| tile class  | puppet     | verdict | error                                  |
+|-------------|------------|---------|----------------------------------------|
+| ship depot  | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| ship depot  | victim     | CAN-DO  | —                                      |
+
+### Dock build deferred
+
+`GSMarine.BuildDock` refused with err=266 ERR_SITE_UNSUITABLE on a
+flat land tile adjacent to flat canal water. A vanilla dock requires
+the land tile to be a sloped coastline (engine looks for slope
+descending toward the water). Synthesising one via per-corner
+`LowerTile` on the land tile facing the canal is possible but
+fragile across seeds. The dock demolition verdict (almost certainly
+REFUSED for conqueror with err=261, CAN-DO for victim, identical to
+the dock-station entry in the road-station family) is INFERRED from
+the established pattern; direct verification deferred to a follow-on
+session with explicit coastline construction.
+
+The §S2-5 step-2 ship cleanup mechanic does NOT actually need dock
+construction — the sweep PUPPETs the owner and uses
+`BuildWaterDepot` + `SendVehicleToDepot` + `SellVehicle` on the
+existing ship. Dock is a probe target, not a sweep primitive.
+
+---
+
 ## Phase 4 — sacrificial-crash dry run (2026-06-14, DONE)
 
 Scenario `testing/scenarios/s2.1_phase4_sacrificial_crash.nut`,
