@@ -48,9 +48,13 @@
 - **`IdleTestAI` holds the AI slot.** GS puppets via `GSCompanyMode`.
 - **Canonical seed pinned in `@seed:N` annotation** on each scenario.
 - **64×64 map** (`@map:6`).
-- **Fixture geometry** = Outpost at (32, 34); supplier 8 W; HQ 4 NW;
+- **Fixture geometry** = Outpost at (32, 34); supplier 8 W;
   rail row y=30; station A at (24, 30); station B at (32, 30);
   depot at (23, 30). All within Chebyshev 10 of Outpost.
+  HQ explicitly NOT in the shared fixture (2026-06-14 amendment):
+  the canonical "4 NW of Outpost" tile (28, 30) is occupied by the
+  rail row. HQ is not a Phase 1 dependency; Phase 2's HQ-refused
+  probe builds an HQ on demand under the second company.
 - **Train** = 1 engine + 5 MATE-refit wagons. Orders: A = load,
   B = unload + no-load.
 
