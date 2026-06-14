@@ -207,20 +207,52 @@ puppet=victim under §S2-5 mechanic CAN-DO, puppet=conqueror universally
 REFUSED. The §S2-5 sweep covers them with the existing recipe; no
 mechanic redesign required.
 
+## Phase 2c — non-rail demolition probes, road + HQ (2026-06-14, DONE for road+HQ)
+
+Scenario: `testing/scenarios/s2.1_phase2c_nonrail_demolition_probes.nut`.
+25/25 cases PASS at @seed:17 on the openttd-test VM. Builds road
+infrastructure in a flat 12×4 region north of the canonical fixture,
+plus a 2×2 HQ for the victim, then runs the same paired
+conqueror/victim demolition matrix.
+
+| tile class      | puppet     | verdict | error                                  |
+|-----------------|------------|---------|----------------------------------------|
+| road depot      | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| bus station     | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| truck station   | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| road tile       | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| HQ tile         | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| road depot      | victim     | CAN-DO  | —                                      |
+| bus station     | victim     | CAN-DO  | —                                      |
+| truck station   | victim     | CAN-DO  | —                                      |
+| road tile       | victim     | CAN-DO  | —                                      |
+| HQ tile         | victim     | REFUSED | err=260 ERR_AREA_NOT_CLEAR             |
+
+### Notable finding — HQ tile under own puppet refuses with a
+**DIFFERENT error code** than the cross-company case: `err=260
+ERR_AREA_NOT_CLEAR` for victim-on-own-HQ vs `err=261
+ERR_OWNED_BY_ANOTHER_COMPANY` for conqueror-on-foreign. Engine
+explicitly treats HQ as un-demolishable even by its own owner, not
+just as foreign property. §S2-9 lock confirmed; the sweep cannot
+remove HQ tiles under any puppet, matching the original §S2-5
+"HQ stays put" exclusion.
+
+### Not in this scenario (deferred)
+
+- **Dock station, ship depot** — need water adjacency; covered in
+  Phase 5 (ship build-depot-and-sell dry run).
+- **Airport, with hangar/runway/taxi sub-tile probes** — separate
+  scenario; airport footprint requires its own flat-region scan and
+  the sub-tile probe matrix needs a different layout than the road
+  infra batch.
+
 ## Phase 2b2 — bridge + tunnel head probes (TODO)
 
-Deferred. Bridges and tunnels require terrain topology not present
-in the flat seed-17 fixture (bridges need a span across water /
-varying elevation; tunnels need a hill). The scenario will either
-extend the fixture with `GSTile.RaiseTile` / `GSTile.LowerTile` to
-build a 1-tile hill near the rail row, or build a small parallel
-fixture in a different map quadrant where terrain naturally permits.
-
-## Phase 2c — demolition probes for non-rail infra (TODO)
-
-Tile classes needing standalone builds: bus station, truck station,
-road depot, dock station, ship depot, airport (with hangar/runway/
-taxi sub-tile probes), HQ.
+Deferred from Phase 2b1. Bridges and tunnels require terrain
+topology (bridge needs a span, tunnel needs a hill). Either extend a
+working area with `GSTile.RaiseTile` / `GSTile.LowerTile` to build a
+1-tile hill, or build a small parallel fixture in a different map
+quadrant where terrain naturally permits.
 
 ## Phase 4 — sacrificial-crash dry run (2026-06-14, DONE)
 
