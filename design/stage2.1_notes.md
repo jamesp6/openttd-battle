@@ -365,6 +365,50 @@ Out of scope for this scenario (covered later):
 
 ---
 
+## Phase 6 — plane + RV lifecycle dry run (2026-06-14, DONE)
+
+Scenario: `testing/scenarios/s2.1_phase6_plane_rv_lifecycle.nut`.
+30/30 cases PASS at @seed:17. Covers both §S2-5 plane handling and
+the RV-loophole verdict.
+
+### Plane (§S2-5)
+
+| API / probe                         | puppet     | verdict | error                                  |
+|-------------------------------------|------------|---------|----------------------------------------|
+| `BuildAirport(AT_SMALL)`            | victim     | CAN-DO  | —                                      |
+| `BuildVehicle` VT_AIR in hangar     | victim     | CAN-DO  | —                                      |
+| `SellVehicle` plane in hangar       | victim     | CAN-DO  | —                                      |
+| `SendVehicleToDepot` plane in flight | victim    | CAN-DO  | — (plane autopilots back to hangar)    |
+| `DemolishTile` airport hangar       | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| `DemolishTile` airport non-hangar   | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| `DemolishTile` airport hangar (plane parked inside) | victim | REFUSED | err=265 ERR_VEHICLE_IN_THE_WAY |
+
+### RV (§S2-5 "known loophole")
+
+| API / probe                                  | puppet     | verdict | error                                  |
+|----------------------------------------------|------------|---------|----------------------------------------|
+| `DemolishTile` road depot occupied by RV     | conqueror  | REFUSED | err=261 ERR_OWNED_BY_ANOTHER_COMPANY   |
+| `DemolishTile` road depot occupied by RV     | victim     | REFUSED | err=265 ERR_VEHICLE_IN_THE_WAY         |
+
+§S2-5 already documents this as accepted loophole: "parking an RV in
+a foreign road depot blocks that tile until the RV is moved". Verdict
+confirmed by direct probe.
+
+### API gotcha for 2.3 sweep code
+
+`GSAirport.GetHangarOfAirport(station_id)` returned -1 for the just-
+built airport. Workaround used here: scan the airport footprint via
+`GSAirport.IsHangarTile(tile)` until a hangar tile is found. Same
+fallback recommended for the 2.3 sweep when locating hangars on
+foreign airports.
+
+`GSStation.GetStationID(tile)` on the NW corner of the airport also
+returned the wrong (or invalid) id for non-station-marker tiles —
+scan over the footprint and take the first non-`STATION_INVALID`
+result.
+
+---
+
 ## Phase 5 — ship lifecycle dry run (2026-06-14, DONE)
 
 Scenario: `testing/scenarios/s2.1_phase5_ship_lifecycle.nut`.
