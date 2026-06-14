@@ -253,12 +253,25 @@ Outstanding hypotheses (next session):
 - Path / autoreverse — depot exit ramp may be invisibly broken on a
   freshly-built single-vehicle loco; try `BuildVehicleWithRefit` and
   explicit non-stop intermediate order flags.
-- A path-signal-equivalent block from the trapped train at the
-  station B terminus may prevent egress until trapped is fully
-  cleared from the rail row.
-- Try the §S2-5 step-3 LITERAL recipe — build a NEW depot ADJACENT
-  to the trapped train's tile (instead of re-using the fixture depot)
-  and exit straight onto trapped train's rail. Closer to the spec.
+
+**Block-reservation deadlock — root cause identified
+(2026-06-14, late-session):** removing the pause on the trapped
+train DID release the sacrificial loco — both trains then physically
+moved across the rail row (verified by polling). BUT they alternate
+perfectly: while one is on the rail row, the other sits in the depot,
+because the entire signal-free rail row is one block reserved
+end-to-end by whichever train entered first. They never co-occupy any
+tile, so head-on collision never happens. The §S2-5 step-3 spec
+implicitly assumes block reservation can be bypassed.
+
+Open question (raise with user, do not resolve in implementation):
+- How is the §S2-5 sacrificial-crash supposed to defeat OpenTTD block
+  reservation? Possibilities: a script API flag I'm unaware of
+  ("ignore signals" was the playtest hint), a specific game setting
+  via `GSGameSettings.SetValue`, or `SIGNALTYPE_*` placement that
+  creates a guaranteed-collision boundary.
+- If no pure-script path exists, §S2-5 step-3 may need redesign — the
+  sweep would accept stranded trains as a known loophole.
 
 The scenario stays in tree FAILing, so the next session picks up
 exactly where this left off — diagnostic logging is already wired

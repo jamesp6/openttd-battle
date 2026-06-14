@@ -86,16 +86,20 @@ function RunTests(t) {
 		"trapped train head reached station B (>= bx+8 = " + clear_x + ")");
 	if (!in_gap) return;
 
-	// --- pause trapped train so the collision tile is deterministic
-	{
-		local cm = GSCompanyMode(victim);
-		GSVehicle.StartStopVehicle(b.loco);
-	}
-	GSController.Sleep(50);
+	// --- DO NOT pause the trapped train. Without signals the rail row
+	// is a single block reserved by the only train on it; pausing
+	// leaves that reservation in place and the sacrificial loco can
+	// never enter the block. Let trapped continue: it'll proceed into
+	// station B, auto-reverse on the terminus, head west — meanwhile
+	// block reservation moves with it so sacrificial can exit the
+	// depot and chase eastward. They meet head-on in the gap when
+	// trapped reverses back. Verified empirically (this comment block
+	// land 2026-06-14 after the earlier StartStopVehicle pause kept
+	// the sacrificial loco glued to the depot tile for 4000+ polls).
 	local trapped_tile = GSVehicle.GetLocation(b.loco);
-	GSLog.Info("[phase4] trapped train paused at tile=" +
+	GSLog.Info("[phase4] trapped train at tile=" +
 	           GSMap.GetTileX(trapped_tile) + "," +
-	           GSMap.GetTileY(trapped_tile));
+	           GSMap.GetTileY(trapped_tile) + " (NOT paused)");
 
 	// --- build sacrificial loco in existing rail depot ------------------
 	local sacrificial = -1;
