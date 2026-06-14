@@ -16,10 +16,12 @@
 # missing-file regression is caught BEFORE the player launches.
 #
 # Layout under the share root (\\192.168.178.101\documents\code\openttd-battle\):
-#   mod\newgrf\*.grf      -> %USERPROFILE%\Documents\OpenTTD\newgrf\
-#   mod\gs\*.nut          -> %USERPROFILE%\Documents\OpenTTD\game\warworks-gs\  (mirrored)
-#   mod\gs\lang\*.txt     -> %USERPROFILE%\Documents\OpenTTD\game\warworks-gs\lang\
-#   mod\ai\<folder>\*.nut -> %USERPROFILE%\Documents\OpenTTD\ai\<folder>\        (mirrored)
+#   mod\newgrf\*.grf            -> %USERPROFILE%\Documents\OpenTTD\newgrf\
+#   mod\gs\*.nut                -> %USERPROFILE%\Documents\OpenTTD\game\warworks-gs\        (mirrored)
+#   mod\gs\lang\*.txt           -> %USERPROFILE%\Documents\OpenTTD\game\warworks-gs\lang\
+#   mod\ai\<folder>\*.nut       -> %USERPROFILE%\Documents\OpenTTD\ai\<folder>\             (mirrored)
+#   testing\spike_gs\*.nut      -> %USERPROFILE%\Documents\OpenTTD\game\warworks-spike-gs\  (mirrored, Stage 2.1)
+#   testing\scenarios\_runner\idle-ai\*.nut -> %USERPROFILE%\Documents\OpenTTD\ai\idle-ai\  (mirrored, Stage 2.1)
 #
 # Usage:
 #   .\deploy-and-launch.ps1            # sync changed files + launch
@@ -42,13 +44,16 @@ $OpenTTDExe = "C:\Program Files\OpenTTD\openttd.exe"
 
 $ErrorActionPreference = "Stop"
 
-$grfSrc    = Join-Path $ShareRoot "mod\newgrf"
-$gsSrc     = Join-Path $ShareRoot "mod\gs"
-$aiSrc     = Join-Path $ShareRoot "mod\ai"
-$grfDir    = Join-Path $UserDir "newgrf"
-$gameDir   = Join-Path $UserDir "game"
-$gsDstName = "warworks-gs"
-$aiDstDir  = Join-Path $UserDir "ai"
+$grfSrc       = Join-Path $ShareRoot "mod\newgrf"
+$gsSrc        = Join-Path $ShareRoot "mod\gs"
+$aiSrc        = Join-Path $ShareRoot "mod\ai"
+$spikeGsSrc   = Join-Path $ShareRoot "testing\spike_gs"
+$idleAiSrc    = Join-Path $ShareRoot "testing\scenarios\_runner\idle-ai"
+$grfDir       = Join-Path $UserDir "newgrf"
+$gameDir      = Join-Path $UserDir "game"
+$gsDstName    = "warworks-gs"
+$spikeDstName = "warworks-spike-gs"
+$aiDstDir     = Join-Path $UserDir "ai"
 
 if (-not (Test-Path $ShareRoot)) {
     Write-Error "Cannot reach the Unraid share: $ShareRoot`nIs the network up / mapped?"
@@ -161,6 +166,50 @@ if (Test-Path $aiSrc) {
     }
 } else {
     Write-Host "  (no mod\ai\ on share)"
+}
+
+Write-Host ""
+
+# Stage 2.1 — Warworks Spike (2.1) GS. Throwaway 2-company fixture +
+# probe matrix used to verify cross-company demolition primitives.
+# Mirrored as loose .nut into Documents\OpenTTD\game\warworks-spike-gs\
+# so OpenTTD's GS scanner picks it up. Operator picks the GS from the
+# in-game GS dialog; it does NOT auto-load.
+$spikeDst = Join-Path $gameDir $spikeDstName
+Write-Host "Mirroring spike Game Script (testing\spike_gs) -> $spikeDst"
+if (Test-Path $spikeGsSrc) {
+    New-Item -ItemType Directory -Force -Path $spikeDst | Out-Null
+    robocopy $spikeGsSrc $spikeDst /MIR /NJH /NJS /NDL /NP /NFL | Out-Null
+    if ($LASTEXITCODE -ge 8) { Write-Error "robocopy failed for spike GS (code $LASTEXITCODE)." }
+    $spikeFiles = @(Get-ChildItem $spikeDst -Filter *.nut -File | ForEach-Object { $_.Name })
+    Write-Host "  mirrored $spikeDstName ($($spikeFiles.Count) .nut files: $([string]::Join(', ', $spikeFiles)))"
+    $spikeExpected = @('main.nut', 'info.nut', 'builder.nut')
+    $spikeMissing = @()
+    foreach ($name in $spikeExpected) {
+        if (-not (Test-Path (Join-Path $spikeDst $name))) { $spikeMissing += $name }
+    }
+    if ($spikeMissing.Count -gt 0) {
+        $msg = [string]::Join(', ', $spikeMissing)
+        Write-Host "  WARN: Spike GS missing file(s): $msg"
+    }
+} else {
+    Write-Host "  (no testing\spike_gs on share)"
+}
+
+# Stage 2.1 — IdleTestAI puppet. Used by the spike GS so two
+# companies exist (one human + one AI) and the probe matrix can fire.
+# Mirrored from testing\scenarios\_runner\idle-ai\ into
+# Documents\OpenTTD\ai\idle-ai\.
+$idleAiDst = Join-Path $aiDstDir "idle-ai"
+Write-Host "Mirroring IdleTestAI (testing\scenarios\_runner\idle-ai) -> $idleAiDst"
+if (Test-Path $idleAiSrc) {
+    New-Item -ItemType Directory -Force -Path $idleAiDst | Out-Null
+    robocopy $idleAiSrc $idleAiDst /MIR /NJH /NJS /NDL /NP /NFL | Out-Null
+    if ($LASTEXITCODE -ge 8) { Write-Error "robocopy failed for IdleTestAI (code $LASTEXITCODE)." }
+    $idleFiles = @(Get-ChildItem $idleAiDst -Filter *.nut -File | ForEach-Object { $_.Name })
+    Write-Host "  mirrored idle-ai ($($idleFiles.Count) .nut files: $([string]::Join(', ', $idleFiles)))"
+} else {
+    Write-Host "  (no testing\scenarios\_runner\idle-ai on share)"
 }
 
 Write-Host ""
