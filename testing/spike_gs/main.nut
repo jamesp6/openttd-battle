@@ -14,13 +14,21 @@
  *
  *   2. Probe-matrix (two non-deity companies, e.g. human + 1 IdleTestAI
  *      OR 2 IdleTestAIs):
- *      Builds the fixture under the FIRST company found (train parked,
- *      auto_start=false), extends with a signal at (27,30) and a
- *      waypoint at (30,30), then runs the §S2-5 cross-company demolition
- *      probe matrix against every fixture tile class. Each probe drops
- *      a `GSSign.BuildSign` on the probed tile with a one-line verdict
- *      (`c=...` for conqueror puppet, `v=...` for victim puppet). User
- *      watches signs accumulate from the GUI. Idles forever after.
+ *      Builds the fixture under the FIRST company found (train AUTO-
+ *      STARTED so it visibly departs the depot before anything
+ *      demolishes), extends with a signal + waypoint, waits until the
+ *      train is clear of the depot, then runs:
+ *        - Pass 1 (conqueror puppet): one probe per tile class on the
+ *          intact extended fixture. Every probe REFUSES; signs paint
+ *          a "no direct-attack path" wall.
+ *        - Pass 2 (victim puppet, §S2-5 sweep): FULL sweep across
+ *          every rail-row tile from the depot through station B's
+ *          last tile (12 tiles) plus both industries. Each sign
+ *          labels its outcome. CAN-DO outcomes remove the tile under
+ *          the sign; train-occupied tiles refuse with
+ *          ERR_VEHICLE_IN_THE_WAY (the §S2-5 corner case that Phase 4
+ *          will exercise via sacrificial-crash).
+ *      User watches signs accumulate from the GUI. Idles forever.
  *
  * The probe matrix is the same logic the headless scripted-tests run
  * (testing/scenarios/s2.1_phase2a_*.nut + s2.1_phase2b1_*.nut); the
@@ -67,10 +75,15 @@ class SpikeMain extends GSController {
 		GSLog.Info("[spike] c0=" + c0 + " c1=" + c1 +
 		           " probe_mode=" + (probe_mode ? "YES" : "NO"));
 
-		// In probe mode the train must stay in the depot so the rail
-		// row is empty when probed (matches the headless scenarios).
-		// In fixture-only mode auto-start so the player sees movement.
-		local b = SpikeBuilder(c0, null, !probe_mode);
+		// In BOTH modes auto-start the train. Probe mode used to park
+		// the train in the depot (so headless scenarios isolated tile-
+		// class verdicts from "vehicle in the way" refusals), but for
+		// the standalone OBSERVATION path the player wants to see the
+		// train depart and travel before demolition fires (and to see
+		// the §S2-5 corner case where a train-occupied tile refuses).
+		// The headless regression scenarios still pass auto_start=false
+		// explicitly via their `SpikeBuilder(victim, t, false)` call.
+		local b = SpikeBuilder(c0, null, true);
 		if (!b.BuildAll()) {
 			GSLog.Error("[spike] BuildAll failed; see prior log lines; idling");
 			while (true) this.Sleep(74000);
@@ -101,8 +114,23 @@ class SpikeMain extends GSController {
 			GSRail.BuildRailWaypoint(b.waypoint_tile);
 		}
 
-		// Pass 1: conqueror — intact fixture (no CAN-DO outcome will
-		// remove anything, so signs paint a clean before/after).
+		// Wait for the train to depart the depot AND clear the depot
+		// region so the player sees motion before demolition fires.
+		// IsStoppedInDepot flips false on the first tick after the
+		// loco starts moving; the extra Sleep gives the train time to
+		// traverse a few tiles so it's visually "out on the rails".
+		GSLog.Info("[spike] waiting for train to leave depot");
+		for (local i = 0; i < 400; i++) {
+			if (!GSVehicle.IsStoppedInDepot(b.loco)) break;
+			this.Sleep(25);
+		}
+		GSLog.Info("[spike] train left depot; letting it travel before probes");
+		this.Sleep(2000);
+
+		// Pass 1: conqueror — one probe per fixture class. Every probe
+		// REFUSES (ERR_OWNED_BY_ANOTHER_COMPANY for company-owned
+		// infrastructure, ERR_UNKNOWN for the industry-tile lock).
+		// Signs stay; nothing is removed.
 		this._Probe(conqueror, b.track_middle,     "c_track");
 		this._Probe(conqueror, b.station_a_middle, "c_sta_A");
 		this._Probe(conqueror, b.station_b_middle, "c_sta_B");
@@ -112,19 +140,24 @@ class SpikeMain extends GSController {
 		this._Probe(conqueror, b.outpost_tile,     "c_outp");
 		this._Probe(conqueror, b.depot_tile,       "c_depot");
 
-		// Pass 2: victim (§S2-5 mechanic). CAN-DO outcomes will remove
-		// the probed tile — the sign stays on the resulting clear
-		// ground / wreckage with the verdict frozen in.
-		this._Probe(victim, b.supplier_tile,    "v_supp");
-		this._Probe(victim, b.outpost_tile,     "v_outp");
-		this._Probe(victim, b.depot_tile,       "v_depot");
-		this._Probe(victim, b.station_a_middle, "v_sta_A");
-		this._Probe(victim, b.station_b_middle, "v_sta_B");
-		this._Probe(victim, b.track_middle,     "v_track");
-		this._Probe(victim, b.signal_tile,      "v_signal");
-		this._Probe(victim, b.waypoint_tile,    "v_waypt");
+		// Pass 2: victim — FULL §S2-5 sweep across every rail-row tile
+		// the fixture built on, plus the two industries. Walks the
+		// entire rail row from the depot (bx-1) through station B's
+		// last tile (bx+10) — 12 tiles inclusive — so no rail piece
+		// is left untouched. CAN-DO outcomes demolish the tile under
+		// the sign; train-occupied tiles refuse with ERR_VEHICLE_IN_THE_WAY
+		// (the §S2-5 corner case Phase 4's sacrificial crash addresses).
+		this._Probe(victim, b.supplier_tile, "v_supp");
+		this._Probe(victim, b.outpost_tile,  "v_outp");
 
-		GSLog.Info("[spike] probe matrix complete; idling");
+		local rail_y = b.base_y - 4;
+		for (local dx = -1; dx <= 10; dx++) {
+			local tile = GSMap.GetTileIndex(b.base_x + dx, rail_y);
+			local idx = dx + 1;        // 0..11 across the rail row
+			this._Probe(victim, tile, "sw" + idx);
+		}
+
+		GSLog.Info("[spike] probe matrix + full rail sweep complete; idling");
 	}
 
 	function _Probe(puppet, tile, label) {
