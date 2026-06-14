@@ -6,17 +6,32 @@
 # system tracks damage in a GS-side shadow dict, so stock vanilla
 # OpenTTD runs the GS without any patched API.
 #
+# Stage 2.0B (2026-06-11) split the GS monolith into 11 per-domain
+# modules. main.nut is now the require-root; the other modules
+# (util / events / victory / hq / industries / territory / setup /
+# testharness / combat / lifecycle) attach methods onto MainGS at
+# require time. robocopy /MIR picks up all of them automatically —
+# no per-file enumeration needed — but the post-sync sanity check
+# below explicitly verifies the expected module set so a future
+# missing-file regression is caught BEFORE the player launches.
+#
 # Layout under the share root (\\192.168.178.101\documents\code\openttd-battle\):
 #   mod\newgrf\*.grf      -> %USERPROFILE%\Documents\OpenTTD\newgrf\
 #   mod\gs\*.nut          -> %USERPROFILE%\Documents\OpenTTD\game\warworks-gs\  (mirrored)
+#   mod\gs\lang\*.txt     -> %USERPROFILE%\Documents\OpenTTD\game\warworks-gs\lang\
 #   mod\ai\<folder>\*.nut -> %USERPROFILE%\Documents\OpenTTD\ai\<folder>\        (mirrored)
 #
 # Usage:
 #   .\deploy-and-launch.ps1            # sync changed files + launch
 #   .\deploy-and-launch.ps1 -NoLaunch  # sync only
+#   .\deploy-and-launch.ps1 -Capture   # launch with -d script=4 and capture
+#                                      # stderr/stdout to a timestamped log
+#                                      # on the Unraid share so the dev box
+#                                      # can read it without copying files.
 
 param(
-    [switch]$NoLaunch
+    [switch]$NoLaunch,
+    [switch]$Capture
 )
 
 # ---------------- CONFIG ----------------
@@ -84,14 +99,48 @@ if (-not $grfs) { Write-Host "  (none found)" }
 foreach ($f in $grfs) { Sync-File $f.FullName (Join-Path $grfDir $f.Name) }
 
 # Game Script: mirror loose .nut source so config.nut edits take
-# effect without rebuilding the tar.
+# effect without rebuilding the tar. /MIR is recursive and picks
+# up the Stage 2.0B per-domain modules (combat / hq / territory /
+# ...) automatically, plus the lang\ subdir for the welcome
+# briefing story page strings.
 $gsDst = Join-Path $gameDir $gsDstName
 Write-Host "Mirroring Game Script (mod\gs) -> $gsDst"
 if (Test-Path $gsSrc) {
     New-Item -ItemType Directory -Force -Path $gsDst | Out-Null
     robocopy $gsSrc $gsDst /MIR /NJH /NJS /NDL /NP /NFL | Out-Null
     if ($LASTEXITCODE -ge 8) { Write-Error "robocopy failed for Game Script (code $LASTEXITCODE)." }
-    Write-Host ("  mirrored {0} (.nut source)" -f $gsDstName)
+
+    # Post-sync sanity check: confirm every expected module landed.
+    # If main.nut requires foo.nut and foo.nut is missing, the GS
+    # will fail to load at game start with no obvious clue - catch
+    # that here, BEFORE launch.
+    $expected = @(
+        'main.nut', 'info.nut', 'config.nut',
+        'util.nut', 'events.nut', 'victory.nut',
+        'hq.nut', 'industries.nut', 'territory.nut',
+        'setup.nut', 'testharness.nut',
+        'combat.nut', 'lifecycle.nut'
+    )
+    $missing = @()
+    foreach ($name in $expected) {
+        if (-not (Test-Path (Join-Path $gsDst $name))) { $missing += $name }
+    }
+    $gotFiles = @(Get-ChildItem $gsDst -Filter *.nut -File | ForEach-Object { $_.Name })
+    $gotList  = [string]::Join(', ', $gotFiles)
+    Write-Host "  mirrored $gsDstName ($($gotFiles.Count) .nut files: $gotList)"
+    if ($missing.Count -gt 0) {
+        $missList = [string]::Join(', ', $missing)
+        Write-Error "Missing GS module(s) under $gsDst : $missList. The mod will fail to load. Re-check the share or re-run the Mac sync (~/scripts/sync-openttd-battle)."
+    }
+
+    # Also confirm the lang dir mirrored (welcome briefing strings).
+    $langDst = Join-Path $gsDst 'lang'
+    if (Test-Path $langDst) {
+        $langCount = @(Get-ChildItem $langDst -Filter *.txt -File -ErrorAction SilentlyContinue).Count
+        Write-Host "  mirrored $gsDstName\lang ($langCount .txt file(s))"
+    } else {
+        Write-Host "  WARN: $gsDstName\lang missing - welcome briefing strings may not render."
+    }
 } else {
     Write-Host "  (no mod\gs on share)"
 }
@@ -118,6 +167,35 @@ Write-Host ""
 
 if (-not $NoLaunch) {
     if (-not (Test-Path $OpenTTDExe)) { Write-Error "openttd.exe not found at: $OpenTTDExe" }
-    Write-Host "Launching OpenTTD..."
-    Start-Process $OpenTTDExe
+    if ($Capture) {
+        # Drop the capture log on the Unraid share so the Mac dev box
+        # can read it directly from
+        # \\192.168.178.101\documents\code\openttd-battle\debug-logs\.
+        $logDir = Join-Path $ShareRoot 'debug-logs'
+        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+        $stamp    = Get-Date -Format 'yyyyMMdd-HHmmss'
+        $hostName = $env:COMPUTERNAME
+        $logOut   = Join-Path $logDir ("openttd-{0}-{1}.log"        -f $hostName, $stamp)
+        $logErr   = Join-Path $logDir ("openttd-{0}-{1}.stderr.log" -f $hostName, $stamp)
+        Write-Host "Launching OpenTTD (capture mode)..."
+        Write-Host "  -d script=4"
+        Write-Host "  stdout -> $logOut"
+        Write-Host "  stderr -> $logErr"
+        Write-Host ""
+        Write-Host "Reproduce the bug, then quit OpenTTD. The log will close itself."
+        $proc = Start-Process -FilePath $OpenTTDExe `
+            -ArgumentList '-d', 'script=4' `
+            -NoNewWindow `
+            -RedirectStandardOutput $logOut `
+            -RedirectStandardError  $logErr `
+            -PassThru
+        $proc.WaitForExit()
+        Write-Host ""
+        Write-Host "OpenTTD exited. Logs saved:"
+        Write-Host ("  {0}  ({1:N0} bytes)" -f $logOut, (Get-Item $logOut).Length)
+        Write-Host ("  {0}  ({1:N0} bytes)" -f $logErr, (Get-Item $logErr).Length)
+    } else {
+        Write-Host "Launching OpenTTD..."
+        Start-Process $OpenTTDExe
+    }
 }

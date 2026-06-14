@@ -41,7 +41,9 @@ Config <- {
     // gate); pre-HQ relocation fees are also refunded by the GS
     // until the HQ-corner-validity check passes, so a misplaced
     // HQ doesn't self-bankrupt the player.
-    starting_cash = 10000,
+    // 2026-06-13: bumped from £10k to £9,999,999 — autopilot human-rig
+    // builder was removed, player builds their own infrastructure.
+    starting_cash = 9999999,
 
     // Stage 1.10 — borrowing ceiling, in pounds. Written into the
     // engine's `difficulty.max_loan` setting at GS start. 0 disables
@@ -271,7 +273,7 @@ Config <- {
     // obsolete sign is assigned a random TTL between 1 and this
     // value; one tick (= 1 game week) later that TTL counts down,
     // and the sign vanishes when it hits zero. Gives the border a
-    // "fading out" feel when an Outpost depletes or is destroyed
+    // "fading out" feel when an Outpost depletes or changes hands
     // instead of all the signs disappearing at once. Default 8 ≈ a
     // two-month soft fade.
     border_sign_decay_weeks_max = 8,
@@ -405,21 +407,10 @@ Config <- {
     // bump down if it stays saturated at 1000.
     training_dummy_wagons  = 5,
 
-    // Stage 2.0 dev/playtest only — GS auto-pilots the human company
-    // at game start. Places a HQ in the player's starter corner, an
-    // Outpost ~30 tiles from the dummy's Outpost, a 5-platform
-    // station, a [TEST] All Supplies, and 3 trains (1 MATE-refit +
-    // 2 TRPS-refit) shuttling supply -> Outpost. Each train is
-    // loco + 6 cargo wagons. Lets the player skip rig construction
-    // and immediately observe combat mechanics.
-    //
-    // Disable for normal play.
-    autopilot_human        = true,
-    autopilot_distance     = 30,   // Chebyshev tiles from dummy Outpost
-    autopilot_wagons       = 13,   // wagons per train (+ 1 loco = 14 units)
-    autopilot_platforms    = 4,    // station platforms (parallel)
-    autopilot_platform_len = 7,    // platform length (tiles)
-    autopilot_trps_trains  = 3,    // # of TRPS-refit trains (MATE = 1)
+    // autopilot_human + the autopilot_* sizing knobs were removed
+    // 2026-06-13. Player now starts with Config.starting_cash and
+    // builds their own infrastructure. The MaybeAutopilotHuman /
+    // BuildAutopilotHumanRig methods are deleted from testharness.nut.
 
     // Stage 2.0 — name of the bundled AI we look for to identify
     // the dummy's company slot. The AI sets its company name to

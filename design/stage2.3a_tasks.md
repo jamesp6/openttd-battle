@@ -21,7 +21,10 @@
 > - `design/concept.md` §S2-5 sweep scope + mechanics
 > - `design/stage2.1_notes.md` — per-tile-class verdicts from spike
 > - `design/stage2.2_tasks.md` — multi-co ownership matrix
-> - `mod/gs/main.nut` — existing claim matrix + monthly tick
+> - `mod/gs/territory.nut` — existing claim matrix
+> - `mod/gs/lifecycle.nut` — monthly tick (`MaybeProcessMonth`,
+>   `ProcessMonthEnd`)
+> - (Module layout: see `design/stage2.0b_notes.md`.)
 >
 > **Stage 2.3a scope:**
 > 1. Foreign-tile detection per company per month.
@@ -158,7 +161,8 @@ from 2.1 verdict matrix.
 
 ## Reference index
 
-- `mod/gs/main.nut` — `MaybeProcessMonth`, claim/ownership matrices.
+- `mod/gs/lifecycle.nut` — `MaybeProcessMonth`, `ProcessMonthEnd`.
+- `mod/gs/territory.nut` — claim/ownership matrices.
 - `mod/gs/config.nut` — knob conventions.
 - `design/stage2.1_notes.md` — spike verdicts.
 - Concept §S2-5, §S2-8, §S2-9.

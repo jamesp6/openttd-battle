@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+#
+# ottd-capture — boot the PRODUCTION Warworks GS + dummy AI headless on
+# the VM, fast-forward N in-game years, capture GS info log to a file.
+#
+# Use this when you need a real-game runtime log for a bug that's NOT
+# easily expressed as a scripted-test assertion (e.g. the "empty outpost
+# loses border markers at grace-end" report). Unlike scripts/ottd-test
+# (which loads the synthetic test-runner GS), this script loads the
+# actual mod that ships to players, so the captured log shows the same
+# code paths the laptop would.
+#
+# Headless via -vnull:ticks=N + -snull -mnull. NO -D / dedicated server;
+# we just need the GS to tick and log. Output goes to stderr under
+# `-d script=4` — captured to RUNDIR/openttd.log.
+#
+# Usage:
+#   scripts/ottd-capture                  # default 6 in-game years, ~60s wall
+#   scripts/ottd-capture --years 3        # shorter
+#   scripts/ottd-capture --ticks 200000   # explicit tick budget
+#   scripts/ottd-capture --map 9          # 512x512 (default 8 = 256x256)
+#   scripts/ottd-capture --seed 1         # genworld seed (default 1)
+#   scripts/ottd-capture --label foo      # tag the run dir
+#
+# Env overrides:
+#   OTTD_BIN     path to the fork binary   (default: build/openttd)
+#   OTTD_TIMEOUT wall seconds              (default: 600 = 10 min)
+#   OTTD_KEEP    1 = keep rundir on success (default: always keep)
+#
+# On exit prints the rundir + the path to the captured log so the
+# operator (or a follow-up grep) can find them.
+
+set -u
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="${OTTD_BIN:-$REPO/build/openttd}"
+TIMEOUT="${OTTD_TIMEOUT:-600}"
+KEEP="${OTTD_KEEP:-1}"
+RUNS_ROOT="$REPO/testing/.captures"
+
+YEARS=6
+TICKS=""
+MAP=8
+SEED=1
+LABEL=""
+OVERLAY=""
+SAVEGAME=""
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--years)  YEARS="$2";  shift 2 ;;
+		--ticks)  TICKS="$2";  shift 2 ;;
+		--map)    MAP="$2";    shift 2 ;;
+		--seed)   SEED="$2";   shift 2 ;;
+		--label)  LABEL="$2";  shift 2 ;;
+		--overlay) OVERLAY="$2"; shift 2 ;;
+		--savegame) SAVEGAME="$2"; shift 2 ;;
+		-h|--help)
+			sed -n '2,30p' "$0"; exit 0 ;;
+		*)
+			echo "FATAL: unknown arg: $1" >&2; exit 2 ;;
+	esac
+done
+
+if [ -z "$TICKS" ]; then
+	# 1 in-game year ≈ 27,394 ticks (74 ticks/day × 370 days). Round up
+	# to 30,000/year so we always cover the year boundary even with a
+	# slow-tick start-up.
+	TICKS=$(( YEARS * 30000 ))
+fi
+
+[ -x "$BIN" ] || { echo "FATAL: openttd binary not found/executable: $BIN" >&2; exit 2; }
+
+# Resolve artefacts. Production GS + dummy AI + Warworks NewGRF.
+GRF=""
+for cand in "$REPO/mod/build/warworks.grf" "$REPO/mod/newgrf/warworks.grf"; do
+	[ -f "$cand" ] && { GRF="$cand"; break; }
+done
+[ -n "$GRF" ] || { echo "FATAL: no warworks.grf found in mod/build or mod/newgrf" >&2; exit 2; }
+
+GS_TAR="$REPO/mod/build/warworks_gs.tar"
+[ -f "$GS_TAR" ] || { echo "FATAL: no warworks_gs.tar at $GS_TAR (run the sync first)" >&2; exit 2; }
+
+AI_TAR="$REPO/mod/build/warworks_dummy_ai.tar"
+[ -f "$AI_TAR" ] || { echo "FATAL: no warworks_dummy_ai.tar at $AI_TAR" >&2; exit 2; }
+
+# Rundir layout mirrors ottd-test: rundir is the working dir + OpenTTD
+# personal dir, so the engine search paths pick up ./newgrf, ./game,
+# ./ai automatically.
+mkdir -p "$RUNS_ROOT"
+ts="$(date -u +%Y%m%dT%H%M%SZ)"
+suffix=""
+[ -n "$LABEL" ] && suffix="-$LABEL"
+rundir="$RUNS_ROOT/${ts}${suffix}"
+mkdir -p "$rundir/newgrf" "$rundir/game/warworks-gs" "$rundir/ai/warworks-dummy"
+cp "$GRF" "$rundir/newgrf/warworks.grf"
+# Unpack the GS + AI tars into discoverable package directories. The
+# engine's tar resolver looks under <personal_dir>/game and
+# <personal_dir>/ai for *.tar — when our working dir is treated as a
+# search path (cwd is added), the tar handler doesn't always pick up
+# our staged tar (verified empirically: openttd loaded the tar but the
+# GS-name lookup still failed). Loose dirs work the same way ottd-test
+# uses for scripted-test.
+tar -xf "$GS_TAR" -C "$rundir/game/warworks-gs"
+tar -xf "$AI_TAR" -C "$rundir/ai/warworks-dummy"
+
+# Optional overlay.nut. main.nut try-requires overlay.nut at parse time
+# so per-match Config overrides land WITHOUT touching the production
+# config.nut. Format = a few `Config.key <- value;` lines.
+if [ -n "$OVERLAY" ]; then
+	if [ ! -f "$OVERLAY" ]; then
+		echo "FATAL: --overlay '$OVERLAY' not a readable file" >&2; exit 2
+	fi
+	cp "$OVERLAY" "$rundir/game/warworks-gs/overlay.nut"
+	echo "ottd-capture: overlay = $OVERLAY"
+fi
+
+# Resolve the production GS's package name (short_name) by peeking at
+# info.nut. The cfg's [game_scripts] key MUST match the name the engine
+# uses; for safety we use what mod/gs/info.nut declares.
+GS_NAME="$(grep -oE 'GetName\(\)\s*\{\s*return\s+"[^"]+"' "$REPO/mod/gs/info.nut" | sed -E 's/.*return\s+"([^"]+)".*/\1/' | head -1)"
+[ -n "$GS_NAME" ] || GS_NAME="Warworks Battle GS"
+
+AI_NAME="$(grep -oE 'GetName\(\)\s*\{\s*return\s+"[^"]+"' "$REPO/mod/ai/warworks_dummy/info.nut" 2>/dev/null | sed -E 's/.*return\s+"([^"]+)".*/\1/' | head -1)"
+[ -n "$AI_NAME" ] || AI_NAME="Warworks Dummy"
+
+# Pre-fund the dummy company so the dummy AI can build right away.
+# (start_ai console call mirrors the @requires-company plumbing in
+# scripts/ottd-test.) Also force-unpause: savegames that came from an
+# interactive session may have been paused (e.g. the Stage 1.10
+# welcome briefing modal fires from MainGS::Start and the engine
+# defaults to paused after load when a script Question is on-screen).
+mkdir -p "$rundir/scripts"
+if [ -n "$SAVEGAME" ]; then
+	# When replaying a save: skip start_ai (the AI is already in the
+	# save); just ensure the game is running.
+	cat > "$rundir/scripts/game_start.scr" <<-SCR
+		unpause
+	SCR
+else
+	cat > "$rundir/scripts/game_start.scr" <<-SCR
+		start_ai "$AI_NAME"
+		unpause
+	SCR
+fi
+
+cat > "$rundir/openttd.cfg" <<-CFG
+	[misc]
+	display_opt = SHOW_TOWN_NAMES|SHOW_STATION_NAMES|SHOW_SIGNS|WAYPOINTS
+	language = english.lng
+
+	[gui]
+	autosave = off
+
+	[game_creation]
+	town_name = english
+	landscape = temperate
+	map_x = $MAP
+	map_y = $MAP
+	generation_seed = $SEED
+	tgen_smoothness = 0
+	variety = 0
+
+	[network]
+	pause_on_join = false
+	min_active_clients = 0
+	autoclean_companies = false
+
+	[ai_players]
+	none =
+
+	[game_scripts]
+	"$GS_NAME" =
+
+	[newgrf]
+	warworks.grf =
+CFG
+
+log="$rundir/openttd.log"
+echo "ottd-capture: rundir = $rundir"
+echo "ottd-capture: GS     = $GS_NAME"
+echo "ottd-capture: AI     = $AI_NAME"
+echo "ottd-capture: target = $YEARS in-game years (~$TICKS ticks), wall timeout ${TIMEOUT}s"
+echo "ottd-capture: log    = $log"
+
+# Build the openttd argv. -g <save> replays an existing savegame
+# (skipping mapgen + the fresh-game `start_ai` script — the AI / GS
+# state come from the save instead). Otherwise -g alone starts a fresh
+# new game from the cfg.
+ottd_args=( -x -c openttd.cfg )
+if [ -n "$SAVEGAME" ]; then
+	if [ ! -f "$SAVEGAME" ]; then
+		echo "FATAL: --savegame '$SAVEGAME' not a readable file" >&2; exit 2
+	fi
+	cp "$SAVEGAME" "$rundir/start.sav"
+	# -vnull:ticks=N runs the loaded save at unbounded speed for N ticks
+	# then exits at the budget. Earlier attempts with -Q exited
+	# immediately after save load (treating the loaded state as "done"
+	# with nothing scheduled). Drop -Q so the game keeps ticking until
+	# the tick budget is hit.
+	ottd_args+=( -g "$rundir/start.sav" -snull -mnull -vnull:ticks="$TICKS" -d script=4 )
+	echo "ottd-capture: savegame = $SAVEGAME"
+else
+	ottd_args+=( -g -snull -mnull -vnull:ticks="$TICKS" -d script=4 -Q )
+fi
+echo ""
+
+(
+	cd "$rundir" || exit 97
+	"$BIN" "${ottd_args[@]}"
+) >"$log" 2>&1 &
+pid=$!
+
+# Wall-timeout watchdog. openttd will exit on its own when the tick
+# budget runs out (-Q quits when done); the watchdog is a safety net
+# for hangs.
+waited=0
+while kill -0 "$pid" 2>/dev/null; do
+	if [ "$waited" -ge "$TIMEOUT" ]; then
+		echo "ottd-capture: WALL TIMEOUT ($TIMEOUT s) — killing pid $pid" >&2
+		kill -9 "$pid" 2>/dev/null
+		break
+	fi
+	sleep 2
+	waited=$((waited + 2))
+done
+wait "$pid" 2>/dev/null
+
+echo ""
+echo "ottd-capture: done."
+echo "  log:    $log"
+echo "  size:   $(wc -c < "$log") bytes, $(wc -l < "$log") lines"
+echo ""
+echo "Useful greps:"
+echo "  grep -E '\\[outpost state\\]|\\[border\\]|END OF MONTH' '$log' | less"
+echo "  grep -E 'newly_empty|grace|sticky' '$log' | head -40"
+
+[ "$KEEP" = "1" ] || rm -rf "$rundir"

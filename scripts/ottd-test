@@ -8,9 +8,16 @@
 # openttd stderr. See testing/scripted-tests.md for the design.
 #
 # Usage:
-#   scripts/ottd-test                 # run every testing/scenarios/*.nut
+#   scripts/ottd-test                 # fast suite (skips @long-tagged)
+#   scripts/ottd-test --long          # fast + long
+#   scripts/ottd-test --only-long     # long-tagged scenarios only
 #   scripts/ottd-test smoke           # run one scenario by name
-#   scripts/ottd-test smoke flip ...  # run several
+#   scripts/ottd-test smoke flip ...  # run several (name overrides @long)
+#
+# A scenario opts in to "long" by carrying ` * @long` in its docblock
+# header. The flag splits the suite into fast (default, ~2 minutes) and
+# long (e2e + extended-horizon, ~40 seconds today) so the inner loop
+# stays quick; commit / nightly sweeps pass --long for full coverage.
 #
 # Env overrides:
 #   OTTD_BIN     path to the fork binary   (default: build/openttd)
@@ -35,9 +42,41 @@ RUNS_ROOT="$REPO/testing/.runs"
 [ -x "$BIN" ] || { echo "FATAL: openttd binary not found/executable: $BIN" >&2; exit 2; }
 [ -d "$RUNNER_DIR" ] || { echo "FATAL: runner dir missing: $RUNNER_DIR" >&2; exit 2; }
 
+# --- long-test gating --------------------------------------------------
+# Scenarios that take a noticeable wall-clock chunk (≥4s typically;
+# e2e + extended-horizon runs) carry a `@long` comment near the top.
+# Default behaviour: skip them on bare `scripts/ottd-test` runs to
+# keep the inner-loop quick.
+#
+# Flags:
+#   --long       include @long scenarios in addition to the fast ones
+#                (use this before a commit / for nightly sweeps).
+#   --only-long  run ONLY @long scenarios — useful for verifying the
+#                slow path without redoing the fast suite.
+# Explicit scenario names always run, even @long ones — name-it-and-it-
+# runs is the operator's escape hatch.
+LONG_MODE="skip"   # skip | include | only
+args=()
+for a in "$@"; do
+	case "$a" in
+		--long)      LONG_MODE="include" ;;
+		--only-long) LONG_MODE="only" ;;
+		-h|--help)
+			sed -n '2,25p' "$0"; exit 0 ;;
+		*) args+=("$a") ;;
+	esac
+done
+set -- "${args[@]}"
+
+is_long_scenario() {
+	# Grep first 25 lines of the file for the `@long` token.
+	head -25 "$1" 2>/dev/null | grep -q '@long'
+}
+
 # --- scenario selection ------------------------------------------------
 scenarios=()
 if [ "$#" -gt 0 ]; then
+	# Explicit names: run them regardless of @long tag.
 	for name in "$@"; do
 		f="$SCEN_DIR/${name%.nut}.nut"
 		[ -f "$f" ] || { echo "FATAL: no such scenario: $f" >&2; exit 2; }
@@ -46,8 +85,18 @@ if [ "$#" -gt 0 ]; then
 else
 	for f in "$SCEN_DIR"/*.nut; do
 		[ -e "$f" ] || { echo "FATAL: no scenarios in $SCEN_DIR" >&2; exit 2; }
+		if is_long_scenario "$f"; then
+			# @long file: include based on mode.
+			[ "$LONG_MODE" = "skip" ] && continue
+		else
+			# fast file: include UNLESS in --only-long mode.
+			[ "$LONG_MODE" = "only" ] && continue
+		fi
 		scenarios+=("$f")
 	done
+fi
+if [ ${#scenarios[@]} -eq 0 ]; then
+	echo "FATAL: no scenarios selected (mode=$LONG_MODE)" >&2; exit 2
 fi
 
 mkdir -p "$RUNS_ROOT"
@@ -64,20 +113,50 @@ run_one() {
 	local log="$rundir/openttd.log"
 	mkdir -p "$gsdir"
 
-	# Assemble the generated GS: generic runner + harness + this scenario.
+	# Assemble the generated GS: generic runner + harness + shared
+	# helpers + this scenario.
 	cp "$RUNNER_DIR/info.nut"    "$gsdir/info.nut"
 	cp "$RUNNER_DIR/main.nut"    "$gsdir/main.nut"
 	cp "$RUNNER_DIR/harness.nut" "$gsdir/harness.nut"
+	# Optional shared scenario helpers. Each *.nut in _runner/helpers/
+	# is copied into the rundir so any scenario can `require("foo.nut")`
+	# without duplicating it inline. cycle.nut hosts the canonical
+	# RunMonthCycle helper that mirrors ProcessMonthEnd.
+	if [ -d "$RUNNER_DIR/helpers" ]; then
+		for f in "$RUNNER_DIR/helpers"/*.nut; do
+			[ -e "$f" ] || continue
+			cp "$f" "$gsdir/$(basename "$f")"
+		done
+	fi
 	cp "$scenario_file"          "$gsdir/scenario.nut"
 
 	# Stage the mod GS sources so a scenario may `require("modgs.nut")`
 	# and call mod logic directly (the scenario GS is the only GS in
 	# this game — no collision). Renamed to modgs.nut so it does not
-	# clash with the runner's own main.nut. config.nut keeps its name
-	# because mod/gs/main.nut does `require("config.nut")` internally.
+	# clash with the runner's own main.nut. config.nut + the per-domain
+	# modules (Stage 2.0B refactor) keep their original names because
+	# modgs.nut does `require("foo.nut")` on each internally.
+	#
+	# Loop over every *.nut in mod/gs/ so future modules / probes are
+	# picked up automatically. main.nut renames to modgs.nut; all other
+	# files (config, util, hq, territory, combat, …) copy as-is.
 	if [ -d "$REPO/mod/gs" ]; then
-		cp "$REPO/mod/gs/main.nut"   "$gsdir/modgs.nut"
-		cp "$REPO/mod/gs/config.nut" "$gsdir/config.nut"
+		for f in "$REPO/mod/gs"/*.nut; do
+			[ -e "$f" ] || continue
+			base="$(basename "$f")"
+			# Skip mod/gs/info.nut — it would overwrite the runner's
+			# own info.nut (different GS class name), causing the GS
+			# scanner to find no ScriptedTestRunner and every scenario
+			# to ERROR with "GameScript ... no longer found".
+			if [ "$base" = "info.nut" ]; then
+				continue
+			fi
+			if [ "$base" = "main.nut" ]; then
+				cp "$f" "$gsdir/modgs.nut"
+			else
+				cp "$f" "$gsdir/$base"
+			fi
+		done
 		# Stage 1.10 (2026-06-04) — GS lang files. Welcome briefing
 		# popup uses GSText(GSText.STR_WARWORKS_BRIEFING, ...) which
 		# requires lang/<language>.txt in the GS package so OpenTTD

@@ -121,7 +121,9 @@ sub-stages for re-work).
   - Option B: remove entirely; MATE produced by vanilla industries
     (Factory → Goods relabelled? or new MATE-producing test
     industry only).
-- Remove TRPS cargo references from `mod/gs/main.nut`.
+- Remove TRPS cargo references from `mod/gs/industries.nut`
+  (`FindOffenseCargo` and call sites) plus any survivors in
+  `mod/gs/territory.nut` / `mod/gs/combat.nut`.
 - Remove Troops-flow code paths.
 - Update welcome-briefing copy.
 
@@ -148,7 +150,8 @@ sub-stages for re-work).
 
 - All `design/stage2.X_notes.md`.
 - `testing/soak-rig.md`.
-- `mod/gs/main.nut`, `mod/newgrf/warworks.nml`.
+- `mod/gs/industries.nut`, `mod/gs/territory.nut`, `mod/gs/combat.nut`,
+  `mod/newgrf/warworks.nml`. (Module layout: `design/stage2.0b_notes.md`.)
 - Backlog items #84, #85.
 - Concept §11.
 

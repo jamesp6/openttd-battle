@@ -20,8 +20,12 @@
 > - `design/stage2.0_tasks.md` — sandbox foundation
 > - `design/stage2.1_tasks.md` — spike findings (per-tile-class
 >   verdicts for the sweep wiring in 2.3)
-> - `mod/gs/main.nut` — claim matrix, monthly tick, victory check
+> - `mod/gs/territory.nut` — claim matrix (`BuildClaimMatrix`)
+> - `mod/gs/lifecycle.nut` — `MaybeProcessMonth`, `ProcessMonthEnd`
+> - `mod/gs/victory.nut` — `CheckVictory`
 > - `mod/gs/config.nut` — `victory_tile_ratio = 0.75`
+>
+> (Module layout: see `design/stage2.0b_notes.md`.)
 >
 > **Stage 2.2 scope:**
 > 1. Multi-company claim-matrix build (extend Stage 1 single-co
@@ -203,8 +207,9 @@ Pick at implementation time based on UI clarity. Default A.
 
 ## Reference index
 
-- `mod/gs/main.nut` — `BuildClaimMatrix`, `CheckVictory`,
-  `MaybeProcessMonth`.
+- `mod/gs/territory.nut` — `BuildClaimMatrix`.
+- `mod/gs/victory.nut` — `CheckVictory`.
+- `mod/gs/lifecycle.nut` — `MaybeProcessMonth`, `ProcessMonthEnd`.
 - `mod/gs/config.nut` — `victory_tile_ratio`, `match_months`,
   `foreign_outpost_fine_mult`.
 - Concept locks: §S2-1, §S2-2, §S2-4, §S2-7.

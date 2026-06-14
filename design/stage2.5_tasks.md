@@ -20,8 +20,10 @@
 > - `design/concept.md` §6 GS↔AI communication channel LOCKED
 > - `design/concept.md` §S2-1 (audit row) + §11 sign schema lock
 >   (2026-06-04 trim)
-> - `mod/gs/main.nut` — existing sign management for Outpost
->   labels (`<Colour>-<N>` per concept §11:701-707)
+> - `mod/gs/territory.nut` — existing sign management for Outpost
+>   labels (`<Colour>-<N>` per concept §11:701-707): `SyncLabels`,
+>   `SyncSigns`, `BuildLabelText`. (Module layout in
+>   `design/stage2.0b_notes.md`.)
 > - `ai/quartermaster-ai/main.nut` — AAAHogEx's `DoStep` case 3
 >   (place scan) — extension point for sign read
 >
@@ -143,7 +145,8 @@
 
 ## Reference index
 
-- `mod/gs/main.nut` — existing sign management.
+- `mod/gs/territory.nut` — existing sign management (`SyncLabels`,
+  `SyncSigns`, `BuildLabelText`).
 - `ai/quartermaster-ai/main.nut` — `DoStep` case structure.
 - Concept §6 (sign channel), §S2-1 (audit row).
 
