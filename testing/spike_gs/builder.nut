@@ -24,7 +24,7 @@
  *
  *     station_a_middle = bx+1   station_b_middle = bx+9
  *     track_middle     = bx+5
- *     signal_tile      = bx+3   signal_front     = bx+4
+ *     signal_tile      = bx+4   signal_front     = bx+3  (faces west)
  *     waypoint_tile    = bx+6
  *
  * Train = 1 loco + 5 MATE-refit wagons. Orders: A=OF_NONE, B=OF_UNLOAD|
@@ -80,8 +80,13 @@ class SpikeBuilder {
 	station_a_middle  = -1;   // base_x+1,  base_y-4   (middle of station A)
 	station_b_middle  = -1;   // base_x+9,  base_y-4   (middle of station B)
 	track_middle      = -1;   // base_x+5,  base_y-4   (middle of 5-tile gap)
-	signal_tile       = -1;   // base_x+3,  base_y-4   (gap, depot side)
-	signal_front      = -1;   // base_x+4,  base_y-4   (next track east)
+	signal_tile       = -1;   // base_x+4,  base_y-4   (gap, station-A side
+	                          //                        of the second gap tile)
+	signal_front      = -1;   // base_x+3,  base_y-4   (signal faces WEST
+	                          //                        toward station A / depot
+	                          //                        — playtest feedback 2026-06-14
+	                          //                        flagged the old east-facing
+	                          //                        placement as the wrong way)
 	waypoint_tile     = -1;   // base_x+6,  base_y-4   (gap, station-B side)
 
 	loco         = -1;
@@ -333,8 +338,8 @@ class SpikeBuilder {
 		this.station_a_middle = this._xy(bx + 1, by - 4);
 		this.station_b_middle = this._xy(bx + 9, by - 4);
 		this.track_middle     = this._xy(bx + 5, by - 4);
-		this.signal_tile      = this._xy(bx + 3, by - 4);
-		this.signal_front     = this._xy(bx + 4, by - 4);
+		this.signal_tile      = this._xy(bx + 4, by - 4);
+		this.signal_front     = this._xy(bx + 3, by - 4);
 		this.waypoint_tile    = this._xy(bx + 6, by - 4);
 	}
 

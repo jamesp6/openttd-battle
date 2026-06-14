@@ -218,8 +218,54 @@ fixture in a different map quadrant where terrain naturally permits.
 
 ## Phase 2c — demolition probes for non-rail infra (TODO)
 
-## Phase 2c — demolition probes for non-rail infra (TODO)
-
 Tile classes needing standalone builds: bus station, truck station,
 road depot, dock station, ship depot, airport (with hangar/runway/
 taxi sub-tile probes), HQ.
+
+## Phase 4 — sacrificial-crash dry run (2026-06-14, PARTIAL / BLOCKED)
+
+Scenario `testing/scenarios/s2.1_phase4_sacrificial_crash.nut` lands.
+First 15 of 16 cases PASS — fixture builds, original train departs
+depot, reaches station B, gets paused with its tail clear of station
+A; the sacrificial loco builds successfully in the existing depot;
+its order to station B is appended; `GSVehicle.StartStopVehicle`
+returns true and immediately afterwards `IsStoppedInDepot` flips to
+false. **But the sacrificial loco never moves**: its
+`GSVehicle.GetLocation` stays pinned at the depot tile across 4000
+polls (≈ 200 000 game ticks), and no `ET_VEHICLE_CRASHED` event ever
+fires.
+
+Hypotheses ruled out:
+- Trapped train's tail blocking station A — paused with head at
+  station B (bx+8), tail well clear at bx+3.
+- Single loco insufficient — added a wagon, no change.
+- Order DoCommand timing — added `Sleep(10)` between `BuildVehicle`,
+  `AppendOrder` and `StartStopVehicle`, no change.
+- Order target tile validity — same `b.station_b` the original
+  train follows successfully.
+- `IsStoppedInDepot` reporting flipped → false, so engine has
+  "released" the loco, but physical tile never advances.
+
+Outstanding hypotheses (next session):
+- Engine selection — `HasPowerOnRail` may not equal "buildable, can
+  pull this consist on this railtype". Try `CanRunOnRail` instead, or
+  re-use the exact engine id the builder picked for the original loco.
+- Path / autoreverse — depot exit ramp may be invisibly broken on a
+  freshly-built single-vehicle loco; try `BuildVehicleWithRefit` and
+  explicit non-stop intermediate order flags.
+- A path-signal-equivalent block from the trapped train at the
+  station B terminus may prevent egress until trapped is fully
+  cleared from the rail row.
+- Try the §S2-5 step-3 LITERAL recipe — build a NEW depot ADJACENT
+  to the trapped train's tile (instead of re-using the fixture depot)
+  and exit straight onto trapped train's rail. Closer to the spec.
+
+The scenario stays in tree FAILing, so the next session picks up
+exactly where this left off — diagnostic logging is already wired
+(per-200-poll position + IsStoppedInDepot + IsValidVehicle for both
+trains).
+
+The Phase 4 exit criterion in `design/stage2.1_tasks.md` is unchanged
+(captured `ET_VEHICLE_CRASHED` matching vehicle id). When the
+movement issue is solved, the existing event-poll loop should
+satisfy it without further code changes.
