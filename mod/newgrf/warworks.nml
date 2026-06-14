@@ -1345,15 +1345,20 @@ item (FEAT_INDUSTRIES, outpost) {
          * prob_map_gen = 0 keeps it out of world-gen so the only way
          * an Outpost appears is a deliberate player fund.
          *
-         * fund_cost_multiplier stays 0 (free at the dialog). The
-         * companion GS charges the real build cost on
-         * ScriptEventIndustryOpen — see Config.outpost_cost_mode /
-         * outpost_build_cost_production in mod/gs/config.nut. This
-         * keeps build cost and the 50% demolition refund on one
-         * source of truth. */
+         * 2026-06-14: fund_cost_multiplier raised 0 -> 171 so the
+         * dialog + shift-click readout show the real cost
+         * (~£500,976 at game start; runtime
+         * _price[BuildIndustry]=750,000, (750000*171)>>8). Same
+         * model the Munitions Works / Barracks already use. The
+         * engine now charges this on Fund; the companion GS refunds
+         * the first `Config.outpost_free_count` per company
+         * (concept §11 "first free Outposts"). 2nd+ Outposts pay
+         * the engine charge as-is — no GS true-up to the round
+         * £500k design value. The previous fund_cost_multiplier=0
+         * + GS-side ChangeBankBalance(-500000) model is retired. */
         prob_in_game:         1;
         prob_map_gen:         0;
-        fund_cost_multiplier: 0;
+        fund_cost_multiplier: 171;
 
         map_colour:           194;
 

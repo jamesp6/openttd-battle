@@ -425,18 +425,20 @@ function MainGS::OutpostOwner(industry_id) {
     return this.human_company;
 }
 
-// The tile to attach the Outpost's label sign to. 2026-06-14: shifted
-// one tile NW (x-1, y-1) from the anchor so the sign floats clear of
-// the tower silhouette in BOTH axes. Each axis falls back
-// independently when the anchor is on the corresponding void-border
-// row (x <= 1 or y <= 1) because GSMap.GetTileIndex(0, *) and
-// GSMap.GetTileIndex(*, 0) sit on the engine void rim.
+// The tile to attach the Outpost's label sign to. 2026-06-14 (v2):
+// shifted one tile NW (x-1, y-1) from the anchor so the sign floats
+// clear of the tower silhouette in BOTH axes. The shift is BOTH-OR-
+// NOTHING: if the anchor is on either of the two top map edges
+// (x <= 1 or y <= 1 — i.e. shifting NW would land on the engine
+// void rim) the sign stays at the unshifted anchor. Independent
+// per-axis fallback (v1) produced a sign that "snapped flat" against
+// the rim on one side of the corner; the user-requested rule is to
+// keep the original placement whole when near the top.
 function MainGS::OutpostLabelTile(location_tile) {
     local x = GSMap.GetTileX(location_tile);
     local y = GSMap.GetTileY(location_tile);
-    local new_x = (x > 1) ? x - 1 : x;
-    local new_y = (y > 1) ? y - 1 : y;
-    return GSMap.GetTileIndex(new_x, new_y);
+    if (x <= 1 || y <= 1) return location_tile;
+    return GSMap.GetTileIndex(x - 1, y - 1);
 }
 
 // Build the visible text for an Outpost's label sign. In Stage 1.1

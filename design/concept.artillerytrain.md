@@ -132,13 +132,25 @@ and lets the GS observe rather than mutate.
   circle centred on the firing train's tile, NOT the Firing
   Position industry tile. Requires GS to locate the specific
   gustav (see §10.4).
-- **Consist & capacity (LOCKED).** One articulated locomotive,
-  ~7 units long: donor steam loco (1 unit) + custom gun in 3
-  segments (3 units) + donor 0.5-unit wagons (≈6 wagons = 3
-  units). **3 shells per 0.5-unit wagon.** Total capacity =
-  3 × wagon count; at 6 wagons = **18 shells**. Wagon count is
-  the capacity tuning knob. Shells carried as the engine's cargo;
-  rear wagon parts hold capacity, loco + gun segments hold 0.
+- **Consist & capacity (LOCKED, revised 2026-06-14).** Donor steam
+  loco (1 unit, **2cc TrainsInNML UP 4000 'Big Boy'** — unmodified,
+  GPL v2, bundled at
+  `mod/newgrf/artillery_train/sprites/big_boy_loco.png`) + **11
+  donor 0.5-unit wagons** (2cc TrainsInNML Gen2 Flat Wagon w/
+  crates load — bundled at
+  `mod/newgrf/artillery_train/sprites/shell_wagon.png`). **Target
+  total length ≈ 7 tiles** (1 + 11×0.5 = 6.5 tiles nominal; tune
+  with the engine's articulated `length` callback so the whole
+  consist hits ~7 tiles regardless of whether Big Boy + tender
+  render as one or two parts). **No custom gun
+  segments.** The "gun" is conceptual + behavioural only — no
+  permanent gun geometry on the consist. Firing visualised by
+  effect-vehicle muzzle flash/smoke spawned at the loco tile during
+  unload (§6). **3 shells per 0.5-unit wagon.** Total capacity =
+  3 × wagon count; at 11 wagons = **33 shells**. Wagon count and
+  shells-per-wagon are the capacity tuning knobs. Shells carried
+  as the engine's cargo; rear wagon parts hold capacity, loco
+  holds 0.
 - **Shells shown 1:1 (LOCKED).** Each wagon part renders its own
   `cargo_count` → sprite states 0/1/2/3 shells. Depletes live
   during firing (slow unload, §4 above), so shells visibly vanish
@@ -420,75 +432,64 @@ pre-implementation design pass, not playtest tuning.
   Single flash + smoke, or recoil + ejected casing + dust?
   Tuning knob, low priority.
 
-## 12. Graphics & sprite sourcing (LOCKED — verdict)
+## 12. Graphics & sprite sourcing (LOCKED — revised 2026-06-14)
 
-Target form: ~7-tile articulated train. Two bogie trailers joined
-by a gun pedestal (the engine, ~7 articulated parts), followed by
-many shell wagons (separate consist units, one sprite repeated).
+**Decision: defer all custom graphics work to the very end of the
+project.** Implement the artillery mechanic against donor sprites
+unmodified. Visual fidelity is a polish pass after gameplay locks.
 
-### 12.1 Source survey (done 2026-05-25)
+### 12.1 Locked donors (placeholders for implementation)
 
-Web search across BaNaNaS, tt-forums/grfcrawler, GitHub train
-sets. **No existing Schwere Gustav / railway-gun / armoured-train
-sprite set exists.** Checked:
+- **Loco** = **NARS2 Big Boy**, unmodified. 1941, ~40 m
+  silhouette already reads as "long heavy steam engine". GPL,
+  ships on BaNaNaS. Zero sprite work.
+- **Shell wagon** = **Toyland battery wagon**, unmodified for
+  the first pass. Cylinder-on-flatbed silhouette reads as a
+  payload. OpenGFX GPLv2. One sprite state (no shell-count
+  variants) until the graphics pass.
+- **Gun visual** = **none.** The gun is conceptual + behavioural:
+  named "Artillery Train", muzzle-flash effect-vehicle spawned at
+  the loco tile during unload (§6), GS news + range mechanics
+  (§10). No permanent gun geometry. Players read the artillery
+  identity from the consist + UI + fire effect, not from a barrel
+  sprite.
 
-- **BaNaNaS "Military Items"** — aircraft + carrier-airports only.
-  No trains.
-- **NUTS** — large exotic roster, no artillery/railway gun.
-- **GETS, V4 Trains, BRTrains, 2cc, DACH** — civilian rolling
-  stock only.
-- **grfcrawler / tt-forums** — nothing indexed. (One manual browse
-  of Graphics Development forum still worth doing, but search
-  found nothing.)
+### 12.2 What was killed and why
 
-### 12.2 Verdict (LOCKED)
+The previous §12 (locked 2026-05-25) committed to a bespoke
+Schwerer Gustav render pipeline (Milo Schnack CC-BY mesh → Blender
+→ 8-angle render → DOS palette → 56 new sprites). A
+later attempt (2026-06-14) explored overlay-on-Big-Boy to skip
+the 3D pipeline; both the proof-of-concept sketches and the
+realisation that "modify Big Boy sprites" required NARS2 extraction
++ per-angle pixel work convinced the user that **graphics is the
+expensive long pole** and should not gate gameplay.
 
-Gun (3 custom segments) is **bespoke — custom render, no
-shortcut.** Source mesh: **Schwerer Gustav by Milo Schnack,
-CC-BY** (Sketchfab, free, commercial+modify OK with attribution).
-Pipeline: glTF/glb → Blender → recolour + paint company-colour
-region → render 8 angles → quantise to DOS palette → feed
-`mod/newgrf/sprites/build_sprites.py` → packed PNG → nml
-spritesets (same flow as `outpost.nml`). Attribution to Milo
-Schnack must ship in the GRF credits.
+Therefore: gameplay first (commands, GS, supply chain, range,
+counter-play, balance), graphics last.
 
-### 12.3 Donor parts (NOT the gun)
+### 12.3 Backlog item
 
-- **Steam locomotive** (1 unit, consist head) — donor from a
-  BaNaNaS/GitHub train set. 0 new sprites if used as-is.
-- **0.5-unit wagons** — donor flatcar base, but **shell-state art
-  is custom** (donor wagons have no shell-load sprites). Best
-  donor base: **HEQS** heavy-haul flatcars, or 2cc/NARS/UKRS
-  GitHub.
-- **License check mandatory** per donor (GPL / CC). Reject
-  non-commercial (NC) — poison for a distributable mod.
+The deferred graphics pass is tracked in the backlog. See the
+`artillery-train graphics polish` entry filed 2026-06-14.
 
-### 12.4 Sprite budget (LOCKED plan, normal zoom)
+### 12.4 If/when graphics work resumes — open options
 
-Consist ~7 units: steam loco (1) + gun 3 seg (3) + ~6 wagons @
-0.5 (3). 3 shells/wagon → wagon sprite states 0/1/2/3.
+These remain available but are not locked. Decide at polish time:
 
-| Part | States | Angles | New sprites |
-|---|---|---|---|
-| Steam loco | donor | — | 0 |
-| Gun ×3 segments | 1 | 8 | 24 |
-| Wagon (1 type) | 4 (0–3 shells) | 8 | 32 |
-| **Total new** | | | **56** |
+1. **Custom gun segments** (original §12.2 plan, Schwerer Gustav
+   mesh, ~24 sprites).
+2. **Repainted Toyland battery wagon with shell-count states**
+   (4 states × 8 angles = 32 sprites).
+3. **Big Boy palette swap to military grey** (8 sprites, minimal).
+4. **Effect-vehicle polish only** (muzzle flash + smoke +
+   recoil dust — no vehicle sprite changes at all).
 
-- 8 viewing angles assumed (no mirror — gun asymmetric). If gun
-  or wagon prove L-R symmetric, mirror trick halves that part.
-- Straight-track constraint does NOT cut angle count — all 8
-  needed or it renders broken on the rare turn.
-- **Extra-zoom multiplier:** normal-zoom only = 56 slots.
-  Adding 2×/4× extra-zoom (32bpp) = ×3–4 slots (~190). Render
-  pipeline makes extra zooms cheap to generate but many more to
-  manage. **Decision: normal-zoom first**, extra-zoom later if
-  wanted.
-
-Sources surveyed:
-- **Gustav mesh (CHOSEN, CC-BY, Milo Schnack)** — https://sketchfab.com/3d-models/schwerer-gustav-railway-gun-26f996707da64e09802469dc6fa46b90
+Donor licence audit (GPL / CC, no NC) is a prerequisite for any
+of the above. Sources surveyed previously:
 - BaNaNaS Military Items — https://bananas.openttd.org/package/newgrf/41440101
 - NUTS — https://dev.openttdcoop.org/projects/nuts
 - HEQS — https://bananas.openttd.org/package/newgrf/41501202
 - grfcrawler Trains/Wagons — https://grfcrawler.tt-forums.net/index.php?do=list&cid=101
-- Rejected: CadNav K5 (non-commercial license)
+- Schwerer Gustav mesh (Milo Schnack, CC-BY) — https://sketchfab.com/3d-models/schwerer-gustav-railway-gun-26f996707da64e09802469dc6fa46b90
+- Rejected: CadNav K5 (non-commercial licence)

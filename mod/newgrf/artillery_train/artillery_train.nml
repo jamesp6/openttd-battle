@@ -1,0 +1,206 @@
+/*
+ * artillery_train.nml — standalone development GRF for the Warworks
+ * artillery train.
+ *
+ * Stage:  PROOF-OF-VISUAL.  Goal of this build: see Big Boy + 11
+ * shell wagons coupled in-game as one ~7-tile articulated engine.
+ * Gameplay (cargo, range, GS hooks, supply chain) is NOT here yet —
+ * see design/concept.artillerytrain.md and backlog #109.
+ *
+ * Sprite donors:
+ *   - sprites/big_boy_loco.png  = 2cc TrainsInNML UP 4000 'Big Boy'
+ *     (verbatim, GPL v2).  See mod/newgrf/LICENSES.md.
+ *   - sprites/shell_wagon.png   = 2cc TrainsInNML Gen2 Flat Wagon
+ *     w/ crates load (verbatim, GPL v2).  Same upstream / licence.
+ *
+ * Sprite cell coordinates and offsets are lifted from 2ccts'
+ * src/templates.pnml templates `template_2cc_L12` (loco rows) and
+ * `template_2cc_wagons` (wagon rows).  Inlined here so this GRF is
+ * self-contained — no #include of upstream macros.
+ */
+
+grf {
+    grfid:                  "JP\01\90";           /* Warworks artillery — separate GRF id from warworks.grf */
+    name:                   string(STR_GRF_NAME);
+    desc:                   string(STR_GRF_DESC);
+    version:                1;
+    min_compatible_version: 1;
+}
+
+if (!param[0]) {
+    /* placeholder parameter — keeps the GRF self-sufficient */
+}
+
+/* -------------------------------------------------------------------------
+ * Sprite templates (copied verbatim from 2ccts src/templates.pnml, GPL v2)
+ * ------------------------------------------------------------------------- */
+
+template tmpl_loco(x, y) {
+    [x    , y,  8, 36,  -3, -15]
+    [x+9  , y, 30, 26, -22, -14]
+    [x+40 , y, 48, 16, -33, -12]
+    [x+89 , y, 30, 26, -14, -18]
+    [x+120, y,  8, 36,  -3, -20]
+    [x+129, y, 29, 25, -13, -18]
+    [x+160, y, 48, 16, -16, -12]
+    [x+209, y, 29, 25,  -4, -13]
+}
+
+template tmpl_wagon(x, y) {
+    [x    , y,  8, 24,  -3, -12]
+    [x+9  , y, 22, 20, -14, -12]
+    [x+32 , y, 32, 16, -16, -12]
+    [x+65 , y, 22, 20,  -6, -12]
+    [x+88 , y,  8, 24,  -3, -12]
+    [x+97 , y, 22, 20, -14, -12]
+    [x+120, y, 32, 16, -16, -12]
+    [x+153, y, 22, 20,  -6, -12]
+}
+
+/* -------------------------------------------------------------------------
+ * Loco spritesets — 3 articulated parts as the 2cc set ships them.
+ *   - engine1 / engine2 alternate every other game-tick (drive-wheel anim)
+ *   - middle part is empty (the body bridges the gap; sprite blank)
+ *   - tender at the back
+ * ------------------------------------------------------------------------- */
+
+spriteset(ss_loco_engine1, "sprites/big_boy_loco.png") { tmpl_loco(1,   1) }
+spriteset(ss_loco_engine2, "sprites/big_boy_loco.png") { tmpl_loco(1,  64) }
+spriteset(ss_loco_tender,  "sprites/big_boy_loco.png") { tmpl_loco(1, 128) }
+
+/* Purchase-menu thumbnail — small bitmap from the same sheet's parts area */
+spriteset(ss_loco_purchase, "sprites/big_boy_loco.png") {
+    [1, 192, 87, 12, -25, -8]
+}
+
+/* -------------------------------------------------------------------------
+ * Wagon spritesets — Gen2 flat wagon with crates, livery 1, 3 load states.
+ * Sheet layout: 3 liveries (x=1, 179, 357), 3 load states (y=1, 32, 64).
+ * We use livery 1 only.
+ * ------------------------------------------------------------------------- */
+
+spriteset(ss_wagon_load_low,  "sprites/shell_wagon.png") { tmpl_wagon(1,  1) }
+spriteset(ss_wagon_load_med,  "sprites/shell_wagon.png") { tmpl_wagon(1, 32) }
+spriteset(ss_wagon_load_high, "sprites/shell_wagon.png") { tmpl_wagon(1, 64) }
+
+spritegroup sg_wagon_load {
+    loading: [ss_wagon_load_low, ss_wagon_load_med, ss_wagon_load_high];
+    loaded:  [ss_wagon_load_low, ss_wagon_load_med, ss_wagon_load_high];
+}
+
+/* -------------------------------------------------------------------------
+ * Wagon item — 1 sprite, 5/8 of a tile long (4/8 each side ~= 0.5 tile).
+ * Tuned so 11 wagons + Big Boy ≈ 7 tiles total.
+ * ------------------------------------------------------------------------- */
+
+item(FEAT_TRAINS, item_artillery_wagon) {
+    property {
+        name:                 string(STR_WAGON_NAME);
+        climates_available:   ALL_CLIMATES;
+        introduction_date:    date(1900,1,1);
+        model_life:           VEHICLE_NEVER_EXPIRES;
+        vehicle_life:         40;
+        loading_speed:        1;                /* one shell per tick — concept §4 */
+        cost_factor:          0;                /* free; built only via articulation cb */
+        running_cost_factor:  0;
+        speed:                120 km/h;
+        weight:               20 ton;
+        cargo_capacity:       3;                /* concept §4: 3 shells per wagon */
+        misc_flags:           bitmask(TRAIN_FLAG_AUTOREFIT);
+        refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_EXPRESS);
+        non_refittable_cargo_classes: bitmask();
+        track_type:           RAIL;
+        engine_class:         ENGINE_CLASS_STEAM;
+        running_cost_base:    RUNNING_COST_STEAM;
+        sprite_id:            SPRITE_ID_NEW_TRAIN;
+        dual_headed:          0;
+        length:               4;                /* 4/8 = half tile */
+        ai_special_flag:      AI_FLAG_CARGO;
+    }
+    graphics {
+        default: sg_wagon_load;
+        purchase: ss_wagon_load_high;
+    }
+}
+
+/* -------------------------------------------------------------------------
+ * Loco — 3-part articulated Big Boy as 2cc ships it.
+ * Articulation callback chains 11 wagons after the loco.
+ *
+ *   Position 0 (modulo 3): front engine — animates between engine1/2
+ *   Position 1 (modulo 3): middle — empty (no sprite, length 2)
+ *   Position 2 (modulo 3): tender
+ *
+ * Total parts in the consist:
+ *   3 loco parts + 11 wagon parts = 14 parts
+ *   Length: 8 + 2 + 7 + 11 × 4 = 61/8 = 7.625 tiles
+ * ------------------------------------------------------------------------- */
+
+/* loco drive-wheel animation — alternate engine1/engine2 every other tick */
+switch(FEAT_TRAINS, SELF, sw_loco_anim, motion_counter % 2) {
+    0: ss_loco_engine1;
+       ss_loco_engine2;
+}
+
+/* per-part sprite selection by position in chain */
+switch(FEAT_TRAINS, SELF, sw_loco_position, position_in_vehid_chain % 3) {
+    0: sw_loco_anim;
+    2: ss_loco_tender;
+       /* default for position 1 (middle) — empty wagon-load spritegroup */
+       sg_wagon_load;
+}
+
+/* per-part length */
+switch(FEAT_TRAINS, SELF, sw_loco_length, position_in_vehid_chain % 3) {
+    0: 8;
+    2: 7;
+       2;
+}
+
+/* steam puffs from the front engine only */
+switch(FEAT_TRAINS, SELF, sw_loco_visual, position_in_vehid_chain % 3) {
+    0: return visual_effect_and_powered(VISUAL_EFFECT_STEAM, -3, DISABLE_WAGON_POWER);
+       return visual_effect_and_powered(VISUAL_EFFECT_DISABLE, 0, DISABLE_WAGON_POWER);
+}
+
+/* articulation: parts 1 & 2 = continue the loco (middle+tender);
+ * parts 3..13 = 11 shell wagons; then stop. */
+switch(FEAT_TRAINS, SELF, sw_loco_articulated, extra_callback_info1) {
+    1: return item_artillery_loco;        /* middle of loco */
+    2: return item_artillery_loco;        /* tender of loco */
+    3..13: return item_artillery_wagon;   /* 11 shell wagons */
+    return CB_RESULT_NO_MORE_ARTICULATED_PARTS;
+}
+
+item(FEAT_TRAINS, item_artillery_loco) {
+    property {
+        name:                 string(STR_LOCO_NAME);
+        climates_available:   ALL_CLIMATES;
+        introduction_date:    date(1941,1,1);   /* Big Boy entered service */
+        model_life:           VEHICLE_NEVER_EXPIRES;
+        vehicle_life:         40;
+        loading_speed:        1;                /* slow drain = slow fire */
+        cost_factor:          200;
+        running_cost_factor:  100;
+        speed:                100 km/h;
+        power:                6290 hp;
+        weight:               603 ton;
+        tractive_effort_coefficient: 0.30;
+        cargo_capacity:       0;
+        misc_flags:           bitmask();
+        track_type:           RAIL;
+        engine_class:         ENGINE_CLASS_STEAM;
+        running_cost_base:    RUNNING_COST_STEAM;
+        sprite_id:            SPRITE_ID_NEW_TRAIN;
+        dual_headed:          0;
+        length:               8;                /* default; switch overrides per part */
+        ai_special_flag:      AI_FLAG_PASSENGER;
+    }
+    graphics {
+        default:              sw_loco_position;
+        length:               sw_loco_length;
+        articulated_part:     sw_loco_articulated;
+        visual_effect_and_powered: sw_loco_visual;
+        purchase:             ss_loco_purchase;
+    }
+}

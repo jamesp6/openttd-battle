@@ -2,10 +2,60 @@
 
 `warworks.grf` is distributed under **GNU GPL v2 or later**.
 
-The mod consumes sprites from external NewGRFs at runtime when those
-packs are present in the user's content directory. We do not bundle
-those packs; the player installs them via BaNaNaS (the OpenTTD
-in-game content downloader). All consumed packs are GPLv2-compatible.
+The mod consumes sprites from external NewGRFs in two ways:
+
+1. **Soft runtime dependencies** — packs we don't bundle; the player
+   installs them via BaNaNaS. The mod's behaviour depends on the
+   pack being loaded at runtime.
+2. **Bundled sprites** — third-party sprite assets copied into
+   `mod/newgrf/.../sprites/` and shipped inside `warworks.grf` as a
+   derivative work. Only GPLv2-compatible sources are eligible.
+
+All consumed packs (both kinds) are GPLv2-compatible.
+
+## Bundled sprites (derivative-work sources)
+
+### 2cc TrainsInNML — UP 4000 'Big Boy' (USA)
+
+- **Author:** Transportman + the 2cc TrainsInNML contributors.
+- **Source:** <https://github.com/Transportman/2ccts>
+- **Upstream BaNaNaS:** in-game Content Downloader, search "2cc
+  TrainsInNML" (unique-id `544d0101`).
+- **License:** GPL v2 (repository `docs/license.txt`, verified
+  2026-06-14).
+- **File bundled:** `mod/newgrf/artillery_train/sprites/big_boy_loco.png`
+  — verbatim copy of `gfx/Steam/USA_UP_4000_Big_Boy.png` from the
+  2ccts repo. 412×498 8-bit palette PNG.
+- **Why bundled:** placeholder donor sprite for the artillery train
+  locomotive. Big Boy is the longest steam locomotive (1941, UP
+  4-8-8-4, ~40m) — visually anchors the "long heavy artillery
+  train" silhouette. See `design/concept.artillerytrain.md` §12.1.
+- **Modifications planned:** none for first pass. The sprite is
+  consumed as-is. Future work tracked in backlog #109 may add
+  recolour, palette swap, or compositing overlays — any such
+  derivative remains GPL v2 or later.
+- **Attribution requirement:** the GRF credits string must name
+  the 2cc TrainsInNML upstream when this sprite is in use.
+
+### 2cc TrainsInNML — Gen2 Flat Wagon (crates load)
+
+- **Author:** Transportman + the 2cc TrainsInNML contributors.
+- **Source:** <https://github.com/Transportman/2ccts>
+- **Upstream BaNaNaS:** `544d0101` (same package as Big Boy).
+- **License:** GPL v2 (same as Big Boy entry above).
+- **File bundled:** `mod/newgrf/artillery_train/sprites/shell_wagon.png`
+  — verbatim copy of `gfx/Wagons/Gen2/Gen2_Flat_Wagon_Crates.png`
+  from the 2ccts repo. 714×257 8-bit palette PNG. Contains 3 rows
+  × 8 angles of fill-state variants (light/medium/heavy load),
+  ready for `cargo_count` sprite selection.
+- **Why bundled:** placeholder donor sprite for the shell wagon
+  part of the artillery train consist. Steel-bodied flatbed with
+  visible boxed cargo, era-matched to the Big Boy locomotive
+  (Gen2 = 1930s+).
+- **Modifications planned:** none for first pass. Future work
+  (backlog #109) may repaint crates as artillery shells; any
+  derivative remains GPL v2 or later.
+- **Attribution requirement:** as above.
 
 ## External NewGRFs consumed (soft runtime dependencies)
 

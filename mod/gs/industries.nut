@@ -92,8 +92,14 @@ function MainGS::EnableRawIndustryConstruction() {
 // --- Stage 1.3: build cost, terraform budget, demolition ----------
 
 // Effective Outpost build cost for the active mode. "production" =
-// the configured £100k baseline; anything else (default "testing")
-// is free. The 50% demolition refund is derived from the same value.
+// the configured baseline (£500k by Stage 1.10); anything else
+// (default "testing") is free. 2026-06-14: this is NO LONGER the
+// runtime charge — the NewGRF fund_cost_multiplier drives the engine
+// charge (~£500,976). This helper is retained as a design-value
+// reference (testing scenarios in testing/scenarios/s1.3.nut still
+// assert it) and as the basis for any future demolition-refund
+// logic. Do not re-introduce a ChangeBankBalance call that subtracts
+// this value — it would double-charge.
 function MainGS::OutpostBuildCost() {
     if (Config.outpost_cost_mode == "production") {
         return Config.outpost_build_cost_production;
@@ -227,7 +233,6 @@ function MainGS::HandleIndustryOpen(industry_id) {
     local owner = this.OutpostOwner(industry_id);
     if (owner == -1) return;
 
-    local cost = this.OutpostBuildCost();
     local tile = GSIndustry.GetLocation(industry_id);
 
     // Stage 1.10 (revised 2026-06-01) — first `outpost_free_count`
@@ -239,22 +244,30 @@ function MainGS::HandleIndustryOpen(industry_id) {
     this.outpost_count[owner] <- n;
     local free = (n <= Config.outpost_free_count);
 
+    // 2026-06-14 cost-model switch: the NewGRF now sets
+    // fund_cost_multiplier=171, so the engine ALREADY charged
+    // ~£500,976 at the fund dialog (matches the Munitions Works /
+    // Barracks pattern). The GS no longer applies a second
+    // ChangeBankBalance(-OutpostBuildCost()) on 2nd+ Outposts —
+    // doing so would double-charge. Free-quota Outposts get the
+    // engine charge refunded here instead of just being skipped.
+    local engine_cost = GSIndustryType.GetConstructionCost(itype);
+
     GSLog.Info("");
     GSLog.Info("[event] Outpost funded — industry #" + industry_id +
-               " at tile " + tile + " (mode='" + Config.outpost_cost_mode +
-               "', cost=" + cost + ", #" + n + " for company, free<=" +
+               " at tile " + tile + " (engine_cost=" + engine_cost +
+               ", #" + n + " for company, free<=" +
                Config.outpost_free_count + ").");
     if (free) {
+        GSCompany.ChangeBankBalance(owner, engine_cost,
+            GSCompany.EXPENSES_CONSTRUCTION, tile);
         GSLog.Info("        Outpost #" + n + " for company " + owner +
                    " — within the free quota (" + Config.outpost_free_count +
-                   "). No charge.");
-    } else if (cost > 0) {
-        GSCompany.ChangeBankBalance(
-            owner, -cost, GSCompany.EXPENSES_CONSTRUCTION, tile);
-        GSLog.Info("        Charged £" + cost + " to company #" + owner +
-                   " (Outpost #" + n + " is past the free quota).");
+                   "). Refunded engine charge \xC2\xA3" + engine_cost + ".");
     } else {
-        GSLog.Info("        Testing mode — no charge.");
+        GSLog.Info("        Outpost #" + n + " is past the free quota — " +
+                   "engine charge \xC2\xA3" + engine_cost +
+                   " stands (no GS true-up).");
     }
 
     this.EnsureNoClosure(industry_id);

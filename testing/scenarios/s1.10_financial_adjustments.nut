@@ -17,8 +17,20 @@
  *   - first Barracks funded by a company is free; #2 charged the
  *     engine's fund_cost_multiplier;
  *   - first Config.outpost_free_count Outposts a company funds are
- *     refunded by the GS; #N+1 onward pays
- *     Config.outpost_build_cost_production.
+ *     refunded by the GS; #N+1 onward pays the engine's
+ *     fund_cost_multiplier charge.
+ *
+ * 2026-06-14 cost-model switch: the NewGRF now sets
+ * fund_cost_multiplier=171 on the Outpost too (was 0). The engine
+ * charges ~£500,976 (= (_price[BuildIndustry] * 171) >> 8) on Fund;
+ * the GS refunds that exact charge for the first N per company
+ * (free-quota) and leaves the engine charge as-is on N+1 onward.
+ * So the visible balance delta is 0 for Outposts 1..N and exactly
+ * GSIndustryType.GetConstructionCost(outpost_type) for #N+1 —
+ * NOT Config.outpost_build_cost_production (the round £500k design
+ * value, which differs from the engine's integer-floor charge by
+ * the same ~£976 the facility tests already tolerate, per
+ * s1.6_facility_cost.nut).
  *
  * Test plan:
  *   1. adopt the puppet company (RegisterCompany → ApplyStartingFinances
@@ -282,7 +294,16 @@ function RunTests(t) {
 	local prior_bal = GSCompany.GetBankBalance(c);
 	local outposts  = [];
 
-	local N = Config.outpost_free_count;
+	// Engine charge that the new model produces on Fund. Captured once
+	// (independent of which Outpost we're on) — same call the GS uses
+	// inside HandleIndustryOpen to compute the refund amount.
+	local engine_cost = GSIndustryType.GetConstructionCost(gs.outpost_type);
+	t.Case("outpost_engine_cost_resolved");
+	t.AssertTrue(engine_cost > 0,
+		"engine construction cost must be > 0 (got " + engine_cost +
+		" — fund_cost_multiplier=171 expected)");
+
+	local N = Config.outpost_free_count;   // expected 5
 	for (local i = 0; i < N; i++) {
 		local prev = GSCompany.GetBankBalance(c);
 		local avoid = (outposts.len() > 0) ? outposts[outposts.len() - 1] : GSMap.TILE_INVALID;
@@ -298,17 +319,23 @@ function RunTests(t) {
 		GSController.Sleep(2);
 		gs.DrainEvents();
 		local now = GSCompany.GetBankBalance(c);
+		// Engine charged -engine_cost on BuildIndustry; the GS refunded
+		// +engine_cost inside HandleIndustryOpen (free-quota branch).
+		// Net visible delta must be exactly 0.
 		t.Case("outpost_" + (i + 1) + "_free");
 		t.AssertEq(now - prev, 0,
 			"outpost " + (i + 1) + " inside free quota (" + N +
-			") must be refunded; balance delta " + (now - prev));
+			") must net to zero (engine -" + engine_cost + " + GS refund +" +
+			engine_cost + "); balance delta " + (now - prev));
 	}
 
 	t.Case("outpost_count_at_quota");
 	t.AssertEq(gs.outpost_count[c], N,
 		"outpost_count[c] must equal Config.outpost_free_count after " + N + " placements");
 
-	// Outpost N+1 → first paid one, exact charge.
+	// Outpost N+1 (the 6th) → first paid one. Engine charge stands; GS
+	// does NOT refund. Must equal exactly the engine's
+	// (_price[BuildIndustry] * fund_cost_multiplier) >> 8 result.
 	local prev = GSCompany.GetBankBalance(c);
 	local avoid = (outposts.len() > 0) ? outposts[outposts.len() - 1] : GSMap.TILE_INVALID;
 	local minr_overflow = 4 + N * 5;
@@ -323,10 +350,21 @@ function RunTests(t) {
 	gs.DrainEvents();
 	local after_overflow = GSCompany.GetBankBalance(c);
 	t.Case("outpost_overflow_charged");
-	t.AssertEq(prev - after_overflow, Config.outpost_build_cost_production,
-		"outpost #" + (N + 1) + " must cost Config.outpost_build_cost_production " +
-		"(" + Config.outpost_build_cost_production +
-		"); balance delta " + (prev - after_overflow));
+	t.AssertEq(prev - after_overflow, engine_cost,
+		"outpost #" + (N + 1) + " must cost the engine charge exactly " +
+		"(" + engine_cost + " ≈ £500,976 with fund_cost_multiplier=171); " +
+		"balance delta " + (prev - after_overflow));
+
+	// Sanity bridge to the design value — the engine charge should be
+	// close to (but not equal to) Config.outpost_build_cost_production
+	// (£500,000). Asserting "within 1%" catches a future drift back to
+	// fund_cost_multiplier=0 or to a wildly different multiplier.
+	t.Case("outpost_overflow_near_design_value");
+	local design = Config.outpost_build_cost_production;
+	local diff = (engine_cost > design) ? (engine_cost - design) : (design - engine_cost);
+	t.AssertTrue(diff * 100 <= design,
+		"engine charge " + engine_cost + " must be within 1% of design value " +
+		design + " (drift " + diff + ")");
 
 	// --- 4. Munitions Works / Barracks free-first machinery is
 	//        covered end-to-end by s1.6_facility_cost.nut. Not
