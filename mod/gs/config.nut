@@ -5,8 +5,13 @@
  * recommended setup for testing), the changes apply next launch.
  *
  * If running from a tar, rebuild and reinstall first:
- *     cd mod/gs && tar -cf ../build/warworks_gs.tar *.nut
+ *     cd mod/gs && tar -cf ../build/warworks_gs.tar .
  *     cp mod/build/warworks_gs.tar ~/Documents/OpenTTD/game/
+ *
+ * NOTE: Use `.` not `*.nut` — globbing only `*.nut` excludes the
+ * lang/ subdirectory, so GSText(GSText.STR_WARWORKS_BRIEFING, ...)
+ * fails at runtime with "STR_WARWORKS_BRIEFING does not exist".
+ * This bit the V1.10 Bananas upload.
  *
  * OpenTTD must be fully restarted to pick up changes. New values
  * apply at the next new game.
@@ -17,7 +22,11 @@
  * but cannot be edited here — see mod/newgrf/warworks.nml.
  *
  * --- What lives in warworks.nml (recompile-only) ---
- *   fund_cost_multiplier  : Outpost fund price. Currently 0 (free).
+ *   fund_cost_multiplier  : Outpost fund price. V1.11: 171 (~£500,976
+ *                            at game start). V1.10 had 0; switched
+ *                            because the dialog needs to show the real
+ *                            price. Free-quota refund logic moved to
+ *                            HandleIndustryOpen (Outpost branch).
  *   substitute            : Industry visual template (Factory).
  *   life_type             : IND_LIFE_TYPE_PROCESSING (no auto-close).
  *   map_colour            : Minimap colour (194 = red).
@@ -55,7 +64,7 @@ Config <- {
     // £1M up front" approach: now the player has to place their HQ
     // CORRECTLY to unlock the real budget. Idempotent via
     // hq_reward_paid flag.
-    hq_placement_reward = 500000,
+    hq_placement_reward = 600000,
 
     // RETIRED (Stage 1.10 L6) — kept defined at 0 so old save data
     // that still references `bonus_pending` does not blow up. The
@@ -84,6 +93,24 @@ Config <- {
     // After the count exceeds N, the player pays `outpost_build_cost_
     // production` each time. Pairs with the welcome briefing rule #2.
     outpost_free_count = 5,
+
+    // V1.11 — Dry-map terraform.
+    //
+    // When true, the GS runs a one-shot full-map terraform pass at
+    // game start (RunPostGenSetup) that raises every water tile by 1,
+    // iterating up to 8 passes until no water tiles remain. Towns +
+    // raw industries are placed AFTER the dry pass so they have land
+    // to work with.
+    //
+    // Cost is engine-internal (deity scope). One-shot, persisted via
+    // the map_dried flag, so save/load doesn't re-run it. Wall-clock
+    // ~5-15s at game start on a 256x256 heavily-watered map.
+    //
+    // Disable to keep the engine-generated water (vanilla feel /
+    // shipping lanes / coastal terrain). The Outpost claim system
+    // continues to work either way — the GS just stops nuking the
+    // sea on game start.
+    dry_map_terraform = true,
 
     // ---------------------------------------------------------------
     // Post-gen starter setup (Stage 1.5 Phase 5)

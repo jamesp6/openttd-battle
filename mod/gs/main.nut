@@ -109,6 +109,7 @@ function _StripLeadingSCC(s) {
 //     border it is by glance".
 // Codepoints U+E042..U+E051 (SCC_BLUE through SCC_DKBLUE in
 // `src/table/control_codes.h`), UTF-8-encoded. Each is three bytes.
+SCC_BLACK    <- "\xEE\x81\x81";   // V1.11 — added so goal text can reset to default colour after a coloured name segment
 SCC_BLUE     <- "\xEE\x81\x82";
 SCC_SILVER   <- "\xEE\x81\x83";
 SCC_GOLD     <- "\xEE\x81\x84";
@@ -184,6 +185,10 @@ class MainGS extends GSController {
 
     // Stage 1.5 Phase 5: one-shot corner starter setup guard.
     postgen_done     = false;
+
+    // V1.11 — one-shot guard for DryTheMap (Config.dry_map_terraform).
+    // Persisted via Save so a reload doesn't re-terraform the map.
+    map_dried        = false;
 
     // Per-company facility counts ("<company>:M" / ":B") — the first
     // Munitions Works / Barracks a company funds is free; the rest cost £500k.
@@ -376,6 +381,11 @@ class MainGS extends GSController {
     // Stage 1.10 — global goal id (win-threshold readout visible to
     // every company). Per-company goals stay in `territory_goals`.
     global_goal                    = -1;
+    // V1.11 — one-shot day-1 seed flag for SeedTerritoryGoalOnce. Set
+    // true once the goal entry exists so subsequent Tick passes don't
+    // re-create it. Reset to false on Load so reloaded saves re-seed
+    // on the next Tick (cheap; UpdateTerritoryGoal is idempotent).
+    territory_goal_seeded          = false;
     // Stage 1.10 (revised 2026-06-01) — one-shot HQ-placement reward
     // and per-company Outpost counter for the "first N free" rule.
     //   hq_reward_paid   : company_id -> true once Config.hq_placement_
@@ -501,7 +511,18 @@ function MainGS::Start() {
     this.ConfigureTerraformBudget();
 
     while (true) {
-        this.Tick();
+        // V1.11 (2026-06-14): catch Squirrel exceptions in Tick so a
+        // single missing API symbol or bad cargo lookup doesn't take
+        // the whole GS down. The V1.10 lang-file packaging slip
+        // surfaced this — GSText.STR_WARWORKS_BRIEFING threw on
+        // tick 1 and every Stage-1 feature (HQ bonus, Outpost cost,
+        // territory borders, sign labels) silently went dark.
+        try {
+            this.Tick();
+        } catch (e) {
+            GSLog.Error("[tick] Uncaught exception: " + e +
+                        " — continuing next tick.");
+        }
         GSController.Sleep(74);   // ~1 game day
     }
 }
@@ -540,6 +561,12 @@ function MainGS::Tick() {
         }
     }
 
+    // V1.11 — one-shot full-map terraform pass (no water). Guarded
+    // by its own map_dried flag; runs once per match (including the
+    // first reload of an older save). Placed BEFORE RunPostGenSetup
+    // so corner towns + raw industries see the post-terraform map.
+    this.DryTheMap();
+
     // Stage 1.5 Phase 5: one-shot corner starter setup (runs once both
     // mod cargoes are resolved).
     this.RunPostGenSetup();
@@ -553,6 +580,7 @@ function MainGS::Tick() {
         }
     }
 
+    this.SeedTerritoryGoalOnce();  // V1.11 — day-1 Goals window visibility
     this.MaybeProcessMonth();
     this.MaybeProcessWeek();
     this.PollHQRelocation();   // Stage 1.6 — daily HQ relocation poll
@@ -728,11 +756,13 @@ function MainGS::RegisterCompany(cid, source) {
         if (this.welcome_nudge_sent == null) this.welcome_nudge_sent = {};
         if (!(cid in this.welcome_nudge_sent)) {
             this.welcome_nudge_sent[cid] <- true;
+            // V1.11 — currency-agnostic; the amount + symbol come from
+            // the welcome modal which uses {CURRENCY_SHORT} in the lang
+            // file. News ticker just nudges, doesn't quote the amount.
             GSNews.Create(GSNews.NT_GENERAL,
                 "Welcome to Warworks. Place your headquarters within " +
                 Config.hq_corner_max_distance +
-                " tiles of a map corner to claim your \xC2\xA3" +
-                Config.hq_placement_reward + " startup grant. " +
+                " tiles of a map corner to claim your startup grant. " +
                 "Open the Story Book for the full briefing.",
                 cid, GSNews.NR_NONE, 0);
         }
@@ -1029,7 +1059,6 @@ function MainGS::HandleIndustryOpen(industry_id) {
     local owner = this.OutpostOwner(industry_id);
     if (owner == -1) return;
 
-    local cost = this.OutpostBuildCost();
     local tile = GSIndustry.GetLocation(industry_id);
 
     // Stage 1.10 (revised 2026-06-01) — first `outpost_free_count`
@@ -1041,22 +1070,31 @@ function MainGS::HandleIndustryOpen(industry_id) {
     this.outpost_count[owner] <- n;
     local free = (n <= Config.outpost_free_count);
 
+    // V1.11 (2026-06-14) cost-model switch: the NewGRF now sets
+    // fund_cost_multiplier=171 on the Outpost industry (was 0), so
+    // the engine ALREADY charged ~£500,976 at the fund dialog
+    // (matches the Munitions Works / Barracks pattern). The GS no
+    // longer applies a second ChangeBankBalance(-OutpostBuildCost())
+    // on 2nd+ Outposts — doing so would double-charge. Free-quota
+    // Outposts get the engine charge refunded here instead of just
+    // being skipped.
+    local engine_cost = GSIndustryType.GetConstructionCost(itype);
+
     GSLog.Info("");
     GSLog.Info("[event] Outpost funded — industry #" + industry_id +
-               " at tile " + tile + " (mode='" + Config.outpost_cost_mode +
-               "', cost=" + cost + ", #" + n + " for company, free<=" +
+               " at tile " + tile + " (engine_cost=" + engine_cost +
+               ", #" + n + " for company, free<=" +
                Config.outpost_free_count + ").");
     if (free) {
+        GSCompany.ChangeBankBalance(owner, engine_cost,
+            GSCompany.EXPENSES_CONSTRUCTION, tile);
         GSLog.Info("        Outpost #" + n + " for company " + owner +
                    " — within the free quota (" + Config.outpost_free_count +
-                   "). No charge.");
-    } else if (cost > 0) {
-        GSCompany.ChangeBankBalance(
-            owner, -cost, GSCompany.EXPENSES_CONSTRUCTION, tile);
-        GSLog.Info("        Charged £" + cost + " to company #" + owner +
-                   " (Outpost #" + n + " is past the free quota).");
+                   "). Refunded engine charge \xC2\xA3" + engine_cost + ".");
     } else {
-        GSLog.Info("        Testing mode — no charge.");
+        GSLog.Info("        Outpost #" + n + " is past the free quota — " +
+                   "engine charge \xC2\xA3" + engine_cost +
+                   " stands (no GS true-up).");
     }
 
     this.EnsureNoClosure(industry_id);
@@ -1269,13 +1307,90 @@ function MainGS::PayHQPlacementReward(cid) {
     GSLog.Info("[finances] HQ-placement reward " +
                Config.hq_placement_reward + " credited to company " +
                cid + ".");
+    // V1.11 — currency-agnostic. ChangeBankBalance above shows the
+    // amount in the player's chosen currency in the finances window
+    // and the corner-of-screen money delta; no need to re-quote here.
     GSNews.Create(GSNews.NT_GENERAL,
-        "Headquarters established. \xC2\xA3" +
-        Config.hq_placement_reward +
-        " has been credited to your treasury.",
+        "Headquarters established. Starting funds have been credited " +
+        "to your treasury.",
         cid, (hq != null && hq != GSMap.TILE_INVALID)
                 ? GSNews.NR_TILE : GSNews.NR_NONE,
         (hq != null && hq != GSMap.TILE_INVALID) ? hq : 0);
+}
+
+// V1.11 (2026-06-14) — monthly recurring reminder modal until the
+// player has correctly placed their HQ (i.e. the placement reward
+// has been credited). Fired from ProcessMonthEnd. Skips silently
+// once hq_reward_paid[cid] is true.
+//
+// GSText.STR_HQ_REMINDER carries the briefing item-#1 wording in the
+// same colour-coded style as the welcome popup. Same defensive
+// guard as ShowWelcomeFor (V1.10's missing-lang bug): if the lang
+// string is unavailable, fall back to plain text rather than crash.
+//
+// QID is unique per fire (4000 + cid + month_index * 16) so OpenTTD
+// doesn't dedupe successive months' modals as the "same question".
+function MainGS::RemindHQPlacementMonthly(cid) {
+    // V1.11 diagnostic — explain every skip path so a missing modal
+    // is debuggable from the capture log without re-instrumenting.
+    if (this.hq_reward_paid != null && cid in this.hq_reward_paid) {
+        GSLog.Info("[hq-remind] Skip for company " + cid +
+                   " — reward already paid (HQ placed correctly).");
+        return;
+    }
+    if (GSCompany.ResolveCompanyID(cid) == GSCompany.COMPANY_INVALID) {
+        GSLog.Info("[hq-remind] Skip for company " + cid +
+                   " — ResolveCompanyID says INVALID.");
+        return;
+    }
+
+    // STR_HQ_REMINDER takes one parameter — the reward, rendered via
+    // {CURRENCY_SHORT} so the player's chosen currency is honoured.
+    local body = null;
+    local lang_ok = false;
+    try {
+        if ("STR_HQ_REMINDER" in GSText) {
+            body = GSText(GSText.STR_HQ_REMINDER,
+                          Config.hq_placement_reward);
+            lang_ok = true;
+        }
+    } catch (e) {
+        GSLog.Warning("[hq-remind] GSText lookup threw: " + e);
+    }
+    if (!lang_ok) {
+        // Plain-text fallback — no currency symbol; raw integer.
+        body = "Reminder: place your HQ within " +
+               Config.hq_corner_max_distance +
+               " tiles of a map corner to claim your starting funds of " +
+               Config.hq_placement_reward + ".";
+    }
+
+    // V1.11 fix — QID must fit in uint16 (script_goal.cpp:140
+    // EnforcePrecondition uniqueid <= UINT16_MAX). The earlier
+    // `4000 + cid + month_idx * 16` formula produced ~390k for a
+    // 2026 start year, the precondition failed, Question returned
+    // false, and the news fallback fired instead of the modal
+    // (matches the "Question modal refused for company 0" log).
+    // Plain month_idx already differs across consecutive months;
+    // no multiplier needed. Safe for ~5000 years of play.
+    local now = GSDate.GetCurrentDate();
+    local month_idx = GSDate.GetYear(now) * 12 + GSDate.GetMonth(now);
+    local QID = 4000 + cid + month_idx;
+    if (QID > 65535 || QID < 0) {
+        // Safety net for the year ~5000 edge case. Truncate to a
+        // 14-bit space + 4000 offset so it stays in range.
+        QID = 4000 + cid + (month_idx % 16384);
+    }
+    local fired = GSGoal.Question(QID, cid, body,
+                                  GSGoal.QT_INFORMATION, GSGoal.BUTTON_OK);
+    if (!fired) {
+        GSLog.Info("[hq-remind] Question modal refused for company " +
+                   cid + " — news fallback.");
+        GSNews.Create(GSNews.NT_GENERAL, body, cid, GSNews.NR_NONE, 0);
+    } else {
+        GSLog.Info("[hq-remind] Reminder modal fired for company " + cid +
+                   " (month_idx=" + month_idx + ", QID=" + QID + ").");
+    }
 }
 
 function MainGS::EndOfMatchYear(company_id) {
@@ -1623,8 +1738,52 @@ function MainGS::ShowWelcomeFor(cid) {
     // outpost count.
     local year     = this.EndOfMatchYear(cid);
     local vict_pct = (Config.victory_tile_ratio * 100.0).tointeger();
-    local body = GSText(GSText.STR_WARWORKS_BRIEFING,
-                        year, vict_pct, Config.outpost_free_count);
+
+    // V1.11 (2026-06-14): defend against a missing GS lang file. If
+    // the package was uploaded without lang/english.txt (the V1.10
+    // footgun), GSText.STR_WARWORKS_BRIEFING throws "the index '…'
+    // does not exist", which kills the GS on the first Tick — taking
+    // HQ bonus, territory borders, Outpost cost, and sign labels
+    // with it. Guard the access; fall back to a plain-text modal so
+    // the rest of the GS keeps working.
+    //
+    // Param order MUST match the placeholder order inside
+    // lang/english.txt STR_WARWORKS_BRIEFING:
+    //   1. {NUM}            end-of-match year   (opening paragraph)
+    //   2. {NUM}             victory threshold % (opening paragraph)
+    //   3. {CURRENCY_SHORT}  HQ placement reward (item 1)  ← V1.11 new
+    //   4. {NUM}             outpost free count  (item 2)
+    // CURRENCY_SHORT renders the reward in whatever currency the
+    // player picked in Game Options (so "£600K" / "$600K" / "€600K"
+    // etc.), with thousands magnitude suffix. Pre-V1.11 the briefing
+    // hardcoded "£600k" which broke for non-GBP players.
+    local body = null;
+    local lang_ok = false;
+    try {
+        if ("STR_WARWORKS_BRIEFING" in GSText) {
+            body = GSText(GSText.STR_WARWORKS_BRIEFING,
+                          year, vict_pct, Config.hq_placement_reward,
+                          Config.outpost_free_count);
+            lang_ok = true;
+        }
+    } catch (e) {
+        GSLog.Warning("[welcome] GSText lookup threw: " + e);
+    }
+    if (!lang_ok) {
+        GSLog.Warning("[welcome] STR_WARWORKS_BRIEFING unavailable — " +
+                      "lang/english.txt missing from GS package? " +
+                      "Falling back to plain-text briefing.");
+        // Plain-text fallback: no currency symbol — just raw integer.
+        // Lang-driven path is what should reach the player normally;
+        // this branch only fires on a packaging bug, so currency-
+        // localisation isn't worth a second formatting path.
+        body = "Welcome to Warworks. Place your HQ within " +
+               Config.hq_corner_max_distance +
+               " tiles of a map corner to claim the startup grant of " +
+               Config.hq_placement_reward + ". " +
+               "Match ends " + year + ", or earlier on " + vict_pct +
+               "% territory. Open the Story Book for full rules.";
+    }
 
     local fired = false;
     if (page != -1) {
@@ -1916,11 +2075,14 @@ function MainGS::_SendHQCornerWarningOnce(c, hq, d) {
     }
     if (c in this.hq_corner_warning_sent) return;
     this.hq_corner_warning_sent[c] <- true;
+    // V1.11 — currency-agnostic. The amount + symbol are quoted in the
+    // welcome modal and the monthly reminder via {CURRENCY_SHORT};
+    // the news ticker just describes the rule.
     GSNews.Create(GSNews.NT_GENERAL,
         "Headquarters at " + d + " tiles from the nearest map corner — " +
         "the rules require it within " + Config.hq_corner_max_distance +
         ". Use the Build HQ button to relocate within range to claim " +
-        "your \xC2\xA3" + Config.hq_placement_reward + " startup grant.",
+        "your startup grant.",
         c, GSNews.NR_TILE, hq);
     GSLog.Info("[hq-corner] One-shot relocation prompt sent to company " +
                c + " (HQ at " + hq + ", distance " + d + ").");
@@ -2257,6 +2419,51 @@ function MainGS::BuildIndustryNear(type_id, anchor, max_ring) {
     local ax = GSMap.GetTileX(anchor);
     local ay = GSMap.GetTileY(anchor);
     local w = GSMap.GetMapSizeX(), h = GSMap.GetMapSizeY();
+
+    // V1.11 — scatter pass. Pick random tiles inside the
+    // (2 * max_ring + 1)² bounding box around the anchor and try to
+    // build there. Cap attempts so a fully unbuildable area still
+    // falls through to the spiral pass instead of looping forever.
+    //
+    // Why: V1.10's spiral approach below picks the FIRST valid tile
+    // at ring 0, then ring 1, etc. — so successive
+    // BuildIndustryNear calls from EnsureResourceCoverage all
+    // cluster against the anchor and the corner industries end up
+    // touching each other. Random-first decorrelates the picks and
+    // spreads industries across the radius square. Spiral stays as
+    // the last-ditch fallback so failure modes don't regress.
+    //
+    // Determinism note: GSBase.RandRange is seeded from the world-gen
+    // seed, so a given seed still produces the same corner layout
+    // run-to-run. The Stage 1.9 / backlog #80 determinism guarantee
+    // is preserved as long as nothing else perturbs the RNG between
+    // game start and RunPostGenSetup.
+    local SCATTER_ATTEMPTS = 50;
+    local span = 2 * max_ring + 1;
+    for (local n = 0; n < SCATTER_ATTEMPTS; n++) {
+        local dx = GSBase.RandRange(span) - max_ring;
+        local dy = GSBase.RandRange(span) - max_ring;
+        local x = ax + dx;
+        local y = ay + dy;
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        local tile = GSMap.GetTileIndex(x, y);
+        if (!GSMap.IsValidTile(tile)) continue;
+        if (GSIndustryType.BuildIndustry(type_id, tile)) {
+            local iid = GSIndustry.GetIndustryID(tile);
+            if (GSIndustry.IsValidIndustry(iid)) {
+                if (this.gs_funded_industries == null) {
+                    this.gs_funded_industries = {};
+                }
+                this.gs_funded_industries[iid] <- true;
+            }
+            return tile;
+        }
+    }
+
+    // Spiral fallback — original V1.10 behaviour. Reached when 50
+    // random picks couldn't find a buildable spot (heavily-watered
+    // area, slope, town congestion, etc.). Iterates outward from
+    // the anchor ring by ring.
     for (local r = 0; r <= max_ring; r++) {
         for (local dx = -r; dx <= r; dx++) {
             for (local dy = -r; dy <= r; dy++) {
@@ -2541,6 +2748,11 @@ function MainGS::RunPostGenSetup() {
     if (this.postgen_done) return;
     // Need both mod cargoes resolved so the facility types can be found.
     if (this.defense_cargo == -1 || this.offense_cargo == -1) return;
+    // V1.11 note: DryTheMap was previously called here, but
+    // postgen_done is persisted, so an old save that pre-dates the
+    // dry-map feature short-circuits past it. DryTheMap is now
+    // driven directly from Tick with its own (map_dried) guard so
+    // existing saves still terraform on first reload.
 
     local total_raws = Config.munitions_raw_labels.len();
     GSLog.Info("[postgen] Running corner setup (radius=" +
@@ -2564,6 +2776,184 @@ function MainGS::RunPostGenSetup() {
     this.PinRawProduction();
     this.postgen_done = true;
     GSLog.Info("[postgen] Corner setup complete (4 corners processed).");
+}
+
+// V1.11 — Scan whole map; raise every water tile until none remain.
+// Iterative because raising one tile may leave a sloped neighbour the
+// engine refused to terraform in the same pass (height-continuity
+// constraint). Caps at MAX_PASSES so a stuck pocket doesn't loop
+// forever.
+//
+// Cost handling: GSTile.RaiseTile has EnforceCompanyModeValid(false)
+// in script_tile.cpp:257, so deity scope is refused (the first V1.11
+// attempt produced "raised 0 of Y" every pass — the bug). The
+// terraform must run under a valid GSCompanyMode, which means it
+// gets charged the engine's terraform cost. Workaround: snapshot the
+// human company's bank balance before the pass, pre-credit a large
+// buffer so the engine never hits insufficient-funds, then restore
+// the snapshot after. Net wallet delta is zero.
+//
+// Gated by Config.dry_map_terraform (default true) AND requires
+// human_company to be adopted (otherwise no valid CompanyMode is
+// available). Persisted via map_dried so the pass runs once per
+// match and survives save/load.
+//
+// Cost note: 256x256 map = 65k tiles. With max 8 passes worst-case
+// that's 0.5M RaiseTile commands. In CompanyMode each command is
+// charged but reimbursed via the snapshot; cost itself doesn't end
+// up on the player's bill. Inner loop yields via GSController.Sleep
+// when ops-budget runs low. Expect ~5-15s wall-clock at game start
+// on a heavily-watered 256x256 map.
+function MainGS::DryTheMap() {
+    if (this.map_dried) return;
+    if (!Config.dry_map_terraform) {
+        this.map_dried = true;
+        return;
+    }
+    if (this.human_company == -1) {
+        // Not adopted yet — defer. RunPostGenSetup's caller retries
+        // each Tick until cargo+company are ready, so deferring here
+        // just delays one tick.
+        GSLog.Info("[dry-map] Deferred — no human company adopted yet.");
+        return;
+    }
+
+    local sx = GSMap.GetMapSizeX();
+    local sy = GSMap.GetMapSizeY();
+    // Slope mask = all four corners. Engine constants:
+    //   SLOPE_W=1 SLOPE_S=2 SLOPE_E=4 SLOPE_N=8  →  all = 15.
+    local SLOPE_ALL = 15;
+    local MAX_PASSES = 8;
+
+    // V1.11 (2026-06-14) — restrict the terraform area to the four
+    // corner zones used by EnsureResourceCoverage so the rest of the
+    // map keeps its vanilla coastline / shipping lanes. Per-corner
+    // half-side = 2 * resource_radius matches the placement reach
+    // (BuildIndustryNear's max_ring goes up to 2*radius via the
+    // final-widen pass). Per-corner box is clipped to map bounds.
+    // Overlap between adjacent corners (small maps) is fine — the
+    // engine refuses to "raise" a tile that's already land, so a
+    // duplicate pass is a cheap no-op.
+    local half = 2 * Config.resource_radius;
+    local boxes = [];
+    foreach (anchor in this.CornerAnchors()) {
+        local ax = GSMap.GetTileX(anchor);
+        local ay = GSMap.GetTileY(anchor);
+        local x0 = ax - half; if (x0 < 1)      x0 = 1;
+        local x1 = ax + half; if (x1 > sx - 2) x1 = sx - 2;
+        local y0 = ay - half; if (y0 < 1)      y0 = 1;
+        local y1 = ay + half; if (y1 > sy - 2) y1 = sy - 2;
+        boxes.append({ x0 = x0, y0 = y0, x1 = x1, y1 = y1 });
+    }
+
+    GSLog.Info("");
+    GSLog.Info("[dry-map] Starting corner-zone terraform pass (no water).");
+    GSLog.Info("          Map " + sx + " x " + sy +
+               ", per-corner half-side " + half +
+               " (2 * resource_radius), max " + MAX_PASSES +
+               " iterative passes.");
+    foreach (i, b in boxes) {
+        GSLog.Info("[dry-map]   Box " + (i + 1) + "/4: (" +
+                   b.x0 + "," + b.y0 + ") .. (" + b.x1 + "," + b.y1 +
+                   ")  = " + ((b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1)) +
+                   " tile(s).");
+    }
+
+    // Balance snapshot + huge pre-credit so the engine never refuses
+    // on insufficient funds. £1bn is well above any plausible
+    // map-wide terraform cost.
+    local cid       = this.human_company;
+    local bal_before = GSCompany.GetBankBalance(cid);
+    local credit    = 1000000000;   // £1bn buffer
+    GSCompany.ChangeBankBalance(cid, credit,
+        GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
+    GSLog.Info("[dry-map] Snapshot balance " + bal_before +
+               "; pre-credited " + credit + " for terraform headroom.");
+
+    // V1.11 — bypass the engine's per-company terraform rate limit
+    // (construction.terraform_frame_burst defaults to 12 tiles, regen
+    // 354/64k frames). DryTheMap needs to raise thousands of tiles in
+    // one sweep, well past any sane burst budget — and is one-shot at
+    // game start, so a momentary "GS terraform freely" mode is the
+    // right answer. Snapshot the user-configured values, slam both to
+    // the engine maximum for the duration of the pass, restore after.
+    // The post-pass restore re-pins the Config-defined rate limit so
+    // human terraform still respects whatever Stage 1.3's design
+    // chose (12 tiles burst).
+    local saved_burst = GSGameSettings.GetValue("construction.terraform_frame_burst");
+    local saved_regen = GSGameSettings.GetValue("construction.terraform_per_64k_frames");
+    local MAX_BURST   = 65535;
+    local MAX_REGEN   = 65535;
+    GSGameSettings.SetValue("construction.terraform_frame_burst",    MAX_BURST);
+    GSGameSettings.SetValue("construction.terraform_per_64k_frames", MAX_REGEN);
+    GSLog.Info("[dry-map] Bumped terraform_frame_burst " + saved_burst +
+               " -> " + MAX_BURST + ", terraform_per_64k_frames " +
+               saved_regen + " -> " + MAX_REGEN +
+               " for the duration of this pass.");
+
+    local total_raised = 0;
+    local total_refused = 0;
+    local pass_num = 0;
+    {
+        // Terraform must run under a valid CompanyMode. Block-scope
+        // the GSCompanyMode handle so it drops at end of pass and the
+        // post-pass balance-restore runs in deity scope.
+        local cm = GSCompanyMode(cid);
+        while (pass_num < MAX_PASSES) {
+            pass_num++;
+            local raised_this_pass  = 0;
+            local refused_this_pass = 0;
+            local still_water       = 0;
+            foreach (b in boxes) {
+                for (local x = b.x0; x <= b.x1; x++) {
+                    for (local y = b.y0; y <= b.y1; y++) {
+                        if (GSController.GetOpsTillSuspend() < 2000) {
+                            GSController.Sleep(1);
+                        }
+                        local t = GSMap.GetTileIndex(x, y);
+                        if (!GSMap.IsValidTile(t)) continue;
+                        if (!GSTile.IsWaterTile(t)) continue;
+                        still_water++;
+                        if (GSTile.RaiseTile(t, SLOPE_ALL)) {
+                            raised_this_pass++;
+                        } else {
+                            refused_this_pass++;
+                        }
+                    }
+                }
+            }
+            GSLog.Info("[dry-map] Pass " + pass_num + " — raised " +
+                       raised_this_pass + ", engine-refused " +
+                       refused_this_pass + ", remaining water " +
+                       still_water + " (across 4 corner boxes).");
+            total_raised  += raised_this_pass;
+            total_refused += refused_this_pass;
+            if (raised_this_pass == 0) break;   // convergence
+        }
+    }   // CompanyMode falls out of scope
+
+    // Restore the per-company terraform rate limit to whatever the
+    // user-configured Stage-1.3 values were.
+    GSGameSettings.SetValue("construction.terraform_frame_burst",    saved_burst);
+    GSGameSettings.SetValue("construction.terraform_per_64k_frames", saved_regen);
+    GSLog.Info("[dry-map] Restored terraform_frame_burst -> " + saved_burst +
+               ", terraform_per_64k_frames -> " + saved_regen + ".");
+
+    // Restore the pre-pass balance by zeroing out delta. Net wallet
+    // impact is zero regardless of how much terraform cost.
+    local bal_after = GSCompany.GetBankBalance(cid);
+    local restore_delta = bal_before - bal_after;
+    GSCompany.ChangeBankBalance(cid, restore_delta,
+        GSCompany.EXPENSES_OTHER, GSMap.TILE_INVALID);
+    GSLog.Info("[dry-map] Restored balance to snapshot (delta " +
+               restore_delta + "). Final balance " +
+               GSCompany.GetBankBalance(cid) + ".");
+
+    GSLog.Info("[dry-map] Complete. Total tiles raised: " + total_raised +
+               " (engine refused " + total_refused + ") over " +
+               pass_num + " pass(es).");
+    GSLog.Info("");
+    this.map_dried = true;
 }
 
 
@@ -2795,18 +3185,24 @@ function MainGS::OutpostOwner(industry_id) {
     return this.human_company;
 }
 
-// The tile to attach the Outpost's label sign to. Returns the NW
-// corner of the 3×3 (which is what GSIndustry.GetLocation already
-// returns) so that the sign floats DIRECTLY ABOVE the tower in
-// screen space:
+// The tile to attach the Outpost's label sign to. V1.11
+// (2026-06-14): shifted one tile NW (x-1, y-1) from the anchor so
+// the sign floats clear of the tower silhouette in BOTH axes.
+// Both-or-nothing: if the anchor is on either top map edge
+// (x <= 1 or y <= 1 — i.e. shifting NW would land on the engine
+// void rim) the sign stays at the unshifted anchor. Independent
+// per-axis fallback was considered but produces a sign that "snaps
+// flat" against the rim on one side of the north corner — the
+// user-requested rule is to keep the original placement whole when
+// near the top.
 //
-//      (0,0)  ← label sign anchored here
-//   (1,0)    (0,1)
-// (2,0) (1,1) (0,2)         (1,1) is the tower; relative to it,
-//   (2,1)    (1,2)          the screen-space offset from (1,1)
-//      (2,2)                 to (0,0) is (0, -32) px = straight up.
+// Pre-V1.11 behaviour (anchor unshifted) is preserved exactly on
+// the top edge case, so V1.10 saves load without sign drift there.
 function MainGS::OutpostLabelTile(location_tile) {
-    return location_tile;
+    local x = GSMap.GetTileX(location_tile);
+    local y = GSMap.GetTileY(location_tile);
+    if (x <= 1 || y <= 1) return location_tile;
+    return GSMap.GetTileIndex(x - 1, y - 1);
 }
 
 // Build the visible text for an Outpost's label sign. In Stage 1.1
@@ -3113,14 +3509,41 @@ function MainGS::BorderSignText() {
 // the result is cached on `boundary_fence_type` and the GS switches
 // the perimeter placer to the object path.
 function MainGS::FindBoundaryFenceType() {
+    // V1.11 (2026-06-14): V1.10 used GSObjectType.ResolveNewGRFID, which
+    // applies a byteswap on the grfid before lookup
+    // (src/script/api/script_objecttype.cpp:55 — `grfid =
+    // std::byteswap(GB(grfid, 0, 32))`). For our grfid "JP\01\01" =
+    // 0x4A500101 the lookup actually probes 0x0101504A, which silently
+    // missed in real-world OpenTTD builds and left
+    // boundary_fence_type = -1 forever — perimeter markers stayed as
+    // GSSign rather than the in-grf `border_flag` object. The user
+    // playtest at 2026-06-14 hit this on V1.10 and again on the V1.11
+    // surgical patch before this change. Mirror FindHQConstructionType
+    // and resolve by GSObjectType.GetName == "Border Flag" instead;
+    // matches what nmlc emits for our `border_flag` item's `name:
+    // string(STR_OBJ_BORDER_FLAG)` (see mod/newgrf/lang/english.lng).
+    local types = GSObjectTypeList();
+    foreach (type_id, _ in types) {
+        local name = GSObjectType.GetName(type_id);
+        if (name == "Border Flag") {
+            GSLog.Info("[boundary] Resolved boundary fence object type id " +
+                       type_id + " (name match: 'Border Flag').");
+            return type_id;
+        }
+    }
+    // Fallback: original ResolveNewGRFID path. Kept so a future engine
+    // that fixes the byteswap convention (or a future config that
+    // pre-byteswaps the grfid) still resolves cleanly.
     local grfid = Config.border_fence_grfid;
     local local_id = Config.border_fence_object_local_id;
     local t = GSObjectType.ResolveNewGRFID(grfid, local_id);
-    if (t < 0 || !GSObjectType.IsValidObjectType(t)) return -1;
-    GSLog.Info("[boundary] Resolved boundary fence object type id " + t +
-               " (GRF id " + grfid +
-               " local object " + local_id + ").");
-    return t;
+    if (t >= 0 && GSObjectType.IsValidObjectType(t)) {
+        GSLog.Info("[boundary] Resolved boundary fence object type id " + t +
+                   " via ResolveNewGRFID fallback (grfid=" + grfid +
+                   ", local=" + local_id + ").");
+        return t;
+    }
+    return -1;
 }
 
 // Stage 1.8 — tiles that already carry player infrastructure must
@@ -3450,6 +3873,16 @@ function MainGS::ProcessMonthEnd() {
                " " + GSDate.GetYear(now));
     GSLog.Info("============================================================");
 
+    // V1.11 — monthly HQ-placement reminder. Fires unconditionally on
+    // every month-end until hq_reward_paid[human_company] is true.
+    // Runs BEFORE every other gate (founding_date / outpost_type /
+    // grace) so a player who hasn't placed HQ keeps getting nudged
+    // even before the NewGRF cargo resolution completes and even
+    // during the 9-month grace window.
+    if (this.human_company != -1) {
+        this.RemindHQPlacementMonthly(this.human_company);
+    }
+
     if (this.founding_date == -1) {
         GSLog.Info("[skip] No company has been founded yet. No work to do.");
         return;
@@ -3514,9 +3947,24 @@ function MainGS::ProcessMonthEnd() {
     // HQ-MATE-supply mechanism on 2026-06-01.)
 
     if (in_grace) {
+        // V1.11 — keep the Goals window % in sync each month even
+        // while enforcement is off, so the player watches their claim
+        // grow during grace instead of seeing a frozen 0%. Skip the
+        // win check itself (no enforcement until grace expires).
+        local tgt_pct_grace  = (Config.victory_tile_ratio * 100.0).tointeger();
+        local buildable_grace = (GSMap.GetMapSizeX() - 2) * (GSMap.GetMapSizeY() - 2);
+        local pct_grace       = (buildable_grace > 0)
+            ? ((claim.len().tofloat() / buildable_grace.tofloat()) * 100.0).tointeger()
+            : 0;
+        this.UpdateTerritoryGoal(
+            [ { company = this.human_company, pct = pct_grace } ],
+            tgt_pct_grace);
+
         GSLog.Info("");
         GSLog.Info("[done] In grace. No demolition this month.");
         GSLog.Info("       prev_marked_for_demolition is unchanged.");
+        GSLog.Info("       Goals window refreshed (" + pct_grace + "% / " +
+                   tgt_pct_grace + "%).");
         GSLog.Info("");
         return;
     }
@@ -3582,13 +4030,20 @@ function MainGS::UpdateTerritoryGoal(shares, tgt_pct) {
     if (this.territory_goals == null) this.territory_goals = {};
 
     // Per-company goals — visible to the owning company only. Text
-    // shows just that company's current share.
+    // shows just that company's current share, with the company-name
+    // portion rendered in that company's livery colour (V1.11):
+    // {SCC_colour}<Colour> territory{SCC_BLACK}: N%
+    // _ColourSCC + CompanyColourId is the same pair used by the
+    // HQ-relocation sign text, so colour resolution stays consistent.
     foreach (row in shares) {
         local company = (row.company == -1)
             ? GSCompany.COMPANY_INVALID : row.company;
-        local label = (row.company == this.human_company || row.company == -1)
-            ? "Your territory" : (this.ColourName(this.CompanyColour(row.company)) + " territory");
-        local txt = label + ": " + row.pct + "%";
+        local scc = (row.company == -1)
+            ? "" : _ColourSCC(this.CompanyColourId(row.company));
+        local name_part = (row.company == this.human_company || row.company == -1)
+            ? "Your territory"
+            : (this.ColourName(this.CompanyColour(row.company)) + " territory");
+        local txt = scc + name_part + SCC_BLACK + ": " + row.pct + "%";
         local existing = (row.company in this.territory_goals)
             ? this.territory_goals[row.company] : -1;
         if (existing == -1 || !GSGoal.IsValidGoal(existing)) {
@@ -3605,12 +4060,26 @@ function MainGS::UpdateTerritoryGoal(shares, tgt_pct) {
     // Global goal — visible to every company under the "Global" tab.
     // Shows the win threshold + current leader (single-player Stage
     // 1.10 = the only company; Stage 2.x extends to N companies).
+    // Leader's company name segment is rendered in their livery colour.
     local leader_pct = 0;
+    local leader_cid = -1;
     foreach (row in shares) {
-        if (row.pct > leader_pct) leader_pct = row.pct;
+        if (row.pct >= leader_pct) {
+            leader_pct = row.pct;
+            leader_cid = row.company;
+        }
+    }
+    local leader_segment = "";
+    if (leader_cid != -1) {
+        local lscc = _ColourSCC(this.CompanyColourId(leader_cid));
+        local lname = (leader_cid == this.human_company)
+            ? "You" : this.ColourName(this.CompanyColour(leader_cid));
+        leader_segment = lscc + lname + SCC_BLACK + " (" + leader_pct + "%)";
+    } else {
+        leader_segment = "" + leader_pct + "%";
     }
     local global_txt = "Sudden-death victory at " + tgt_pct +
-        "% map coverage. Current leader: " + leader_pct + "%.";
+        "% map coverage. Current leader: " + leader_segment + ".";
     if (this.global_goal == -1 || !GSGoal.IsValidGoal(this.global_goal)) {
         local ggid = GSGoal.New(GSCompany.COMPANY_INVALID, global_txt,
                                 GSGoal.GT_NONE, 0);
@@ -3618,6 +4087,25 @@ function MainGS::UpdateTerritoryGoal(shares, tgt_pct) {
     } else {
         GSGoal.SetText(this.global_goal, global_txt);
     }
+}
+
+// V1.11 (2026-06-14) — seed the territory-goal entry once during the
+// first Tick that has cargo + outpost-type resolved AND a human
+// company. Previously the goal only appeared after the first post-
+// grace ProcessMonthEnd (i.e. ~9 months in), because UpdateTerritory-
+// Goal was called from CheckVictory which lives below the in_grace
+// short-circuit. Now the player sees "Your territory: 0%" from day 1.
+// Idempotent via territory_goal_seeded.
+function MainGS::SeedTerritoryGoalOnce() {
+    if (this.territory_goal_seeded) return;
+    if (this.human_company == -1) return;
+    if (this.outpost_type == -1) return;
+    local tgt_pct = (Config.victory_tile_ratio * 100.0).tointeger();
+    local shares = [ { company = this.human_company, pct = 0 } ];
+    this.UpdateTerritoryGoal(shares, tgt_pct);
+    this.territory_goal_seeded = true;
+    GSLog.Info("[victory] Territory goal seeded for company " +
+               this.human_company + " at 0% (day-1 visibility).");
 }
 
 // Resolve a company's primary livery colour id (deity scope wrapper).
@@ -3742,10 +4230,33 @@ function MainGS::ScanAndDemolish(claim) {
     local sleeps_taken    = 0;
 
     GSLog.Info("[demolition scan] Scanning the whole map for tiles in");
-    GSLog.Info("                  neutral territory with player infrastructure");
-    GSLog.Info("                  or Outpost industry buildings...");
+    GSLog.Info("                  neutral territory with company infrastructure");
+    GSLog.Info("                  (human OR AI competitor) or Outpost industry");
+    GSLog.Info("                  buildings...");
 
-    local cm = GSCompanyMode(this.human_company);
+    // V1.11 (2026-06-14): two-pass to fix AI-exemption bug.
+    //   Pass A — MARK (deity scope): iterate every tile, mark anything
+    //            owned by ANY valid company (not just human_company)
+    //            or any non-owned Outpost building.
+    //   Pass B — DEMOLISH (per-owner CompanyMode): for each tile that
+    //            was also marked last month, switch to its owner's
+    //            CompanyMode and DemolishTile.
+    // V1.10 ran a single pass under human_company CompanyMode, which
+    // (1) only checked GetOwner == human_company so AI tiles weren't
+    // marked, and (2) couldn't demolish AI-owned tiles even if marked
+    // because cross-company DemolishTile is refused. The user-reported
+    // "AI infra outside its own territory never decays" symptom was
+    // exactly this exemption.
+    //
+    // Note: Stage 1 has no AI Outposts, so every AI tile is by
+    // definition "in neutral territory" from the GS's perspective.
+    // After the grace window, AI roads / depots / signals / stations
+    // / industries-built-by-AI all get the same demolition treatment
+    // as human infra outside the player's claim.
+
+    // tile -> owner_company_id (for Pass B). Outpost industry tiles
+    // get owner = -1 (deity demolish suffices for industry tiles).
+    local marked_owner_of = {};
 
     for (local x = 1; x < map_x - 1; x++) {
         for (local y = 1; y < map_y - 1; y++) {
@@ -3758,30 +4269,47 @@ function MainGS::ScanAndDemolish(claim) {
             checked++;
             if (t in claim) { skipped_claimed++; continue; }
 
-            local is_player = (GSTile.GetOwner(t) == this.human_company);
+            local owner = GSTile.GetOwner(t);
+            local is_company_owned =
+                (owner != GSCompany.COMPANY_INVALID &&
+                 GSCompany.ResolveCompanyID(owner) != GSCompany.COMPANY_INVALID);
+
             local is_outpost = false;
-            if (!is_player) {
+            if (!is_company_owned) {
                 local ind_id = GSIndustry.GetIndustryID(t);
                 if (GSIndustry.IsValidIndustry(ind_id) &&
                     GSIndustry.GetIndustryType(ind_id) == this.outpost_type) {
                     is_outpost = true;
                 }
             }
-            if (!is_player && !is_outpost) { skipped_other++; continue; }
+            if (!is_company_owned && !is_outpost) { skipped_other++; continue; }
 
             current_marked_for_demolition[t] <- true;
-            if (is_player)  marked_owner++;
-            if (is_outpost) marked_outpost++;
+            marked_owner_of[t] <- is_company_owned ? owner : -1;
+            if (is_company_owned) marked_owner++;
+            if (is_outpost)       marked_outpost++;
+        }
+    }
 
-            if (this.has_prev_marked_for_demolition &&
-                (t in this.prev_marked_for_demolition)) {
-                if (GSTile.DemolishTile(t)) {
-                    if (is_player)  demolished_player++;
-                    else            demolished_outpost++;
-                } else {
-                    demolish_failed++;
-                }
+    // Pass B — demolish anything marked TWO months running. Switch
+    // CompanyMode per-tile because DemolishTile is owner-scoped: an
+    // AI's road won't budge for a CompanyMode pointing at the human.
+    // Outpost industry tiles (owner = -1) demolish under deity (no
+    // CompanyMode wrapper) — ClearTile_Industry accepts that path.
+    if (this.has_prev_marked_for_demolition) {
+        foreach (t, _ in current_marked_for_demolition) {
+            if (!(t in this.prev_marked_for_demolition)) continue;
+            local o = marked_owner_of[t];
+            local ok = false;
+            if (o == -1) {
+                ok = GSTile.DemolishTile(t);
+                if (ok) demolished_outpost++;
+            } else {
+                local cm = GSCompanyMode(o);
+                ok = GSTile.DemolishTile(t);
+                if (ok) demolished_player++;
             }
+            if (!ok) demolish_failed++;
         }
     }
 
@@ -3790,7 +4318,8 @@ function MainGS::ScanAndDemolish(claim) {
     GSLog.Info("    - Inside claimed territory (skipped): " + skipped_claimed);
     GSLog.Info("    - Neutral but irrelevant (skipped):   " + skipped_other);
     GSLog.Info("      (terrain, towns, non-Outpost industries, water, etc.)");
-    GSLog.Info("    - Player-owned in neutral (marked):   " + marked_owner);
+    GSLog.Info("    - Company-owned in neutral (marked):   " + marked_owner);
+    GSLog.Info("      (includes human AND every AI competitor)");
     GSLog.Info("    - Outpost building in neutral (marked):" + marked_outpost);
     GSLog.Info("    - Total marked this month:            " +
                current_marked_for_demolition.len());
@@ -3812,13 +4341,13 @@ function MainGS::ScanAndDemolish(claim) {
                    ") against last month (" + prev + "):");
         GSLog.Info("  - Tiles marked TWO months running (intersection): " +
                    intersection);
-        GSLog.Info("  - Demolished (player infrastructure): " + demolished_player);
-        GSLog.Info("  - Demolished (Outpost buildings):     " + demolished_outpost);
+        GSLog.Info("  - Demolished (company infrastructure): " + demolished_player);
+        GSLog.Info("  - Demolished (Outpost buildings):      " + demolished_outpost);
         if (demolish_failed > 0) {
-            GSLog.Info("  - Demolition failed (game refused):   " + demolish_failed);
+            GSLog.Info("  - Demolition failed (game refused):    " + demolish_failed);
         }
-        GSLog.Info("  Demolitions ran under company puppet of company #" +
-                   this.human_company + ".");
+        GSLog.Info("  Demolitions ran per-owner — each tile demolished under its");
+        GSLog.Info("  own owner's CompanyMode (human + every AI competitor).");
     }
 
     return current_marked_for_demolition;
@@ -3837,6 +4366,7 @@ function MainGS::Save() {
         victory_achieved               = this.victory_achieved,
         terraform_configured           = this.terraform_configured,
         postgen_done                   = this.postgen_done,
+        map_dried                      = this.map_dried,
         territory_goal                 = this.territory_goal,
         prev_marked_for_demolition     = {},
         outpost_signs                  = {},
@@ -4024,6 +4554,7 @@ function MainGS::Load(version, data) {
     this.victory_achieved               = false;
     this.terraform_configured           = false;
     this.postgen_done                   = false;
+    this.map_dried                      = false;
     this.territory_goal                 = -1;
     this.prev_marked_for_demolition     = {};
     this.outpost_signs                  = {};
@@ -4060,6 +4591,7 @@ function MainGS::Load(version, data) {
     this.pre_hq_raw_warning_sent        = {};
     this.news_suppression_configured    = false;
     this.global_goal                    = -1;
+    this.territory_goal_seeded          = false;   // V1.11 — re-seed day-1 goal on next Tick
 
     if (typeof data != "table") {
         GSLog.Warning("Load v" + version + ": unexpected data shape, resetting");
@@ -4075,6 +4607,7 @@ function MainGS::Load(version, data) {
     if ("victory_achieved" in data) this.victory_achieved = data.victory_achieved;
     if ("terraform_configured" in data) this.terraform_configured = data.terraform_configured;
     if ("postgen_done" in data) this.postgen_done = data.postgen_done;
+    if ("map_dried"    in data) this.map_dried    = data.map_dried;
     if ("territory_goal" in data) this.territory_goal = data.territory_goal;
     if ("territory_goals" in data && typeof data.territory_goals == "table") {
         foreach (k, v in data.territory_goals) {

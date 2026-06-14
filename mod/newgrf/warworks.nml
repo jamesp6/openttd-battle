@@ -30,8 +30,8 @@ grf {
     name:                   string(STR_GRF_NAME);
     desc:                   string(STR_GRF_DESC);
     url:                    string(STR_GRF_URL);
-    version:                110;        /* Stage 1.10 = 1.10 encoded as MAJOR*100+MINOR. "Warworks (V1.10)" rename + single-player opening (HQ-first gate, GS-injected first-Outpost MATE, £1M cash, raw producers hidden). */
-    min_compatible_version: 110;        /* Stage 1.10 GS-injection + HQ-first gate state not save-compatible with v9 (encoded as 9). */
+    version:                112;        /* V1.12 (2026-06-14): cumulative Stage-1 polish on top of V1.10. See mod/gs/info.nut GetDescription for the full changelog. NewGRF-side changes since V1.10: outpost.fund_cost_multiplier 0 -> 171 (real cost in fund dialog). All other V1.12 work is GS-side. */
+    min_compatible_version: 110;        /* V1.12 stays save-compatible with V1.10 — no NewGRF callbacks / object IDs / tile IDs changed, only fund_cost_multiplier. V1.10 saves load transparently. */
 
     /* NOTE: conversion ratios are NOT NewGRF parameters. NML def_value
      * only seeds the GUI; a GRF loaded without explicit config reads its
@@ -1316,15 +1316,20 @@ item (FEAT_INDUSTRIES, outpost) {
          * prob_map_gen = 0 keeps it out of world-gen so the only way
          * an Outpost appears is a deliberate player fund.
          *
-         * fund_cost_multiplier stays 0 (free at the dialog). The
-         * companion GS charges the real build cost on
-         * ScriptEventIndustryOpen — see Config.outpost_cost_mode /
-         * outpost_build_cost_production in mod/gs/config.nut. This
-         * keeps build cost and the 50% demolition refund on one
-         * source of truth. */
+         * V1.11 (2026-06-14): fund_cost_multiplier raised 0 -> 171
+         * so the dialog + shift-click readout show the real cost
+         * (~£500,976 at game start; runtime
+         * _price[BuildIndustry]=750,000, (750000*171)>>8). Same
+         * model the Munitions Works / Barracks already use. The
+         * engine now charges this on Fund; the companion GS refunds
+         * the first `Config.outpost_free_count` per company
+         * (concept §11 "first free Outposts"). 2nd+ Outposts pay
+         * the engine charge as-is — no GS true-up to the round
+         * £500k design value. The previous fund_cost_multiplier=0
+         * + GS-side ChangeBankBalance(-500000) model is retired. */
         prob_in_game:         1;
         prob_map_gen:         0;
-        fund_cost_multiplier: 0;
+        fund_cost_multiplier: 171;
 
         map_colour:           194;
 
