@@ -127,6 +127,25 @@ run_one() {
 	local log="$rundir/openttd.log"
 	mkdir -p "$gsdir"
 
+	# --- per-scenario overrides ----------------------------------------
+	# Stage 2.1 spike adds three scenario-level annotations that override
+	# the default world-gen for this run only:
+	#   @seed:N   — pin world-gen seed to N (overrides $SEED). Lets a
+	#               scenario lock onto a known fixture-friendly seed
+	#               independent of the suite's default.
+	#   @map:N    — override map_x / map_y to N (log2 of edge length;
+	#               6 = 64x64, 7 = 128x128, …). Default is $MAP.
+	#   @requires-spike-builder — stage testing/spike_gs/builder.nut
+	#               next to scenario.nut so the scenario can build a
+	#               canonical 2.1 fixture via SpikeBuilder.BuildAll().
+	# Header scanned in the first 25 lines (same window as is_long_scenario).
+	local seed="$SEED" map="$MAP"
+	local seed_hit map_hit
+	seed_hit="$(head -25 "$scenario_file" 2>/dev/null | grep -oE '@seed:[0-9]+' | head -1 | grep -oE '[0-9]+$')"
+	map_hit="$(head -25 "$scenario_file" 2>/dev/null  | grep -oE '@map:[0-9]+'  | head -1 | grep -oE '[0-9]+$')"
+	[ -n "$seed_hit" ] && seed="$seed_hit"
+	[ -n "$map_hit" ]  && map="$map_hit"
+
 	# Assemble the generated GS: generic runner + harness + shared
 	# helpers + this scenario.
 	cp "$RUNNER_DIR/info.nut"    "$gsdir/info.nut"
@@ -221,6 +240,33 @@ run_one() {
 		done
 	fi
 
+	# Scenarios marked `@requires-spike-builder` stage the canonical
+	# Stage 2.1 SpikeBuilder + dependencies next to scenario.nut so the
+	# scenario can `require("builder.nut")` and call
+	# `SpikeBuilder(t).BuildAll()` to materialise the 2-company spike
+	# fixture (HQ, supplier, Outpost, rail, depot, station, train).
+	# Source lives in testing/spike_gs/. info.nut + main.nut are GS
+	# package boilerplate for standalone load (warworks_spike_gs.tar)
+	# and not copied here — the scenario IS the GS in this runner.
+	if grep -q '@requires-spike-builder' "$scenario_file" 2>/dev/null; then
+		local spike_src="$REPO/testing/spike_gs"
+		if [ -d "$spike_src" ]; then
+			for f in "$spike_src"/*.nut; do
+				[ -e "$f" ] || continue
+				base="$(basename "$f")"
+				# Skip info.nut + main.nut — they belong to the standalone
+				# SpikeGS package, not the scripted-test runner. Only the
+				# reusable builder library copies in.
+				case "$base" in
+					info.nut|main.nut) continue ;;
+				esac
+				cp "$f" "$gsdir/$base"
+			done
+		else
+			echo "WARN: $name needs spike-builder but $spike_src missing" >&2
+		fi
+	fi
+
 	# Minimal deterministic config. Working dir is an openttd search
 	# path, so ./game/scripted-test/ is discovered (same trick the
 	# upstream regression suite uses with ./ai/).
@@ -235,8 +281,8 @@ run_one() {
 		[game_creation]
 		town_name = english
 		landscape = temperate
-		map_x = $MAP
-		map_y = $MAP
+		map_x = $map
+		map_y = $map
 		# Stage 2.0C: cfg generation_seed is silently ignored
 		# (SettingFlag::NotInConfig, PR#11927). Seed pinning is done
 		# via the -G CLI flag in the launch line below; this entry is
@@ -246,7 +292,7 @@ run_one() {
 		# so corner anchors are reliably buildable. Leave the engine
 		# water rim alone (the previous water_borders=0 attempt
 		# regressed s1.6_hq_multicompany).
-		generation_seed = $SEED
+		generation_seed = $seed
 		tgen_smoothness = 0
 		variety = 0
 
@@ -272,7 +318,7 @@ run_one() {
 	#  -Q  quit when done rather than dropping to a GUI
 	(
 		cd "$rundir" || exit 97
-		"$BIN" -x -c openttd.cfg -g -G "$SEED" -snull -mnull \
+		"$BIN" -x -c openttd.cfg -g -G "$seed" -snull -mnull \
 			-vnull:ticks="$TICKS" -d script=4 -Q
 	) >"$log" 2>&1 &
 	local pid=$!
