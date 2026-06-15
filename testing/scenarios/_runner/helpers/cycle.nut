@@ -51,6 +51,9 @@ function RunMonthCycle(gs, in_grace) {
     if (gs.boundary_signs_owner       == null) gs.boundary_signs_owner       = {};
     if (gs.pending_removal            == null) gs.pending_removal            = {};
     if (gs.prev_marked_for_demolition == null) gs.prev_marked_for_demolition = {};
+    // Stage 2.2 Phase 3 — audit dict; tests that inspect outpost_audit
+    // after the cycle assume it is at least an empty dict.
+    if (gs.outpost_audit              == null) gs.outpost_audit              = {};
 
     // Step 1: gather Outposts + per-Outpost state machine.
     local outposts = gs.GatherOutposts(in_grace);
@@ -83,8 +86,17 @@ function RunMonthCycle(gs, in_grace) {
         if (GSCompany.ResolveCompanyID(own) == GSCompany.COMPANY_INVALID) continue;
         active_owners[own] <- true;
     }
+    // Stage 2.2 Phase 3 — snapshot pre-M2 OutpostOwner for capture
+    // detection. Mirrors lifecycle.nut::ProcessMonthEnd.
+    local pre_tx_owner = gs.SnapshotOutpostOwners(outposts);
+
     gs.ownership_matrix = gs.ApplyM2Transitions(per_tile, gs.ownership_matrix,
                                                 active_owners);
+
+    // Stage 2.2 Phase 3 — capture detection runs in the same place
+    // ProcessMonthEnd has it. Tests inspecting outpost_audit after
+    // RunMonthCycle see the updated capture_count + last_capture_tick.
+    gs.DetectAndRecordCaptures(outposts, pre_tx_owner);
 
     // Step 6: boundary markers from per-tile owner.
     local boundary_owners = gs.ComputeBoundaryByOwner(gs.ownership_matrix);

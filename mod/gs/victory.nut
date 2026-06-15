@@ -220,66 +220,173 @@ function MainGS::UpdateTerritoryGoal(shares, tgt_pct) {
     }
 }
 
-// Reads ownership_matrix (the master, persisted) to derive the human
-// company's claimed-tile share. Stage 2 multi-company variant loops
-// over distinct owners and produces one share row per company.
+// Reads ownership_matrix (the master, persisted) to derive each
+// company's claimed-tile share. Stage 2.2 Phase 6 — per-company:
+// every distinct owner in the matrix contributes one share row, and
+// the win check fires for whichever company crosses
+// Config.victory_tile_ratio first. Tiebreak (multiple companies cross
+// the threshold in the same monthly tick) = highest tile count, then
+// lowest company id. The per-company goal lines are still rendered
+// via UpdateTerritoryGoal; the global goal shows the current leader.
 function MainGS::CheckVictory() {
     local map_x = GSMap.GetMapSizeX();
     local map_y = GSMap.GetMapSizeY();
     local buildable = (map_x - 2) * (map_y - 2);
     if (buildable <= 0) return;
 
-    local claimed = 0;
+    // Count tiles per distinct owner. Neutral (-1) is absent from the
+    // matrix and contributes nothing.
+    local per_owner = {};
     if (this.ownership_matrix != null) {
         foreach (t, owner in this.ownership_matrix) {
-            if (owner == this.human_company) claimed++;
+            if (owner == -1) continue;
+            if (!(owner in per_owner)) per_owner[owner] <- 0;
+            per_owner[owner] += 1;
         }
     }
-    local ratio   = claimed.tofloat() / buildable.tofloat();
+
     local target  = Config.victory_tile_ratio;
-    local pct     = (ratio * 100.0).tointeger();
     local tgt_pct = (target * 100.0).tointeger();
 
-    // Per-company territory shares. Single-company today; Stage 2.x
-    // will iterate distinct owners in ownership_matrix and append a
-    // row per company.
-    local shares = [
-        { company = this.human_company, pct = pct },
-    ];
+    // Build the share rows. Include any active human/AI company even
+    // if it owns zero tiles so its 0% goal-window row is present.
+    local seen = {};
+    foreach (cid, _ in per_owner) seen[cid] <- true;
+    if (this.company_founding != null) {
+        foreach (cid, _ in this.company_founding) {
+            if (GSCompany.ResolveCompanyID(cid) == GSCompany.COMPANY_INVALID) continue;
+            if (!(cid in seen)) seen[cid] <- true;
+        }
+    }
+    local shares = [];
+    foreach (cid, _ in seen) {
+        local tiles = (cid in per_owner) ? per_owner[cid] : 0;
+        local ratio = tiles.tofloat() / buildable.tofloat();
+        local pct   = (ratio * 100.0).tointeger();
+        shares.append({ company = cid, pct = pct, tiles = tiles });
+    }
     this.UpdateTerritoryGoal(shares, tgt_pct);
 
     GSLog.Info("");
-    GSLog.Info("[victory] Map coverage check:");
+    GSLog.Info("[victory] Map coverage check (multi-company):");
     GSLog.Info("  - Buildable map tiles (excluding void border): " + buildable);
-    GSLog.Info("  - Claimed by stocked Outposts this month:      " + claimed);
-    GSLog.Info("  - Coverage: " + pct + "% (target for win: " + tgt_pct + "%)");
+    foreach (row in shares) {
+        GSLog.Info("  - Company " + row.company + ": " + row.tiles +
+                   " tiles (" + row.pct + "%)");
+    }
+    GSLog.Info("  - Win threshold: " + tgt_pct + "%");
 
     if (this.victory_achieved) {
         GSLog.Info("  - Status: VICTORY already achieved earlier. Game continues.");
         return;
     }
-    if (ratio < target) {
-        local needed = (target * buildable).tointeger() - claimed;
+
+    // Pick the leader: highest tile count, lowest company id on tie.
+    // Among the leaders, the win triggers iff their ratio >= target.
+    local winner_cid   = -1;
+    local winner_tiles = -1;
+    foreach (row in shares) {
+        if (row.tiles > winner_tiles ||
+            (row.tiles == winner_tiles && row.company < winner_cid)) {
+            winner_cid   = row.company;
+            winner_tiles = row.tiles;
+        }
+    }
+    if (winner_cid == -1) return;
+
+    local winner_ratio = winner_tiles.tofloat() / buildable.tofloat();
+    if (winner_ratio < target) {
+        local needed = (target * buildable).tointeger() - winner_tiles;
         if (needed > 0) {
-            GSLog.Info("  - Status: Not yet. Need " + needed +
-                       " more tile(s) of claimed territory to win.");
+            GSLog.Info("  - Status: Not yet. Leader is company " + winner_cid +
+                       "; needs " + needed + " more tile(s) to win.");
         }
         return;
     }
 
+    local winner_pct = (winner_ratio * 100.0).tointeger();
     this.victory_achieved = true;
     GSLog.Info("");
     GSLog.Info("************************************************************");
-    GSLog.Info("                STAGE 1 VICTORY ACHIEVED");
+    GSLog.Info("                STAGE 2 VICTORY — TILE RATIO");
     GSLog.Info("************************************************************");
-    GSLog.Info("  Tiles claimed: " + claimed + " of " + buildable +
-               " (" + pct + "%)");
+    GSLog.Info("  Winner: company " + winner_cid);
+    GSLog.Info("  Tiles claimed: " + winner_tiles + " of " + buildable +
+               " (" + winner_pct + "%)");
     GSLog.Info("  Target:        " + tgt_pct + "%");
     GSLog.Info("  Game continues; this flag will not fire again.");
     GSLog.Info("************************************************************");
-    // Stage 1.10 — orchestrator fires a victory pop-up for the
-    // winner AND loss popups for any other live companies (Stage 2.x
-    // multi-company path; Stage 1 single-player has no opponents so
-    // only the winner sees a popup).
-    this.AnnounceTileRatioVictory(this.human_company, pct);
+    this.AnnounceTileRatioVictory(winner_cid, winner_pct);
+}
+
+// Stage 2.2 Phase 7 — match-end / time-limit fallback. At
+// `founding_date + Config.match_months` (per concept §1.10 L5 / §11),
+// end the match and award victory to the company with the largest
+// territory at that moment. Tiebreak rule mirrors CheckVictory:
+// highest tiles, then lowest company id. Single-shot — guarded by
+// victory_achieved so the announcement does not repeat after
+// AnnounceTimeLimit / AnnounceTileRatioVictory has already fired.
+//
+// Founding date used here is `this.founding_date` — the FIRST company
+// the GS registered (Stage 1 single-company anchor). Multi-company
+// games conventionally have all companies founded at the same start
+// tick, so this matches the player's mental "30-month match clock"
+// regardless of how many companies joined.
+function MainGS::CheckTimeLimit() {
+    if (this.victory_achieved) return;
+    if (this.founding_date == -1) return;
+    local map_x = GSMap.GetMapSizeX();
+    local map_y = GSMap.GetMapSizeY();
+    local buildable = (map_x - 2) * (map_y - 2);
+    if (buildable <= 0) return;
+
+    local end_date = this.DateAddMonths(this.founding_date, Config.match_months);
+    local now = GSDate.GetCurrentDate();
+    if (now < end_date) return;
+
+    // Tally tiles per owner, same path as CheckVictory.
+    local per_owner = {};
+    if (this.ownership_matrix != null) {
+        foreach (t, owner in this.ownership_matrix) {
+            if (owner == -1) continue;
+            if (!(owner in per_owner)) per_owner[owner] <- 0;
+            per_owner[owner] += 1;
+        }
+    }
+    // Seed every live company so a 0-tile leader is still picked over
+    // a totally-empty matrix (winner is "least-bad survivor" rather
+    // than "no winner at all").
+    if (this.company_founding != null) {
+        foreach (cid, _ in this.company_founding) {
+            if (GSCompany.ResolveCompanyID(cid) == GSCompany.COMPANY_INVALID) continue;
+            if (!(cid in per_owner)) per_owner[cid] <- 0;
+        }
+    }
+    if (per_owner.len() == 0) return;
+
+    local winner_cid   = -1;
+    local winner_tiles = -1;
+    foreach (cid, tiles in per_owner) {
+        if (tiles > winner_tiles ||
+            (tiles == winner_tiles && cid < winner_cid)) {
+            winner_cid   = cid;
+            winner_tiles = tiles;
+        }
+    }
+    if (winner_cid == -1) return;
+
+    this.victory_achieved = true;
+    local pct = (winner_tiles.tofloat() / buildable.tofloat() * 100.0).tointeger();
+    GSLog.Info("");
+    GSLog.Info("************************************************************");
+    GSLog.Info("                STAGE 2 MATCH END — TIME LIMIT");
+    GSLog.Info("************************************************************");
+    GSLog.Info("  Founding date:  " + _FormatDate(this.founding_date));
+    GSLog.Info("  End date:       " + _FormatDate(end_date) +
+               " (founding + " + Config.match_months + " months)");
+    GSLog.Info("  Current date:   " + _FormatDate(now));
+    GSLog.Info("  Winner: company " + winner_cid + " with " + winner_tiles +
+               " tiles (" + pct + "%)");
+    GSLog.Info("************************************************************");
+    this.AnnounceTimeLimit(winner_cid);
 }

@@ -254,8 +254,17 @@ function MainGS::ProcessMonthEnd() {
         if (GSCompany.ResolveCompanyID(own) == GSCompany.COMPANY_INVALID) continue;
         active_owners[own] <- true;
     }
+    // Stage 2.2 Phase 3 — snapshot pre-M2 OutpostOwner per Outpost so
+    // capture detection can see X → Y flips after the transition pass.
+    local pre_tx_owner = this.SnapshotOutpostOwners(outposts);
+
     this.ownership_matrix = this.ApplyM2Transitions(per_tile, this.ownership_matrix,
                                                     active_owners);
+
+    // Stage 2.2 Phase 3 — capture detection. Wraps the per-Outpost loop
+    // so the test harness (_runner/helpers/cycle.nut::RunMonthCycle)
+    // can drive the same code without duplicating it.
+    this.DetectAndRecordCaptures(outposts, pre_tx_owner);
 
     // Border markers — placed only when a tile abuts neutral OR
     // foreign territory (per backlog #89). Interior tiles (all 4
@@ -282,6 +291,10 @@ function MainGS::ProcessMonthEnd() {
 
     // Victory check reads ownership_matrix (the master).
     this.CheckVictory();
+    // Stage 2.2 Phase 7 — match-end / time-limit fallback. Fires only
+    // if CheckVictory above did NOT already award victory (guarded
+    // inside CheckTimeLimit via this.victory_achieved).
+    this.CheckTimeLimit();
 
     // ScanAndDemolish removed 2026-06-13 per user directive: player
     // infrastructure in neutral territory must NOT be cleared. The
@@ -314,6 +327,7 @@ function MainGS::Save() {
         outpost_label_number           = {},
         outpost_label_owner            = {},
         outpost_label_signs            = {},
+        outpost_audit                  = {},
         global_label_counter           = this.global_label_counter,
         outpost_warned                 = {},
         boundary_signs                 = {},
@@ -368,6 +382,17 @@ function MainGS::Save() {
     if (this.outpost_label_signs != null) {
         foreach (id, sign in this.outpost_label_signs) {
             out.outpost_label_signs[id.tostring()] <- sign;
+        }
+    }
+    // Stage 2.2 Phase 3 — audit rows. Nested {founder,
+    // last_capture_tick, capture_count} per industry id.
+    if (this.outpost_audit != null) {
+        foreach (id, row in this.outpost_audit) {
+            out.outpost_audit[id.tostring()] <- {
+                founder           = row.founder,
+                last_capture_tick = row.last_capture_tick,
+                capture_count     = row.capture_count,
+            };
         }
     }
     // company_label_counter removed 2026-06-13 — single global counter
@@ -530,6 +555,7 @@ function MainGS::Load(version, data) {
     this.outpost_label_number           = {};
     this.outpost_label_owner            = {};
     this.outpost_label_signs            = {};
+    this.outpost_audit                  = {};
     this.global_label_counter           = 1;
     this.outpost_warned                 = {};
     this.boundary_signs                 = {};
@@ -658,6 +684,22 @@ function MainGS::Load(version, data) {
     if ("outpost_label_signs" in data && typeof data.outpost_label_signs == "table") {
         foreach (k, v in data.outpost_label_signs) {
             this.outpost_label_signs[k.tointeger()] <- v;
+        }
+    }
+    // Stage 2.2 Phase 3 — audit rows. Saves predating this field load
+    // with an empty dict; the first SyncLabels pass after load re-seeds
+    // each Outpost's founder via the same first-sight branch that
+    // covers save-loaded Outposts under pre-2.2 behaviour. Existing
+    // capture history for those Outposts is lost (acceptable — Stage
+    // 2.0/2.1 saves predate the audit concept).
+    if ("outpost_audit" in data && typeof data.outpost_audit == "table") {
+        foreach (k, row in data.outpost_audit) {
+            local entry = {
+                founder           = ("founder"           in row) ? row.founder           : -1,
+                last_capture_tick = ("last_capture_tick" in row) ? row.last_capture_tick : -1,
+                capture_count     = ("capture_count"     in row) ? row.capture_count     : 0,
+            };
+            this.outpost_audit[k.tointeger()] <- entry;
         }
     }
     if ("global_label_counter" in data) {

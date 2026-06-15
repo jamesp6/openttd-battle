@@ -270,6 +270,37 @@ function MainGS::HandleIndustryOpen(industry_id) {
                    " stands (no GS true-up).");
     }
 
+    // Stage 2.2 Phase 3 — seed the per-Outpost audit row at first
+    // sight. Founder = the company that funded the Outpost (owner at
+    // event time). EnsureAudit no-ops if already recorded.
+    this.EnsureAudit(industry_id, owner);
+
+    // Stage 2.2 Phase 5 — foreign-Outpost fine (concept §S2-7). If the
+    // territory at the Outpost's footprint centre is owned by a
+    // DIFFERENT company at the moment of placement, charge the founder
+    // an additional 1× engine fund cost as the §S2-7 penalty and fire
+    // a one-shot news item. Neutral / un-claimed ground does NOT
+    // trigger the fine. The captured Outpost itself stands; the
+    // territory-owner stays whoever owns the tile (M2 transitions in
+    // ProcessMonthEnd decide whether the new Outpost's claim later
+    // flips the tile).
+    {
+        local centre_tile = this.OutpostClaimCentre(industry_id);
+        local fine = this.ForeignOutpostFineAmount(centre_tile, owner, engine_cost);
+        if (fine > 0) {
+            local terr_owner = this.ownership_matrix[centre_tile];
+            GSCompany.ChangeBankBalance(owner, -fine,
+                GSCompany.EXPENSES_CONSTRUCTION, tile);
+            GSLog.Info("        Foreign-territory fine: tile owned by " +
+                       "company " + terr_owner + " — \xC2\xA3" + fine +
+                       " charged to founder (company " + owner + ").");
+            GSNews.Create(GSNews.NT_GENERAL,
+                "Outpost founded on enemy ground — penalty \xC2\xA3" + fine +
+                " charged.",
+                owner, GSNews.NR_TILE, tile);
+        }
+    }
+
     this.EnsureNoClosure(industry_id);
     /* Stage 1.8 (2026-05-30): compound-fence ring around the
      * 3×3 was tried + reverted per playtest. The chain-link

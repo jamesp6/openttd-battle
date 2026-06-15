@@ -195,6 +195,104 @@ function MainGS::GatherOutposts(in_grace) {
     return { list = list, seen = seen };
 }
 
+// Stage 2.2 Phase 3 — record the audit row for an Outpost on first
+// sight. Founder is the company id passed in (typically the result of
+// OutpostOwner at the moment the GS first sees the industry). Re-calls
+// for an already-tracked Outpost are no-ops (founder never re-mints).
+// Callers: HandleIndustryOpen (event path, primary) and SyncLabels'
+// first-sight branch (fallback for save-loaded Outposts whose open-
+// event was delivered before the GS started draining the queue).
+function MainGS::EnsureAudit(industry_id, founder) {
+    if (this.outpost_audit == null) this.outpost_audit = {};
+    if (industry_id in this.outpost_audit) return;
+    if (founder == -1) return;   // can't attribute; try again next pass
+    this.outpost_audit[industry_id] <- {
+        founder           = founder,
+        last_capture_tick = -1,
+        capture_count     = 0,
+    };
+    if (Config.verbose_logging) {
+        GSLog.Info("[audit] Outpost #" + industry_id + " founded by company " +
+                   founder + " — audit row created.");
+    }
+}
+
+// Stage 2.2 Phase 3 — record an X → Y ownership flip. Both X and Y
+// must be non-neutral and distinct (caller already filters). Bumps
+// capture_count and stamps last_capture_tick with the current game
+// date. Idempotent if called twice on the same flip within one tick
+// (capture_count is the only mutation).
+function MainGS::RecordCapture(industry_id, prev_owner, new_owner) {
+    if (this.outpost_audit == null) this.outpost_audit = {};
+    if (!(industry_id in this.outpost_audit)) {
+        // No founder recorded yet → seed with the PREVIOUS owner. That
+        // gives the most useful semantic (founder = "the first non-
+        // neutral owner we ever saw"), even if EnsureAudit was missed
+        // for some reason at first sight.
+        this.outpost_audit[industry_id] <- {
+            founder           = prev_owner,
+            last_capture_tick = -1,
+            capture_count     = 0,
+        };
+    }
+    local row = this.outpost_audit[industry_id];
+    row.capture_count     += 1;
+    row.last_capture_tick  = GSDate.GetCurrentDate();
+    if (Config.verbose_logging) {
+        GSLog.Info("[audit] Outpost #" + industry_id + " captured: company " +
+                   prev_owner + " -> " + new_owner +
+                   " (capture_count=" + row.capture_count +
+                   ", tick=" + row.last_capture_tick + ").");
+    }
+}
+
+// Stage 2.2 Phase 3 — Driver for the per-Outpost capture-detection
+// loop that runs right after ApplyM2Transitions. Extracted from the
+// inline ProcessMonthEnd block so test scenarios that drive the
+// monthly pipeline via _runner/helpers/cycle.nut::RunMonthCycle can
+// re-use the same code path without copy-pasting it.
+//
+// `pre_tx_owner[iid]` must be a snapshot of OutpostOwner(iid) taken
+// BEFORE this month's ApplyM2Transitions write to ownership_matrix.
+// `outposts.list` is the GatherOutposts product. Mutates outpost_audit
+// in place via RecordCapture; returns nothing.
+function MainGS::DetectAndRecordCaptures(outposts, pre_tx_owner) {
+    if (pre_tx_owner == null) return;
+    foreach (op in outposts.list) {
+        local prev = (op.id in pre_tx_owner) ? pre_tx_owner[op.id] : -1;
+        local post = this.OutpostOwner(op.id);
+        if (prev == -1 || post == -1) continue;
+        if (prev == post) continue;
+        this.RecordCapture(op.id, prev, post);
+    }
+}
+
+// Helper for callers that drive a monthly cycle manually (tests +
+// future overlay paths). Snapshot OutpostOwner per Outpost BEFORE
+// ApplyM2Transitions runs. Returns a dict keyed by industry id.
+function MainGS::SnapshotOutpostOwners(outposts) {
+    local snap = {};
+    foreach (op in outposts.list) {
+        snap[op.id] <- this.OutpostOwner(op.id);
+    }
+    return snap;
+}
+
+// Stage 2.2 Phase 5 — pure helper, used by HandleIndustryOpen to
+// decide whether the §S2-7 foreign-territory penalty applies.
+// Returns the fine to charge (the engine fund cost) when the territory
+// at `centre_tile` is owned by a company OTHER than `founder`, else 0.
+// Neutral ground (tile absent from ownership_matrix) is NOT foreign;
+// it returns 0 (Outposts placed on un-claimed ground pay no penalty).
+function MainGS::ForeignOutpostFineAmount(centre_tile, founder, engine_cost) {
+    if (this.ownership_matrix == null) return 0;
+    if (!(centre_tile in this.ownership_matrix)) return 0;
+    local owner = this.ownership_matrix[centre_tile];
+    if (owner == -1) return 0;
+    if (owner == founder) return 0;
+    return engine_cost;
+}
+
 // Stage 2.0 helper — claim_centre tile for an Outpost from its anchor
 // (NW corner). Mirrors the arithmetic GatherOutposts already does so
 // callers outside GatherOutposts (FindNearestEligibleEnemy, OutpostOwner
@@ -518,18 +616,34 @@ function MainGS::SyncLabels(outposts) {
             // Called here (before the GSCompanyMode block below) so it
             // runs in deity scope as SetControlFlags requires.
             this.EnsureNoClosure(op.id);
+            // Stage 2.2 Phase 3 — fallback audit-row seeding for the
+            // save-load path. The event handler is the primary writer;
+            // this catches Outposts the GS missed the open-event for.
+            // Owner here is the current OutpostOwner; for the save-
+            // load case that's the right founder approximation (we
+            // have no record of who actually funded it pre-2.2).
+            this.EnsureAudit(op.id, owner);
         }
         // Always refresh owner record (may have changed via M2).
         this.outpost_label_owner[op.id] <- owner;
 
-        // Re-derive the displayed label "Colour-N" from the OWNER's
-        // CURRENT primary livery colour every pass, so changing your
-        // company colour live-updates every Outpost label.
-        // GSCompany.GetPrimaryLiveryColour reads the company set by
-        // GSCompanyMode, not an explicit ID — so wrap the query.
+        // Stage 2.2 Phase 4 (Option A — bare founder label) — colour
+        // reflects the FOUNDER's primary livery, not the current owner.
+        // When Red captures Blue's "Blue-3" Outpost the sign text stays
+        // "Blue-3" forever; current ownership is read from the territory
+        // map instead. The founder is stored in outpost_audit (Phase 3).
+        // Fallback: legacy outposts whose audit row was never written
+        // (e.g. saves predating 2.2) use the current owner as before so
+        // labels never go blank.
+        local label_co = owner;
+        if (this.outpost_audit != null &&
+            op.id in this.outpost_audit) {
+            local fnd = this.outpost_audit[op.id].founder;
+            if (fnd != -1) label_co = fnd;
+        }
         local colour_id;
         {
-            local cm = GSCompanyMode(owner);
+            local cm = GSCompanyMode(label_co);
             colour_id = GSCompany.GetPrimaryLiveryColour(
                             GSCompany.LS_DEFAULT);
         }

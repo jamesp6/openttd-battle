@@ -341,6 +341,24 @@ class MainGS extends GSController {
     outpost_label_owner            = null;
     global_label_counter           = null;
 
+    // Stage 2.2 Phase 3 — per-Outpost audit row. Recorded on first
+    // sight (industry-open event OR first SyncLabels pass for save-
+    // loaded Outposts the GS missed the event for) and updated each
+    // month when ProcessMonthEnd detects an X → Y ownership flip.
+    //   outpost_audit[iid] = {
+    //       founder           : company_id at first sight; immutable.
+    //       last_capture_tick : GSDate day-of-game at the last
+    //                           non-neutral X → Y transition; -1 until
+    //                           the first capture.
+    //       capture_count     : integer number of non-neutral X → Y
+    //                           transitions seen; 0 until first capture.
+    //   }
+    // Founder is the source of truth for the displayed "<Colour>-<N>"
+    // label (Phase 4 — bare-founder Option A: label colour reflects
+    // founder's livery, never the current owner). Used by S2-7 fine
+    // attribution too (Phase 5 charges the founder).
+    outpost_audit                  = null;
+
     // Warning-state machine per Outpost:
     //   1 = "out of supplies" first-news sent
     //   2 = "infrastructure being demolished" second-news sent
