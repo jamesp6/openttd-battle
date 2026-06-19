@@ -24,9 +24,25 @@ $Global:WarworksOpenTTDExe    = "C:\Program Files\OpenTTD\openttd.exe"
 $ErrorActionPreference = "Stop"
 
 function Assert-WarworksShareReachable {
-    if (-not (Test-Path $Global:WarworksShareCodeRoot)) {
-        Write-Error "Cannot reach the Unraid share: $Global:WarworksShareCodeRoot`nIs the network up / SMB mapped?"
+    $root = $Global:WarworksShareCodeRoot
+
+    if (Test-Path -LiteralPath $root -ErrorAction SilentlyContinue) { return }
+
+    # 2026-06-19: Explorer can be authenticated to the share while a
+    # fresh PowerShell session is NOT (UNC auth is per-session).
+    # Try once to attach via `net use` using cached credentials, then
+    # retry Test-Path. Keep the recovery surface tiny — no extra
+    # diagnostics that themselves can throw.
+    Write-Host "Share probe failed for $root; trying 'net use' ..."
+    & cmd.exe /c "net use \\192.168.178.101\documents" 2>&1 | Out-Host
+    Start-Sleep -Milliseconds 500
+
+    if (Test-Path -LiteralPath $root -ErrorAction SilentlyContinue) {
+        Write-Host "Share reachable after net use."
+        return
     }
+
+    Write-Error "Cannot reach the Unraid share: $root`nOpen \\192.168.178.101\documents in File Explorer (enter creds if prompted) then re-run this .bat."
 }
 
 # Remove every Warworks-adjacent artefact from the OpenTTD user dir

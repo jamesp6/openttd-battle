@@ -62,7 +62,10 @@ Config <- {
     // £1M up front" approach: now the player has to place their HQ
     // CORRECTLY to unlock the real budget. Idempotent via
     // hq_reward_paid flag.
-    hq_placement_reward = 500000,
+    // Stage 2.2B (backlog #120, 2026-06-15) — bumped 500_000 → 600_000
+    // to compensate for the engine fund cost the player now sees on the
+    // Outpost dialog (see #90). Mirrors V1.12 polish bundle.
+    hq_placement_reward = 600000,
 
     // RETIRED (Stage 1.10 L6) — kept defined at 0 so old save data
     // that still references `bonus_pending` does not blow up. The
@@ -110,6 +113,22 @@ Config <- {
     // at match start (concept §11 "HQ in their corner" — the corner is
     // the anchor).
     resource_radius       = 40,   // Chebyshev tiles from the corner (40-tile square)
+
+    // Stage 2.2B (backlog #121, 2026-06-16, ported from V1.12) — run
+    // DryTheMap at game start: for each of the four corner zones
+    // (each 2 * resource_radius half-side around the CornerAnchor),
+    // raise every water tile so coastline / lakes don't block raw-
+    // resource placement. Player wallet snapshotted + restored.
+    // Set to false to skip (e.g. for water-heavy thematic maps).
+    dry_map_terraform     = true,
+    // V1.13 §3 (Stage 2.2B, 2026-06-18): side length (tiles) of each
+    // per-corner terraform box. Box is anchored at the literal map
+    // corner and extends `dry_map_side` tiles inward along each
+    // axis. Default 5 → four 5×5 patches at NW/NE/SW/SE, just
+    // enough for a 2×2 HQ + 3×3 Outpost per corner. V1.12's larger
+    // 80/40-half-side approach over-terraformed and defaced
+    // coastlines / shipping lanes.
+    dry_map_side          = 5,
     // (Retired in Stage 1.7.) The Munitions Works / Barracks cost is
     // now solely whatever the engine charges via the NewGRF
     // fund_cost_multiplier (~£500,976 at game start). The GS no longer
@@ -161,6 +180,38 @@ Config <- {
     outpost_build_cost_production = 500000,
 
     // ---------------------------------------------------------------
+    // ---------------------------------------------------------------
+    // Stage 2.2B (backlog #134, 2026-06-17) — central register for
+    // GS-side Money literals.
+    //
+    // POLICY: every literal Money value the GS charges, refunds, or
+    // pre-credits MUST live here in base units. The engine applies
+    // CurrencySpec.rate at display time so a single base value
+    // renders correctly across GBP / USD / EUR / JPY. Any cost
+    // available from the engine (industry build, vehicle build,
+    // station tile, etc.) should be read live via the matching GS
+    // API (GSIndustryType.GetConstructionCost etc.) so it tracks
+    // inflation; only true magic numbers (refund approximations,
+    // pre-credit headroom) live here.
+    // ---------------------------------------------------------------
+
+    // HQ-relocation refund approximation. Used by
+    // mod/gs/hq.nut::_RefundEngineHQFee when a player is still
+    // fixing their initial HQ placement (reward not yet paid). The
+    // engine HQ build cost is _price[PR_BUILD_COMPANY_HQ] *
+    // build_object_size (=4 for the 2x2 HQ) but no GS API exposes
+    // the live value; this approximation lands close enough at
+    // game start. If a future engine API exposes the real price,
+    // wire it in there.
+    hq_relocation_refund_approx = 8000,
+
+    // DryTheMap pre-credit headroom. Wrapped between balance
+    // snapshot + restore so the puppet company's wallet is unaffected
+    // — only matters that it's >> any plausible map-wide terraform
+    // bill. 1 billion base units covers worst-case 256×256 / 8-pass
+    // raise on a heavily-watered map.
+    dry_map_credit_buffer       = 1000000000,
+
     // Terraform rate-limit (Stage 1.3 Phase 3)
     // ---------------------------------------------------------------
     //

@@ -107,8 +107,14 @@ function _StripLeadingSCC(s) {
 //   - These are TEXT colours, not exact RGB matches of the company
 //     livery. They're "close enough that the player can tell whose
 //     border it is by glance".
-// Codepoints U+E042..U+E051 (SCC_BLUE through SCC_DKBLUE in
+// Codepoints U+E042..U+E052 (SCC_BLUE..SCC_DKBLUE then SCC_BLACK in
 // `src/table/control_codes.h`), UTF-8-encoded. Each is three bytes.
+// Stage 2.2B (2026-06-16 playtest fix): SCC_BLACK was previously
+// set to "\xEE\x81\x81" = U+E041, which is actually SCC_SWITCH_CASE
+// in OpenTTD's control_codes.h — that code consumes following bytes
+// as case operands and corrupted everything after the colour-reset
+// in goal text + sign labels. SCC_BLACK is U+E052, UTF-8 "\xEE\x81\x92".
+// V1.12 had the same wrong value; this is a fork-local correction.
 SCC_BLUE     <- "\xEE\x81\x82";
 SCC_SILVER   <- "\xEE\x81\x83";
 SCC_GOLD     <- "\xEE\x81\x84";
@@ -125,6 +131,7 @@ SCC_WHITE    <- "\xEE\x81\x8E";
 SCC_LTBLUE   <- "\xEE\x81\x8F";
 SCC_GRAY     <- "\xEE\x81\x90";
 SCC_DKBLUE   <- "\xEE\x81\x91";
+SCC_BLACK    <- "\xEE\x81\x92";   // U+E052 — true SCC_BLACK (V2.2B fix)
 
 // Map OpenTTD company colour (0..15) → closest text-colour SCC.
 function _ColourSCC(colour_id) {
@@ -185,6 +192,12 @@ class MainGS extends GSController {
     // Stage 1.5 Phase 5: one-shot corner starter setup guard.
     postgen_done     = false;
 
+    // Stage 2.2B (backlog #121, 2026-06-16) — one-shot guard for
+    // DryTheMap (Config.dry_map_terraform). Persisted via Save/Load
+    // so old saves predating this field re-terraform on first
+    // reload (Load default false).
+    map_dried        = false;
+
     // Per-company facility counts ("<company>:M" / ":B") — the first
     // Munitions Works / Barracks a company funds is free; the rest cost £500k.
     facility_count   = null;
@@ -193,6 +206,13 @@ class MainGS extends GSController {
     // [LEGACY] Single-company goal id; retained for save back-compat.
     // Stage 1.7 (#75) replaces it with the per-company table below.
     territory_goal   = -1;
+
+    // Stage 2.2B (backlog #114/#115, 2026-06-15) — one-shot flag for
+    // SeedTerritoryGoalOnce. Flips true once the day-1 placeholder
+    // entry has been emitted; UpdateTerritoryGoal is idempotent so a
+    // post-grace re-call only updates text in place. Persisted (Save
+    // / Load) so a reload mid-game does not re-seed.
+    territory_goal_seeded          = false;
 
     // Stage 1.7 (#75): per-company territory-% Goals window rows.
     //   company_id -> GSGoal id. One row per company so the readout
@@ -461,7 +481,15 @@ class MainGS extends GSController {
     news_suppression_configured    = false;
     // Stage 1.10 — global goal id (win-threshold readout visible to
     // every company). Per-company goals stay in `territory_goals`.
+    // Stage 2.2B (2026-06-16) — split into:
+    //   global_goal       : header row "Sudden-death victory at N%..."
+    //   global_standings  : cid -> goal_id; one row per company so
+    //                       each gets its own coloured line (engine
+    //                       renders one DrawString per goal → vertical
+    //                       list of correctly-coloured names without
+    //                       fragile \n embedding).
     global_goal                    = -1;
+    global_standings               = null;
     // Stage 1.10 (revised 2026-06-01) — one-shot HQ-placement reward
     // and per-company Outpost counter for the "first N free" rule.
     //   hq_reward_paid   : company_id -> true once Config.hq_placement_
@@ -473,6 +501,13 @@ class MainGS extends GSController {
     //                      cost in HandleIndustryOpen.
     hq_reward_paid                 = null;
     outpost_count                  = null;
+    // V1.13 §4 port (Stage 2.2B, 2026-06-18) — total free-quota
+    // refunds CREDITED per company. ReconcileOutpostRefunds keeps
+    // it in step with outpost_count so a burst of Fund clicks
+    // doesn't skip a refund. Persisted; Load() back-fills
+    // pre-v14 saves to min(outpost_count[c], free_quota) so the
+    // reconciler doesn't double-pay.
+    outpost_refunded               = null;
 
     /* `compound_fence_type` (Stage 1.8 compound-ring fence) was
      * removed 2026-05-30 along with PlaceCompoundFence — see the
@@ -592,6 +627,7 @@ function MainGS::Start() {
     if (this.gs_funded_industries         == null) this.gs_funded_industries         = {};
     if (this.hq_reward_paid               == null) this.hq_reward_paid               = {};
     if (this.outpost_count                == null) this.outpost_count                = {};
+    if (this.outpost_refunded             == null) this.outpost_refunded             = {};
     if (this.hq_corner_warning_sent       == null) this.hq_corner_warning_sent       = {};
     if (this.pre_hq_industry_warning_sent == null) this.pre_hq_industry_warning_sent = {};
     if (this.pre_hq_raw_warning_sent      == null) this.pre_hq_raw_warning_sent      = {};
@@ -673,6 +709,12 @@ function MainGS::Tick() {
         }
     }
 
+    // Stage 2.2B (backlog #121) — one-shot corner-zone terraform
+    // pass. Idempotent via map_dried; defers until human_company
+    // adopted. Runs BEFORE RunPostGenSetup so EnsureResourceCoverage
+    // sees dry land in the corner zones.
+    this.DryTheMap();
+
     // Stage 1.5 Phase 5: one-shot corner starter setup (runs once both
     // mod cargoes are resolved).
     this.RunPostGenSetup();
@@ -686,11 +728,19 @@ function MainGS::Tick() {
         }
     }
 
+    // Stage 2.2B (backlog #114) — day-1 Goals window visibility.
+    // Idempotent; flips territory_goal_seeded on first successful run.
+    this.SeedTerritoryGoalOnce();
+
     this.MaybeProcessMonth();
     this.MaybeProcessWeek();
     this.PollHQRelocation();   // Stage 1.6 — daily HQ relocation poll
     this.PollWelcomeBriefing();// Stage 1.10 — first-time briefing trigger
     this.MaybeBuildTrainingDummy(); // Stage 2.0 — manual-test dummy spawn
+    // V1.13 §4 port (Stage 2.2B) — daily reconciler safety net for
+    // free-quota refunds. Idempotent; converges even if every
+    // ET_INDUSTRY_OPEN got dropped. Cheap (one GSIndustryList scan).
+    this.ReconcileOutpostRefunds();
 }
 
 // Integer square root (deterministic; avoids float sqrt and any

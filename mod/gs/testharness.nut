@@ -32,7 +32,21 @@ function MainGS::MaybeBuildTrainingDummy() {
     // exist (the catchment registration on Outpost-build relies on
     // the stations already being there). Tests still call
     // SpawnTrainingDummy directly to set up state without a real rig.
-    this.BuildTrainingDummyRig(this.training_dummy_company);
+    local ok = this.BuildTrainingDummyRig(this.training_dummy_company);
+
+    // Stage 2.2B (2026-06-15 playtest fix) — single-attempt policy.
+    // Previously the flag was only set on success, so a failed
+    // build (e.g. depot too short for chosen loco, station refused)
+    // retried every Tick — same inputs → same failure mode → log
+    // spam + half-built junk left on the map. New rule: one attempt
+    // per game, pass OR fail. Operator starts a new test if the
+    // attempt failed.
+    if (!ok) {
+        GSLog.Warning("[dummy] Rig build failed — marking " +
+                      "training_dummy_rig_built = true to suppress " +
+                      "retries. Operator: start a new test.");
+    }
+    this.training_dummy_rig_built = true;
 }
 
 // Stage 2.0 manual-test — find a flat 14x7 region near map center
@@ -229,15 +243,49 @@ function MainGS::BuildTrainingDummyRig(dummy_company) {
     {
         local cm = GSCompanyMode(dummy_company);
         local rt = this._WorkingRailType();
+
+        // Stage 2.2B (2026-06-15 playtest fix) — pick the FIRST stock
+        // loco + wagon. GSEngineList enumeration order is engine_id
+        // ascending; vanilla baseset engines are registered first
+        // (lowest ids) and modded engines (artillery_train etc.) get
+        // higher ids. Collect candidates into sorted lists, pick the
+        // lowest-id buildable engine that satisfies rail + cargo
+        // constraints. Previous foreach over the unsorted list could
+        // latch onto a modded loco (e.g. the artillery_train Gustav)
+        // whose length overflowed the depot, killing the rig.
+        local locos  = [];
+        local wagons = [];
         foreach (e, _ in GSEngineList(GSVehicle.VT_RAIL)) {
             if (!GSEngine.IsBuildable(e)) continue;
-            if (GSEngine.IsWagon(e)) {
-                if (mwagon == -1 && GSEngine.CanRefitCargo(e, this.defense_cargo)
-                                 && GSEngine.CanRunOnRail(e, rt)) mwagon = e;
-            } else if (loco == -1 && GSEngine.HasPowerOnRail(e, rt)) {
-                loco = e;
+            if (GSEngine.IsWagon(e)) wagons.append(e);
+            else                     locos.append(e);
+        }
+        // Insertion sort ascending (engine_id is an integer).
+        for (local i = 1; i < locos.len(); i++) {
+            local j = i;
+            while (j > 0 && locos[j - 1] > locos[j]) {
+                local tmp = locos[j - 1]; locos[j - 1] = locos[j]; locos[j] = tmp;
+                j--;
             }
         }
+        for (local i = 1; i < wagons.len(); i++) {
+            local j = i;
+            while (j > 0 && wagons[j - 1] > wagons[j]) {
+                local tmp = wagons[j - 1]; wagons[j - 1] = wagons[j]; wagons[j] = tmp;
+                j--;
+            }
+        }
+        foreach (e in locos) {
+            if (GSEngine.HasPowerOnRail(e, rt)) { loco = e; break; }
+        }
+        foreach (e in wagons) {
+            if (GSEngine.CanRefitCargo(e, this.defense_cargo)
+                && GSEngine.CanRunOnRail(e, rt)) { mwagon = e; break; }
+        }
+        GSLog.Info("[dummy] Engine pick — scanned " + locos.len() +
+                   " loco(s), " + wagons.len() + " wagon(s); chose " +
+                   "loco=" + loco + " mwagon=" + mwagon +
+                   " (first stock buildable, ascending engine_id).");
         local NE = GSRail.RAILTRACK_NE_SW;
         sS = GSRail.BuildRailStation(stSrc, NE, 1, PLEN, GSStation.STATION_NEW);
         sA = GSRail.BuildRailStation(stA,   NE, 1, PLEN, GSStation.STATION_NEW);

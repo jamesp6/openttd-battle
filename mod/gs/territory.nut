@@ -830,15 +830,38 @@ function MainGS::SyncSigns(outposts, in_grace) {
 // Re-called each tick from Tick() until it succeeds; once it succeeds
 // the result is cached on `boundary_fence_type` and the GS switches
 // the perimeter placer to the object path.
+//
+// Stage 2.2B (2026-06-15, backlog #111): port V1.12 name-match
+// fallback. V1.10/2.x used GSObjectType.ResolveNewGRFID exclusively;
+// that API byteswaps the grfid before lookup
+// (src/script/api/script_objecttype.cpp:55 — `grfid =
+// std::byteswap(GB(grfid, 0, 32))`). Our grfid "JP\01\01" =
+// 0x4A500101 probes 0x0101504A and silently misses in real builds,
+// leaving boundary_fence_type = -1 forever — perimeter markers
+// stayed as GSSign rather than the in-grf `border_flag` object.
+// Mirror FindHQConstructionType: resolve by GSObjectType.GetName ==
+// "Border Flag"; keep ResolveNewGRFID as a fallback for a future
+// engine that fixes the byteswap convention.
 function MainGS::FindBoundaryFenceType() {
+    local types = GSObjectTypeList();
+    foreach (type_id, _ in types) {
+        local name = GSObjectType.GetName(type_id);
+        if (name == "Border Flag") {
+            GSLog.Info("[boundary] Resolved boundary fence object type id " +
+                       type_id + " (name match: 'Border Flag').");
+            return type_id;
+        }
+    }
     local grfid = Config.border_fence_grfid;
     local local_id = Config.border_fence_object_local_id;
     local t = GSObjectType.ResolveNewGRFID(grfid, local_id);
-    if (t < 0 || !GSObjectType.IsValidObjectType(t)) return -1;
-    GSLog.Info("[boundary] Resolved boundary fence object type id " + t +
-               " (GRF id " + grfid +
-               " local object " + local_id + ").");
-    return t;
+    if (t >= 0 && GSObjectType.IsValidObjectType(t)) {
+        GSLog.Info("[boundary] Resolved boundary fence object type id " + t +
+                   " via ResolveNewGRFID fallback (grfid=" + grfid +
+                   ", local=" + local_id + ").");
+        return t;
+    }
+    return -1;
 }
 
 // Stage 1.8 — tiles that already carry player infrastructure must

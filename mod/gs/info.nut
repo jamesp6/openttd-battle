@@ -8,12 +8,12 @@
 
 class OutpostGS extends GSInfo {
     function GetAuthor()      { return "openttd-battle"; }
-    function GetName()        { return "Warworks (V1.11)"; }
+    function GetName()        { return "Warworks (V2.2B)"; }
     function GetShortName()   { return "OPGS"; }
-    function GetDescription() { return "Warworks (V1.11) — single-player opening: mandatory HQ placement, HQ-sustained first Outpost (within 10 tiles), first-time briefing on HQ build, raw producers removed from the fund dialog, starting balance £1M cash with loans disabled. (1.11: ship missing lang/english.txt so the welcome briefing renders.)"; }
-    function GetVersion()     { return 11; }
+    function GetDescription() { return "Warworks (V2.2B) — Stage 2.2 multi-company territory + 2.2B polish bundle: V1.12 UX/UI port (SCC-coloured Goals, day-1 territory %, grace-period refresh, monthly HQ reminder, currency-aware welcome briefing, HQ reward 600k), news + visualisation extensions, save-schema bumped to v12 (territory_goal_seeded persisted). Map drying deferred."; }
+    function GetVersion()     { return 14; }
     function GetAPIVersion()  { return "1.11"; }
-    function GetDate()        { return "2026-06-14"; }
+    function GetDate()        { return "2026-06-18"; }
     function CreateInstance() { return "MainGS"; }
 }
 

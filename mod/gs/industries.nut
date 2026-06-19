@@ -93,13 +93,13 @@ function MainGS::EnableRawIndustryConstruction() {
 
 // Effective Outpost build cost for the active mode. "production" =
 // the configured baseline (£500k by Stage 1.10); anything else
-// (default "testing") is free. 2026-06-14: this is NO LONGER the
-// runtime charge — the NewGRF fund_cost_multiplier drives the engine
-// charge (~£500,976). This helper is retained as a design-value
-// reference (testing scenarios in testing/scenarios/s1.3.nut still
-// assert it) and as the basis for any future demolition-refund
-// logic. Do not re-introduce a ChangeBankBalance call that subtracts
-// this value — it would double-charge.
+// (default "testing") is free. Stage 2.2B (backlog #134, 2026-06-17)
+// reverted cost authority to the ENGINE: NewGRF
+// fund_cost_multiplier = 128 → engine charges exactly 500_000 base
+// units year-0 + inflates over time. This helper is now a design-
+// value reference only — kept for tests / docs that compare against
+// the year-0 figure. HandleIndustryOpen no longer calls it for the
+// actual charge.
 function MainGS::OutpostBuildCost() {
     if (Config.outpost_cost_mode == "production") {
         return Config.outpost_build_cost_production;
@@ -235,40 +235,20 @@ function MainGS::HandleIndustryOpen(industry_id) {
 
     local tile = GSIndustry.GetLocation(industry_id);
 
-    // Stage 1.10 (revised 2026-06-01) — first `outpost_free_count`
-    // Outposts per company are refunded. Increment-then-test so the
-    // first Outpost is index 1 and the Nth is the last free one.
-    if (this.outpost_count == null) this.outpost_count = {};
-    local prior = (owner in this.outpost_count) ? this.outpost_count[owner] : 0;
-    local n = prior + 1;
-    this.outpost_count[owner] <- n;
-    local free = (n <= Config.outpost_free_count);
-
-    // 2026-06-14 cost-model switch: the NewGRF now sets
-    // fund_cost_multiplier=171, so the engine ALREADY charged
-    // ~£500,976 at the fund dialog (matches the Munitions Works /
-    // Barracks pattern). The GS no longer applies a second
-    // ChangeBankBalance(-OutpostBuildCost()) on 2nd+ Outposts —
-    // doing so would double-charge. Free-quota Outposts get the
-    // engine charge refunded here instead of just being skipped.
+    // V1.13 §4 port (Stage 2.2B, 2026-06-18): inline refund stripped
+    // from this branch. Refunds are now driven by
+    // ReconcileOutpostRefunds() which scans GSIndustryList from
+    // scratch every Tick + on every Outpost-open event, computes the
+    // shortfall vs Config.outpost_free_count per owner, and credits
+    // the difference. Burst-funding races where ET_INDUSTRY_OPEN
+    // coalesces or arrives out-of-order no longer skip refunds —
+    // the reconciler always converges to "min(alive, free_quota)
+    // refunds paid per company".
     local engine_cost = GSIndustryType.GetConstructionCost(itype);
-
     GSLog.Info("");
     GSLog.Info("[event] Outpost funded — industry #" + industry_id +
                " at tile " + tile + " (engine_cost=" + engine_cost +
-               ", #" + n + " for company, free<=" +
-               Config.outpost_free_count + ").");
-    if (free) {
-        GSCompany.ChangeBankBalance(owner, engine_cost,
-            GSCompany.EXPENSES_CONSTRUCTION, tile);
-        GSLog.Info("        Outpost #" + n + " for company " + owner +
-                   " — within the free quota (" + Config.outpost_free_count +
-                   "). Refunded engine charge \xC2\xA3" + engine_cost + ".");
-    } else {
-        GSLog.Info("        Outpost #" + n + " is past the free quota — " +
-                   "engine charge \xC2\xA3" + engine_cost +
-                   " stands (no GS true-up).");
-    }
+               "). Refund decision deferred to reconciler.");
 
     // Stage 2.2 Phase 3 — seed the per-Outpost audit row at first
     // sight. Founder = the company that funded the Outpost (owner at
@@ -286,6 +266,10 @@ function MainGS::HandleIndustryOpen(industry_id) {
     // flips the tile).
     {
         local centre_tile = this.OutpostClaimCentre(industry_id);
+        // Stage 2.2B (backlog #134, 2026-06-17) — scale fine by
+        // engine_cost again. With fund_cost_multiplier=128 the
+        // engine charges ~500k year-0 and inflates over time; the
+        // fine inherits the same inflation curve.
         local fine = this.ForeignOutpostFineAmount(centre_tile, owner, engine_cost);
         if (fine > 0) {
             local terr_owner = this.ownership_matrix[centre_tile];
@@ -294,14 +278,24 @@ function MainGS::HandleIndustryOpen(industry_id) {
             GSLog.Info("        Foreign-territory fine: tile owned by " +
                        "company " + terr_owner + " — \xC2\xA3" + fine +
                        " charged to founder (company " + owner + ").");
+            // Stage 2.2B (backlog #119) — drop hardcoded £; engine
+            // bank-balance UI shows the deducted amount in the
+            // player's chosen currency alongside this news entry.
             GSNews.Create(GSNews.NT_GENERAL,
-                "Outpost founded on enemy ground — penalty \xC2\xA3" + fine +
-                " charged.",
+                "Outpost founded on enemy ground — penalty charged " +
+                "(see your bank balance).",
                 owner, GSNews.NR_TILE, tile);
         }
     }
 
     this.EnsureNoClosure(industry_id);
+
+    // V1.13 §4 port — reconcile refunds NOW so burst-fund events
+    // settle into the per-owner free-quota credit before the next
+    // event fires. Reconciler is idempotent + cheap (O(industries)
+    // per call).
+    this.ReconcileOutpostRefunds();
+
     /* Stage 1.8 (2026-05-30): compound-fence ring around the
      * 3×3 was tried + reverted per playtest. The chain-link
      * panels on the 1-tile-out ring read as "messy clutter"
@@ -332,6 +326,61 @@ function MainGS::HandleIndustryOpen(industry_id) {
 //
 // SetControlFlags is deity-only — MUST be called OUTSIDE any
 // GSCompanyMode. All callers honour that.
+// V1.13 §4 port (Stage 2.2B, 2026-06-18) — authoritative free-quota
+// refund pass. Scans GSIndustryList for every live Outpost, tallies
+// per owner, and credits the shortfall between
+// min(monotonic_max_seen, Config.outpost_free_count) refunds owed
+// and outpost_refunded[owner] refunds already paid. Side-by-side
+// with HandleIndustryOpen's per-event call AND a daily Tick call
+// the reconciler converges regardless of:
+//   * ET_INDUSTRY_OPEN bursts coalescing in the engine queue,
+//   * events arriving out-of-order across companies,
+//   * Outposts pre-existing on a loaded save (no event will fire),
+//   * outpost_count getting desynced for any other reason.
+//
+// outpost_count is the monotonic high-watermark (alive vs prior max);
+// demolitions do NOT free up refund slots. outpost_refunded is the
+// total credit ever paid per owner.
+function MainGS::ReconcileOutpostRefunds() {
+    if (this.outpost_type == -1) return;          // type not resolved yet
+    local engine_cost = GSIndustryType.GetConstructionCost(this.outpost_type);
+    if (engine_cost <= 0) return;                  // skip if zero or unknown
+
+    if (this.outpost_count    == null) this.outpost_count    = {};
+    if (this.outpost_refunded == null) this.outpost_refunded = {};
+
+    // Tally alive Outposts per owner via the per-Outpost owner.
+    local alive_per_owner = {};
+    foreach (i, _ in GSIndustryList()) {
+        if (GSIndustry.GetIndustryType(i) != this.outpost_type) continue;
+        local owner = this.OutpostOwner(i);
+        if (owner == -1) continue;
+        if (!(owner in alive_per_owner)) alive_per_owner[owner] <- 0;
+        alive_per_owner[owner] += 1;
+    }
+
+    local free_quota = Config.outpost_free_count;
+    foreach (owner, alive in alive_per_owner) {
+        local prior = (owner in this.outpost_count) ? this.outpost_count[owner] : 0;
+        local hwm   = (alive > prior) ? alive : prior;
+        if (hwm != prior) this.outpost_count[owner] <- hwm;
+
+        local owed = (hwm < free_quota) ? hwm : free_quota;
+        local paid = (owner in this.outpost_refunded) ? this.outpost_refunded[owner] : 0;
+        local short = owed - paid;
+        if (short > 0) {
+            local credit = short * engine_cost;
+            GSCompany.ChangeBankBalance(owner, credit,
+                GSCompany.EXPENSES_CONSTRUCTION, GSMap.TILE_INVALID);
+            this.outpost_refunded[owner] <- paid + short;
+            GSLog.Info("[refund] Reconcile: company " + owner + " alive=" +
+                       alive + " hwm=" + hwm + " owed=" + owed +
+                       " paid->" + (paid + short) + " (credited " +
+                       short + " × " + engine_cost + " = " + credit + ").");
+        }
+    }
+}
+
 function MainGS::EnsureNoClosure(industry_id) {
     if (!GSIndustry.IsValidIndustry(industry_id)) return;
     local flags = GSIndustry.GetControlFlags(industry_id);
@@ -624,6 +673,52 @@ function MainGS::BuildIndustryNear(type_id, anchor, max_ring) {
     local ax = GSMap.GetTileX(anchor);
     local ay = GSMap.GetTileY(anchor);
     local w = GSMap.GetMapSizeX(), h = GSMap.GetMapSizeY();
+
+    // Stage 2.2B (backlog #127, 2026-06-15, ported from V1.12) —
+    // scatter pass. Pick random tiles inside the (2*max_ring + 1)²
+    // bounding box around the anchor and try to build there. Cap
+    // attempts so a fully unbuildable area still falls through to
+    // the spiral pass instead of looping forever.
+    //
+    // Why: the spiral approach below picks the FIRST valid tile at
+    // ring 0, then ring 1, etc. — so successive BuildIndustryNear
+    // calls from EnsureResourceCoverage all cluster against the
+    // anchor and the corner industries end up touching each other.
+    // Random-first decorrelates the picks and spreads industries
+    // across the radius square. Spiral stays as the last-ditch
+    // fallback so failure modes don't regress.
+    //
+    // Determinism note: GSBase.RandRange is seeded from the world-
+    // gen seed, so a given seed still produces the same corner
+    // layout run-to-run. The Stage 1.9 / backlog #80 determinism
+    // guarantee is preserved as long as nothing else perturbs the
+    // RNG between game start and RunPostGenSetup.
+    local SCATTER_ATTEMPTS = 50;
+    local span = 2 * max_ring + 1;
+    for (local n = 0; n < SCATTER_ATTEMPTS; n++) {
+        local dx = GSBase.RandRange(span) - max_ring;
+        local dy = GSBase.RandRange(span) - max_ring;
+        local x = ax + dx;
+        local y = ay + dy;
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        local tile = GSMap.GetTileIndex(x, y);
+        if (!GSMap.IsValidTile(tile)) continue;
+        if (GSIndustryType.BuildIndustry(type_id, tile)) {
+            local iid = GSIndustry.GetIndustryID(tile);
+            if (GSIndustry.IsValidIndustry(iid)) {
+                if (this.gs_funded_industries == null) {
+                    this.gs_funded_industries = {};
+                }
+                this.gs_funded_industries[iid] <- true;
+            }
+            return tile;
+        }
+    }
+
+    // Spiral fallback — original V1.10 behaviour. Reached when 50
+    // random picks couldn't find a buildable spot (heavily-watered
+    // area, slope, town congestion, etc.). Iterates outward from
+    // the anchor ring by ring.
     for (local r = 0; r <= max_ring; r++) {
         for (local dx = -r; dx <= r; dx++) {
             for (local dy = -r; dy <= r; dy++) {
@@ -728,6 +823,27 @@ function MainGS::FoundCornerTown(anchor) {
     return false;
 }
 
+// Stage 2.2B (backlog #24) — resolve the news target for Outpost
+// state-machine notifications. Founder (audit row, immutable) wins;
+// falls back to the current owner, then this.human_company as last
+// resort. Factored out so tests can verify each branch without
+// shelling out to GSNews.Create.
+function MainGS::OutpostNewsTarget(industry_id) {
+    if (this.outpost_audit != null && industry_id in this.outpost_audit) {
+        return this.outpost_audit[industry_id].founder;
+    }
+    local own = this.OutpostOwner(industry_id);
+    if (own != -1) return own;
+    return this.human_company;
+}
+
+// Test hook — wraps the engine's static GSNews.Create so a TestGS
+// subclass can intercept and capture (target, body, type) for
+// assertions. Production impl simply forwards.
+function MainGS::_SendOutpostNews(news_type, body, target, ref_type, ref_id) {
+    return GSNews.Create(news_type, body, target, ref_type, ref_id);
+}
+
 function MainGS::AnnounceDemolition(industry_id) {
     local raw_name = GSIndustry.GetName(industry_id);
     local name = (raw_name == null) ? ("Outpost #" + industry_id) : raw_name;
@@ -735,15 +851,18 @@ function MainGS::AnnounceDemolition(industry_id) {
     local SCC_RED  = "\xEE\x81\x85";
     local WARN_SYM = "\xE2\x9A\xA0";
 
+    // 2.x removed ScanAndDemolish (2026-06-13), so the wording no
+    // longer talks about demolition — only territory loss.
     local text = SCC_RED + WARN_SYM + " " + name +
-        " has been unsupplied for two months. Infrastructure inside " +
-        "its former territory is being demolished now.";
+        " has been unsupplied for two months. Its territory has " +
+        "collapsed to neutral.";
 
-    // NT_ACCIDENT for the stronger framing — this is a "lost" event.
-    local ok = GSNews.Create(
+    local target = this.OutpostNewsTarget(industry_id);
+
+    local ok = this._SendOutpostNews(
         GSNews.NT_ACCIDENT,
         text,
-        this.human_company,
+        target,
         GSNews.NR_INDUSTRY,
         industry_id
     );
@@ -769,10 +888,14 @@ function MainGS::AnnounceDepletion(industry_id) {
     local text = SCC_RED + WARN_SYM + " " + name +
         " is out of supplies. Without immediate action " +
         "territory may be lost next month.";
-    local ok = GSNews.Create(
+    // Stage 2.2B (backlog #24) — target via OutpostNewsTarget so the
+    // founder fallback chain matches AnnounceDemolition. _SendOutpost-
+    // News is the test-overridable hook.
+    local target = this.OutpostNewsTarget(industry_id);
+    local ok = this._SendOutpostNews(
         GSNews.NT_GENERAL,
         text,
-        this.human_company,
+        target,
         GSNews.NR_INDUSTRY,
         industry_id
     );

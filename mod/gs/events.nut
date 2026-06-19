@@ -18,6 +18,16 @@ function MainGS::DrainEvents() {
             this.HandleIndustryOpen(ie.GetIndustryID());
             continue;
         }
+        // Stage 2.2B (backlog #82) — company elimination news.
+        // Engine fires ET_COMPANY_BANKRUPT when a company's net
+        // worth crosses the bankruptcy threshold and the engine
+        // removes it. Surface this to every live company as a news
+        // entry so the match context is shared (concept §S2-7).
+        if (et == GSEvent.ET_COMPANY_BANKRUPT) {
+            local be = GSEventCompanyBankrupt.Convert(e);
+            this.AnnounceCompanyElimination(be.GetCompanyID(), "bankruptcy");
+            continue;
+        }
         if (et != GSEvent.ET_COMPANY_NEW) continue;
 
         local ce  = GSEventCompanyNew.Convert(e);

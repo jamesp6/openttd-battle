@@ -30,8 +30,8 @@ grf {
     name:                   string(STR_GRF_NAME);
     desc:                   string(STR_GRF_DESC);
     url:                    string(STR_GRF_URL);
-    version:                10;         /* Stage 1.10 — "Warworks (V1.10)" rename + single-player opening (HQ-first gate, GS-injected first-Outpost MATE, £1M cash, raw producers hidden) */
-    min_compatible_version: 10;         /* Stage 1.10 GS-injection + HQ-first gate state not save-compatible with v9 */
+    version:                25;         /* Stage 2.2B (2026-06-18, V1.13 §6 port) — outpost_location_ok adds industry_distance(outpost) >= 10 clause: forces 10-Manhattan-tile spatial separation between Outposts so packed-claim snowball is impossible. Plus prior: #134 fund_cost_multiplier=128, #124 sprite threshold rank*150, V1.12 UX/UI bundle, #127 industry scatter. No callback signatures / object IDs / tile IDs changed; min_compatible_version unchanged at 10. */
+    min_compatible_version: 10;         /* Stage 1.10 GS-injection + HQ-first gate state not save-compatible with v9; 2.2B did not break save compat */
 
     /* NOTE: conversion ratios are NOT NewGRF parameters. NML def_value
      * only seeds the GUI; a GRF loaded without explicit config reads its
@@ -717,7 +717,9 @@ spritelayout sl_supply_empty {
  *     (0,2) troops (1,2) troops (2,2) troops   — SW edge, TRPS
  *
  *   Sheds + middle-row ground tiles share the per-tile rank scheme
- *   `MATE >= rank * 200` against the 1000-unit cap. Ranks 1..5 are
+ *   `MATE >= rank * 150` against the 1000-unit cap (Stage 2.2B —
+ *   2026-06-16 playtest: lowered from 200 so all 5 tiles light at
+ *   MATE ≥ 750, 75% of cap). Ranks 1..5 are
  *   assigned left-to-right / back-to-front so the compound drains
  *   "from the front" as Materiel is consumed: the back-row sheds
  *   stay full longest, then the W ground, then the E ground.
@@ -827,10 +829,13 @@ spritelayout sl_troops_lvl4 {
 /* ─── MATE leaf: shared empty/full gate + per-position chains ───
  *
  * Five MATE-display tiles total: three north-edge sheds (ranks
- * 1..3 → full at MATE ≥ 200/400/600) plus two middle-row ground
- * stockpiles (ranks 4/5 → full at MATE ≥ 800/1000). All five share
- * the same `incoming_cargo_waiting("MATE") >= rank * 200` gate.
- * Threshold constant 200 = 1000 cap / 5 tiles.
+ * 1..3 → full at MATE ≥ 150/300/450) plus two middle-row ground
+ * stockpiles (ranks 4/5 → full at MATE ≥ 600/750). All five share
+ * the same `incoming_cargo_waiting("MATE") >= rank * 150` gate.
+ * Stage 2.2B (2026-06-16 playtest): threshold lowered from 200 to
+ * 150 so all five tiles read "full" at MATE ≥ 750 (75% of the
+ * 1000 cap). Previously rank 5 only filled at the absolute cap of
+ * 1000, which was rarely sustained under combat drain.
  */
 
 /* Shed-full variant pick (crates vs Materiel) by tile parity so
@@ -843,7 +848,7 @@ switch (FEAT_INDUSTRYTILES, SELF, sw_shed_full_pick,
 
 /* Sheds: empty vs full-pick by MATE >= rank * 200. */
 switch (FEAT_INDUSTRYTILES, PARENT, sw_shed_state,
-        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 200) {
+        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 150) {
     0: sl_shed_empty;
     sw_shed_full_pick;
 }
@@ -857,7 +862,7 @@ switch (FEAT_INDUSTRYTILES, SELF, sw_ground_full_pick,
 
 /* Ground: empty vs full-pick by MATE >= rank * 200. */
 switch (FEAT_INDUSTRYTILES, PARENT, sw_ground_state,
-        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 200) {
+        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 150) {
     0: sl_supply_empty;
     sw_ground_full_pick;
 }
@@ -1014,7 +1019,14 @@ switch (FEAT_INDUSTRIES, SELF, outpost_location_ok,
         (nearby_tile_is_water( 2, 1) == 0) &&
         (nearby_tile_is_water( 0, 2) == 0) &&
         (nearby_tile_is_water( 1, 2) == 0) &&
-        (nearby_tile_is_water( 2, 2) == 0)) {
+        (nearby_tile_is_water( 2, 2) == 0) &&
+        /* V1.13 §6 port (Stage 2.2B, 2026-06-18): reject a candidate
+         * anchor within 10 Manhattan tiles of any existing Outpost
+         * regardless of owner. industry_distance() returns 0xFFFF
+         * when no Outpost exists, so the first Outpost is never
+         * blocked. Forces spatial separation so packed Outposts
+         * inside the same territory square can't snowball. */
+        (industry_distance(outpost) >= 10)) {
     1:       return CB_RESULT_LOCATION_ALLOW;
     return CB_RESULT_LOCATION_DISALLOW;
 }
@@ -1345,20 +1357,22 @@ item (FEAT_INDUSTRIES, outpost) {
          * prob_map_gen = 0 keeps it out of world-gen so the only way
          * an Outpost appears is a deliberate player fund.
          *
-         * 2026-06-14: fund_cost_multiplier raised 0 -> 171 so the
-         * dialog + shift-click readout show the real cost
-         * (~£500,976 at game start; runtime
-         * _price[BuildIndustry]=750,000, (750000*171)>>8). Same
-         * model the Munitions Works / Barracks already use. The
-         * engine now charges this on Fund; the companion GS refunds
-         * the first `Config.outpost_free_count` per company
-         * (concept §11 "first free Outposts"). 2nd+ Outposts pay
-         * the engine charge as-is — no GS true-up to the round
-         * £500k design value. The previous fund_cost_multiplier=0
-         * + GS-side ChangeBankBalance(-500000) model is retired. */
+         * Stage 2.2B (2026-06-17, backlog #134): cost back under the
+         * engine via fund_cost_multiplier so it inflates in step with
+         * Munitions Works / Barracks / vanilla industries. Engine
+         * charge formula is (_price[BuildIndustry] * multiplier) >> 8,
+         * Price::BuildIndustry base = 1_000_000 (src/table/pricebase.h
+         * line 59). multiplier = 128 → (1_000_000 * 128) >> 8 =
+         * exactly 500_000 base units in year 0 — design value met
+         * without a GS top-up or refund. After year 0 the engine
+         * inflates via _economy.inflation_prices so Outpost cost
+         * tracks the rest of the construction-category economy.
+         * GS still refunds free-quota Outposts (first
+         * Config.outpost_free_count per company); past free quota
+         * the engine charge stands without GS adjustment. */
         prob_in_game:         1;
         prob_map_gen:         0;
-        fund_cost_multiplier: 171;
+        fund_cost_multiplier: 128;
 
         map_colour:           194;
 
@@ -1898,7 +1912,7 @@ switch (FEAT_INDUSTRYTILES, SELF, sw_barracks_shed_full_pick,
  * comes from temp register 0x43 (set by sw_barracks_shed_rank below)
  * and is per-tile rank × 200, against the 1000-unit Materiel cap. */
 switch (FEAT_INDUSTRYTILES, PARENT, sw_barracks_shed_state,
-        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 200) {
+        incoming_cargo_waiting("MATE") >= LOAD_TEMP(0x43) * 150) {
     0: sl_barracks_shed_empty;
     sw_barracks_shed_full_pick;
 }

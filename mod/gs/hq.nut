@@ -180,13 +180,150 @@ function MainGS::PayHQPlacementReward(cid) {
     GSLog.Info("[finances] HQ-placement reward " +
                Config.hq_placement_reward + " credited to company " +
                cid + ".");
+    // Stage 2.2B (backlog #119) — drop hardcoded £ from the player-
+    // visible news string. The news ticker cannot consume
+    // {CURRENCY_SHORT}; the engine's bank-balance UI surfaces the
+    // amount in the player's chosen currency alongside this entry.
     GSNews.Create(GSNews.NT_GENERAL,
-        "Headquarters established. \xC2\xA3" +
-        Config.hq_placement_reward +
-        " has been credited to your treasury.",
+        "Headquarters established. Your startup grant has been " +
+        "credited to your treasury (see your bank balance).",
         cid, (hq != null && hq != GSMap.TILE_INVALID)
                 ? GSNews.NR_TILE : GSNews.NR_NONE,
         (hq != null && hq != GSMap.TILE_INVALID) ? hq : 0);
+}
+
+// Stage 2.2B (backlog #117, 2026-06-15, ported from V1.12) — monthly
+// recurring reminder modal until the player has correctly placed
+// their HQ (i.e. the placement reward has been credited). Fired from
+// ProcessMonthEnd. Skips silently once hq_reward_paid[cid] is true.
+//
+// GSText.STR_HQ_REMINDER carries the briefing item-#1 wording in the
+// same colour-coded style as the welcome popup with the reward
+// rendered via {CURRENCY_SHORT}. Same defensive guard as
+// ShowWelcomeFor: if the lang string is unavailable (older grf load),
+// fall back to plain text rather than crash.
+//
+// QID must fit uint16 (script_goal.cpp:140 EnforcePrecondition
+// uniqueid <= UINT16_MAX). Formula `4000 + cid + month_idx` already
+// differs across consecutive months; safe for ~5000 years of play.
+// Stage 2.2B (backlog #117) — pure predicate factored out for test
+// coverage. Returns true iff the monthly HQ-placement reminder
+// should fire for this company. Skips if the reward is already
+// paid OR the company id is no longer valid.
+function MainGS::_HQReminderShouldFire(cid) {
+    if (this.hq_reward_paid != null && cid in this.hq_reward_paid) return false;
+    if (GSCompany.ResolveCompanyID(cid) == GSCompany.COMPANY_INVALID) return false;
+    return true;
+}
+
+function MainGS::RemindHQPlacementMonthly(cid) {
+    if (!this._HQReminderShouldFire(cid)) {
+        GSLog.Info("[hq-remind] Skip for company " + cid +
+                   " — gate predicate refused (paid or invalid cid).");
+        return;
+    }
+
+    local body = null;
+    local lang_ok = false;
+    try {
+        if ("STR_HQ_REMINDER" in GSText) {
+            body = GSText(GSText.STR_HQ_REMINDER,
+                          Config.hq_placement_reward);
+            lang_ok = true;
+        }
+    } catch (e) {
+        GSLog.Warning("[hq-remind] GSText lookup threw: " + e);
+    }
+    if (!lang_ok) {
+        body = "Reminder: place your HQ within " +
+               Config.hq_corner_max_distance +
+               " tiles of a map corner to claim your starting funds of " +
+               Config.hq_placement_reward + ".";
+    }
+
+    local now = GSDate.GetCurrentDate();
+    local month_idx = GSDate.GetYear(now) * 12 + GSDate.GetMonth(now);
+    local QID = 4000 + cid + month_idx;
+    if (QID > 65535 || QID < 0) {
+        QID = 4000 + cid + (month_idx % 16384);
+    }
+    local fired = GSGoal.Question(QID, cid, body,
+                                  GSGoal.QT_INFORMATION, GSGoal.BUTTON_OK);
+    if (!fired) {
+        GSLog.Info("[hq-remind] Question modal refused for company " +
+                   cid + " — news fallback.");
+        GSNews.Create(GSNews.NT_GENERAL, body, cid, GSNews.NR_NONE, 0);
+    } else {
+        GSLog.Info("[hq-remind] Reminder modal fired for company " + cid +
+                   " (month_idx=" + month_idx + ", QID=" + QID + ").");
+    }
+}
+
+// V1.13 §5 follow-up (Stage 2.2B, 2026-06-19) — monthly reminder for
+// a company that has placed its HQ (reward credited) but funded no
+// Outposts yet. Mirrors RemindHQPlacementMonthly: fires from
+// ProcessMonthEnd, uses STR_INFRA_REMINDER with one {NUM} arg
+// (Config.outpost_free_count), QID stays in uint16 range, news
+// fallback if the Question modal is refused.
+function MainGS::_OutpostReminderShouldFire(cid) {
+    // Need HQ placed (reward credited).
+    if (this.hq_reward_paid == null) return false;
+    if (!(cid in this.hq_reward_paid)) return false;
+    if (GSCompany.ResolveCompanyID(cid) == GSCompany.COMPANY_INVALID) return false;
+    // Stop reminding once the company has at least one Outpost.
+    // outpost_count is the monotonic high-watermark — even a
+    // demolished-then-rebuilt Outpost counts as "they know how".
+    if (this.outpost_count != null &&
+        cid in this.outpost_count &&
+        this.outpost_count[cid] > 0) return false;
+    return true;
+}
+
+function MainGS::RemindOutpostFundingMonthly(cid) {
+    if (!this._OutpostReminderShouldFire(cid)) {
+        GSLog.Info("[outpost-remind] Skip for company " + cid +
+                   " — gate predicate refused (no HQ, has Outpost, " +
+                   "or invalid cid).");
+        return;
+    }
+
+    local body = null;
+    local lang_ok = false;
+    try {
+        if ("STR_INFRA_REMINDER" in GSText) {
+            body = GSText(GSText.STR_INFRA_REMINDER,
+                          Config.outpost_free_count);
+            lang_ok = true;
+        }
+    } catch (e) {
+        GSLog.Warning("[outpost-remind] GSText lookup threw: " + e);
+    }
+    if (!lang_ok) {
+        body = "Reminder: build an outpost to protect your " +
+               "territory. Use the Fund new industry menu. The " +
+               "first " + Config.outpost_free_count +
+               " outposts are refunded.";
+    }
+
+    local now = GSDate.GetCurrentDate();
+    local month_idx = GSDate.GetYear(now) * 12 + GSDate.GetMonth(now);
+    // Distinct QID range from RemindHQPlacementMonthly (which uses
+    // 4000 + cid + month_idx). Use 20000 base so the spaces don't
+    // collide. Engine uniqueid <= 65535.
+    local QID = 20000 + cid + month_idx;
+    if (QID > 65535 || QID < 0) {
+        QID = 20000 + cid + (month_idx % 16384);
+    }
+    local fired = GSGoal.Question(QID, cid, body,
+                                  GSGoal.QT_INFORMATION, GSGoal.BUTTON_OK);
+    if (!fired) {
+        GSLog.Info("[outpost-remind] Question modal refused for company " +
+                   cid + " — news fallback.");
+        GSNews.Create(GSNews.NT_GENERAL, body, cid, GSNews.NR_NONE, 0);
+    } else {
+        GSLog.Info("[outpost-remind] Reminder modal fired for company " + cid +
+                   " (month_idx=" + month_idx + ", QID=" + QID + ").");
+    }
 }
 
 // (Pre-HQ map-sweep was REMOVED 2026-06-01 — operator deemed the
@@ -380,9 +517,10 @@ function MainGS::ShowWelcomeFor(cid) {
     // pattern). RawText goes through StrMakeValid which strips `\n`
     // to `?` (script_text.cpp:67), so the previous "\n in body"
     // approach rendered punctuation marks instead of breaks.
-    // Substitutions match the order of {NUM} placeholders in
-    // mod/gs/lang/english.txt: end-of-match year, victory %, free
-    // outpost count.
+    // Substitutions match the order of placeholders in
+    // mod/gs/lang/english.txt: end-of-match year, victory %,
+    // HQ-placement reward via {CURRENCY_SHORT} (#118), free outpost
+    // count.
     local year     = this.EndOfMatchYear(cid);
     local vict_pct = (Config.victory_tile_ratio * 100.0).tointeger();
 
@@ -398,7 +536,9 @@ function MainGS::ShowWelcomeFor(cid) {
     try {
         if ("STR_WARWORKS_BRIEFING" in GSText) {
             body = GSText(GSText.STR_WARWORKS_BRIEFING,
-                          year, vict_pct, Config.outpost_free_count);
+                          year, vict_pct,
+                          Config.hq_placement_reward,
+                          Config.outpost_free_count);
             lang_ok = true;
         }
     } catch (e) {
@@ -507,16 +647,26 @@ function MainGS::PollHQRelocationFor(c) {
             // Player is still fixing their initial placement (reward
             // hasn't been claimed). Don't snap back, don't start a
             // construction-site delay — accept the move immediately
-            // and refund the engine relocation fee so the player
-            // can keep retrying within their £10k starter budget.
-            // Re-evaluate corner validity at the new tile.
-            this._RefundEngineHQFee(c);
+            // and re-evaluate corner validity at the new tile.
+            //
+            // Stage 2.2B (V1.13 bug 1, 2026-06-18): the engine-fee
+            // refund used to fire UNCONDITIONALLY on every detected
+            // relocation. The refund (Config.hq_relocation_refund_
+            // approx, ~8000 base units) is fixed while the engine's
+            // real charge varies (~6-7k early-game), so each invalid
+            // retry netted the player a few hundred pounds. Over
+            // 2-3 retries that compounded to ~£15k of free money.
+            // Move the refund INSIDE the valid-placement branch so
+            // it only fires when the new tile also unlocks the
+            // PayHQPlacementReward path. Symmetry: refund and reward
+            // both gated on HQTileNearCorner.
             this.hq_current_tile[c] <- target;
             local d = this.DistanceToNearestCorner(target);
             GSLog.Info("[hq-reloc] pre-reward relocation accepted; " +
                        "new baseline " + target + " (corner distance " +
                        d + "/" + Config.hq_corner_max_distance + ").");
             if (this.HQTileNearCorner(target)) {
+                this._RefundEngineHQFee(c);
                 this.PayHQPlacementReward(c);
             } else {
                 this._SendHQCornerWarningOnce(c, target, d);
@@ -528,14 +678,23 @@ function MainGS::PollHQRelocationFor(c) {
         // territory-rule check inside BeginRelocation.
         this.SnapBackHQ(c, old);   // resets hq_current_tile[c] = old
 
+        // V1.13 §2 port (Stage 2.2B, 2026-06-18): if a relocation
+        // is already in flight when the player clicks Build HQ at
+        // a NEW tile, cancel the old countdown + construction site
+        // and start fresh at the new target. Previously the second
+        // click was silently ignored — engine charged the fee, the
+        // old countdown continued, the player could not redirect.
+        // The new engine fee is kept as the cost of changing mind.
         if (active) {
+            this._CancelActiveRelocation(c);
+            active = false;
             this.RelocationFeedback(c,
-                "A headquarters relocation is already under way. The new " +
-                "move was ignored, but the relocation fee was charged.");
-        } else {
-            this.BeginRelocation(c, target, old);
-            active = (c in this.hq_relocation);
+                "Headquarters relocation re-targeted to the new tile. " +
+                "The previous countdown was cancelled and the relocation " +
+                "fee was charged for the redirect.");
         }
+        this.BeginRelocation(c, target, old);
+        active = (c in this.hq_relocation);
     }
 
     if (active) this.ServiceRelocation(c);
@@ -551,11 +710,15 @@ function MainGS::_SendHQCornerWarningOnce(c, hq, d) {
     }
     if (c in this.hq_corner_warning_sent) return;
     this.hq_corner_warning_sent[c] <- true;
+    // Stage 2.2B (backlog #119) — drop hardcoded £ amount; news
+    // ticker cannot render {CURRENCY_SHORT}. Player sees the symbol
+    // via the engine bank-balance UI when the reward actually
+    // credits (PayHQPlacementReward path).
     GSNews.Create(GSNews.NT_GENERAL,
         "Headquarters at " + d + " tiles from the nearest map corner — " +
         "the rules require it within " + Config.hq_corner_max_distance +
         ". Use the Build HQ button to relocate within range to claim " +
-        "your \xC2\xA3" + Config.hq_placement_reward + " startup grant.",
+        "your startup grant.",
         c, GSNews.NR_TILE, hq);
     GSLog.Info("[hq-corner] One-shot relocation prompt sent to company " +
                c + " (HQ at " + hq + ", distance " + d + ").");
@@ -566,17 +729,52 @@ function MainGS::_SendHQCornerWarningOnce(c, hq, d) {
 // not yet paid). Uses the same _price index the engine charges.
 // Conservative: if the fee isn't computable, no refund.
 function MainGS::_RefundEngineHQFee(c) {
-    // The engine HQ build cost = _price[PR_BUILD_COMPANY_HQ] *
-    // build_object_size (= 4 for the 2x2 HQ). No GSGoal-style
-    // API exposes the live price, so we approximate with a small
-    // fixed amount the player can afford within Config.starting_cash.
-    // If a future API lands GetHQBuildCost(), wire it in here.
-    local approx = 8000;   // ~vanilla early-game HQ build cost ballpark
+    // Stage 2.2B (backlog #134, 2026-06-17) — central config value
+    // Config.hq_relocation_refund_approx (base units). Engine HQ
+    // build cost = _price[PR_BUILD_COMPANY_HQ] * build_object_size
+    // (=4 for the 2x2 HQ); no GS API exposes the live value. If a
+    // future API lands GetHQBuildCost(), read it here and fall back
+    // to the Config value when unavailable.
+    local approx = Config.hq_relocation_refund_approx;
     GSCompany.ChangeBankBalance(c, approx,
         GSCompany.EXPENSES_CONSTRUCTION, GSMap.TILE_INVALID);
-    GSLog.Info("[hq-corner] Refunded approx \xC2\xA3" + approx +
+    GSLog.Info("[hq-corner] Refunded approx " + approx +
                " HQ relocation fee to company " + c +
                " (pre-reward fix-up phase).");
+}
+
+// V1.13 §2 port (Stage 2.2B, 2026-06-18) — cancel an in-flight
+// relocation in response to a player redirect, NOT a company
+// disappearance. Demolishes the construction-site object at the
+// old target tile under GSCompanyMode(company) (the object is a
+// FEAT_OBJECTS owned by that company), removes both deity-owned
+// countdown signs, and clears this.hq_relocation[company]. Caller
+// then runs BeginRelocation at the new target with a fresh
+// countdown. Distinct from AbandonRelocation below — that path
+// assumes the company has gone and lets the engine reclaim the
+// object via the standard ownership-release sweep.
+function MainGS::_CancelActiveRelocation(company) {
+    if (this.hq_relocation == null) return;
+    if (!(company in this.hq_relocation)) return;
+    local e = this.hq_relocation[company];
+    {
+        local cm = GSCompanyMode(company);
+        if (GSMap.IsValidTile(e.target_tile)) {
+            local ok = GSTile.DemolishTile(e.target_tile);
+            if (!ok) {
+                GSLog.Warning("[hq-reloc] cancel: DemolishTile(" +
+                              e.target_tile + ") refused for company " +
+                              company + " — " +
+                              GSError.GetLastErrorString() +
+                              " (relocation state cleared anyway).");
+            }
+        }
+    }
+    if (GSSign.IsValidSign(e.closes_sign)) GSSign.RemoveSign(e.closes_sign);
+    if (GSSign.IsValidSign(e.opens_sign))  GSSign.RemoveSign(e.opens_sign);
+    delete this.hq_relocation[company];
+    GSLog.Info("[hq-reloc] cancelled in-flight relocation for company " +
+               company + " (player redirect to new target).");
 }
 
 // Cancel an in-flight relocation (company disappeared): drop the signs and
@@ -648,13 +846,21 @@ function MainGS::BeginRelocation(company, target, old) {
             "The relocation was cancelled; the relocation fee was charged.");
         return;
     }
-    if (!this.InGracePeriod(company) && !this.TileInOwnTerritory(company, target)) {
+    // 2026-06-19 playtest tightening (per user): relocation MUST
+    // land in own territory, ALWAYS — grace bypass dropped. During
+    // grace this means the player can only relocate once they
+    // actually own a tile (i.e. after the first month's claim
+    // applies a radius around the initial HQ). The previous bypass
+    // let players relocate to neutral mid-grace and get stranded
+    // when grace ended.
+    if (!this.TileInOwnTerritory(company, target)) {
         this.RelocationFeedback(company,
-            "After the founding grace period the headquarters can only be " +
-            "relocated within your own territory. The relocation was " +
-            "cancelled; the relocation fee was charged.");
-        GSLog.Info("[hq-reloc] rejected post-grace relocation for company " +
-                   company + " to " + target + " (outside own territory).");
+            "Headquarters can only be relocated into a tile you own. " +
+            "The chosen tile is neutral or enemy territory. The " +
+            "relocation was cancelled; the relocation fee was charged.");
+        GSLog.Info("[hq-reloc] rejected relocation for company " +
+                   company + " to " + target +
+                   " (outside own territory; grace status irrelevant).");
         return;
     }
     // (Stage 1.10 L2 corner-radius check used to live here. Removed

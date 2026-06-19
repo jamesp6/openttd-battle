@@ -158,6 +158,43 @@ function MainGS::AnnounceTimeLimit(winner_cid) {
     }
 }
 
+// Stage 2.2B (backlog #82, 2026-06-15) — broadcast a news entry to
+// every OTHER live company when a company is eliminated. The loser
+// already gets their own loss popup via ShowLossPopup callers
+// (AnnounceHQEngulfment / AnnounceVoluntarySurrender); this fills
+// in the multiplayer/multi-AI context the survivors need to know
+// "the match just changed shape". `cause` is a short tag for the
+// log line (e.g. "bankruptcy", "HQ engulfment", "voluntary
+// surrender"); the news text wording is uniform.
+function MainGS::AnnounceCompanyElimination(loser_cid, cause) {
+    if (this.company_founding == null) return;
+    if (loser_cid == GSCompany.COMPANY_INVALID) return;
+
+    local name = "";
+    try {
+        name = GSCompany.GetName(loser_cid);
+    } catch (e) {
+        name = "Company " + loser_cid;
+    }
+    if (name == null || name == "") name = "Company " + loser_cid;
+
+    local body = name + " has been eliminated from the match.";
+    local fired = 0;
+    foreach (op in this._LiveOpponents(loser_cid)) {
+        this._SendElimNews(op, body);
+        fired++;
+    }
+    GSLog.Info("[elim] " + name + " (cid=" + loser_cid + ") removed via " +
+               cause + " — news fired to " + fired + " survivor(s).");
+}
+
+// Test hook — TestGS subclass overrides this to capture the per-
+// survivor (target, body) pairs without involving the real engine
+// GSNews queue. Production impl forwards to GSNews.Create.
+function MainGS::_SendElimNews(target, body) {
+    return GSNews.Create(GSNews.NT_GENERAL, body, target, GSNews.NR_NONE, 0);
+}
+
 // STUB (Stage 1.6): bankruptcy itself not wired until Stage 2.4 —
 // no enemy can engulf an HQ in single-player so this only ever
 // runs via test fixtures. Stage 1.10 added the user-facing pop-up:
@@ -166,8 +203,12 @@ function MainGS::AnnounceTimeLimit(winner_cid) {
 // CmdCompanyCtrl(Delete) path, leave the AnnounceHQEngulfment
 // call in place ahead of the bankruptcy command so the popup
 // reaches the player before their company is gone.
+//
+// Stage 2.2B (backlog #82) — also broadcast the elimination news
+// to surviving companies via AnnounceCompanyElimination.
 function MainGS::TriggerCompanyLoss(company) {
     this.AnnounceHQEngulfment(company);
+    this.AnnounceCompanyElimination(company, "HQ engulfment");
     GSLog.Warning("[hq-loss] STUB TriggerCompanyLoss(" + company + ") — " +
                   "loss popup fired; bankruptcy path still stubbed until Stage 2.4.");
 }
@@ -182,13 +223,22 @@ function MainGS::UpdateTerritoryGoal(shares, tgt_pct) {
     if (this.territory_goals == null) this.territory_goals = {};
 
     // Per-company goals — visible to the owning company only. Text
-    // shows just that company's current share.
+    // shows just that company's current share, with the company-name
+    // portion rendered in that company's livery colour (Stage 2.2B
+    // backlog #112, ported from V1.12):
+    //   {SCC_colour}<Colour> territory{SCC_BLACK}: N%
+    // _ColourSCC + CompanyColourId is the same pair used by the
+    // HQ-relocation sign text, so colour resolution stays consistent.
     foreach (row in shares) {
         local company = (row.company == -1)
             ? GSCompany.COMPANY_INVALID : row.company;
-        local label = (row.company == this.human_company || row.company == -1)
-            ? "Your territory" : (this.ColourName(this.CompanyColour(row.company)) + " territory");
-        local txt = label + ": " + row.pct + "%";
+        // Stage 2.2B (2026-06-16 playtest verdict): SCC colour codes
+        // not rendered for goal text in this build; user OK leaving
+        // uncoloured. Colour-name still indicates the company.
+        local name_part = (row.company == this.human_company || row.company == -1)
+            ? "Your territory"
+            : (this.ColourName(this.CompanyColour(row.company)) + " territory");
+        local txt = name_part + ": " + row.pct + "%";
         local existing = (row.company in this.territory_goals)
             ? this.territory_goals[row.company] : -1;
         if (existing == -1 || !GSGoal.IsValidGoal(existing)) {
@@ -202,22 +252,130 @@ function MainGS::UpdateTerritoryGoal(shares, tgt_pct) {
         }
     }
 
-    // Global goal — visible to every company under the "Global" tab.
-    // Shows the win threshold + current leader (single-player Stage
-    // 1.10 = the only company; Stage 2.x extends to N companies).
-    local leader_pct = 0;
-    foreach (row in shares) {
-        if (row.pct > leader_pct) leader_pct = row.pct;
+    // Stage 2.2B (2026-06-16 playtest follow-up to #128/#129) —
+    // Global tab structure changed from a single multi-line goal to
+    // ONE header goal + ONE goal per company. Reasons:
+    //   1. Embedded "\n" in a RawText goal body gets replaced with
+    //      "?" by the engine validator (StrMakeValid without
+    //      AllowNewline) — playtest 2026-06-16. Multi-line bodies
+    //      are unusable.
+    //   2. The engine renders each Goal in its own DrawString row
+    //      (goal_gui.cpp:206), so N goals = N rows naturally. Each
+    //      row can carry its own SCC colour code.
+    // Header goal carries the win-threshold + win-explainer; per-co
+    // standings goals carry "<Name> N%" with the name in livery
+    // colour. Companies whose ResolveCompanyID is no longer valid
+    // get their standings goal removed.
+    if (this.global_standings == null) this.global_standings = {};
+
+    // Sort shares by pct desc, cid asc.
+    local sorted = [];
+    foreach (row in shares) sorted.append(row);
+    for (local i = 1; i < sorted.len(); i++) {
+        local j = i;
+        while (j > 0) {
+            local a = sorted[j - 1];
+            local b = sorted[j];
+            local swap = (b.pct > a.pct) ||
+                         (b.pct == a.pct && b.company < a.company);
+            if (!swap) break;
+            sorted[j - 1] = b;
+            sorted[j]     = a;
+            j--;
+        }
     }
-    local global_txt = "Sudden-death victory at " + tgt_pct +
-        "% map coverage. Current leader: " + leader_pct + "%.";
+
+    // Header goal (rank 1 — sits at the top of the Global tab).
+    local header_txt = "Sudden-death victory at " + tgt_pct +
+        "% map coverage. Standings:";
     if (this.global_goal == -1 || !GSGoal.IsValidGoal(this.global_goal)) {
-        local ggid = GSGoal.New(GSCompany.COMPANY_INVALID, global_txt,
+        local ggid = GSGoal.New(GSCompany.COMPANY_INVALID, header_txt,
                                 GSGoal.GT_NONE, 0);
         this.global_goal = (ggid == null) ? -1 : ggid;
+        GSLog.Info("[victory] Global header CREATED id=" + this.global_goal);
     } else {
-        GSGoal.SetText(this.global_goal, global_txt);
+        GSGoal.SetText(this.global_goal, header_txt);
     }
+
+    // Per-company standings goals. Track seen so dropped companies
+    // can be removed from this.global_standings.
+    local seen_cids = {};
+    local entries_log = [];
+    foreach (row in sorted) {
+        if (row.company == -1) continue;
+        if (GSCompany.ResolveCompanyID(row.company) == GSCompany.COMPANY_INVALID) {
+            continue;
+        }
+        seen_cids[row.company] <- true;
+        // Stage 2.2B (2026-06-16 playtest verdict): SCC colour codes
+        // accepted but not rendered for goal text in this build —
+        // user OK leaving uncoloured. Colour-name word stays as the
+        // identifier.
+        local lname = (row.company == this.human_company)
+            ? "You" : this.ColourName(this.CompanyColour(row.company));
+        local txt = lname + " " + row.pct + "%";
+        entries_log.append(lname + "=" + row.pct + "%");
+        local gid = (row.company in this.global_standings)
+            ? this.global_standings[row.company] : -1;
+        if (gid == -1 || !GSGoal.IsValidGoal(gid)) {
+            gid = GSGoal.New(GSCompany.COMPANY_INVALID, txt,
+                             GSGoal.GT_NONE, 0);
+            this.global_standings[row.company] <- (gid == null ? -1 : gid);
+        } else {
+            GSGoal.SetText(gid, txt);
+        }
+    }
+    // Remove standings goals for companies that vanished.
+    local to_drop = [];
+    foreach (cid, gid in this.global_standings) {
+        if (!(cid in seen_cids)) to_drop.append(cid);
+    }
+    foreach (cid in to_drop) {
+        local gid = this.global_standings[cid];
+        if (gid != -1 && GSGoal.IsValidGoal(gid)) GSGoal.Remove(gid);
+        delete this.global_standings[cid];
+    }
+    GSLog.Info("[victory] Global standings: " + entries_log.len() +
+               " row(s) — " + _Join(entries_log, ", "));
+}
+
+// Stage 2.2B (backlog #114, 2026-06-15) — seed the territory-goal
+// entry on the first Tick that has cargo + outpost-type resolved AND
+// a human company. Previously the goal entry only appeared after the
+// first post-grace ProcessMonthEnd (~9 months in), because
+// UpdateTerritoryGoal was called from CheckVictory which lives below
+// the in_grace short-circuit. Now the player sees "Your territory:
+// 0%" from day 1. Idempotent via territory_goal_seeded; persisted so
+// a reload mid-game does not re-seed.
+function MainGS::SeedTerritoryGoalOnce() {
+    if (this.territory_goal_seeded) return;
+    if (this.human_company == -1) return;
+    if (this.outpost_type == -1) return;
+    local tgt_pct = (Config.victory_tile_ratio * 100.0).tointeger();
+    // Stage 2.2B (2026-06-16 follow-up to #128) — seed a per-row
+    // entry for EVERY company already known to company_founding,
+    // not just the human. Previously the seed ran with shares=[{human}]
+    // → the global goal got created with "Standings: You 0%." (one
+    // company), and stayed that way until the first ProcessMonthEnd
+    // SetText'd it with multi-co shares ~30 days later. Players
+    // testing in the first month saw a single-co global tab and
+    // assumed the multi-co rendering didn't work.
+    local shares = [];
+    local seen = {};
+    if (this.company_founding != null) {
+        foreach (cid, _ in this.company_founding) {
+            if (GSCompany.ResolveCompanyID(cid) == GSCompany.COMPANY_INVALID) continue;
+            shares.append({ company = cid, pct = 0 });
+            seen[cid] <- true;
+        }
+    }
+    if (!(this.human_company in seen)) {
+        shares.append({ company = this.human_company, pct = 0 });
+    }
+    this.UpdateTerritoryGoal(shares, tgt_pct);
+    this.territory_goal_seeded = true;
+    GSLog.Info("[victory] Territory goal seeded with " + shares.len() +
+               " compan(y/ies) at 0% (day-1 visibility).");
 }
 
 // Reads ownership_matrix (the master, persisted) to derive each

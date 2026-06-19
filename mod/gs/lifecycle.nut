@@ -79,11 +79,14 @@ function MainGS::RegisterCompany(cid, source) {
         if (this.welcome_nudge_sent == null) this.welcome_nudge_sent = {};
         if (!(cid in this.welcome_nudge_sent)) {
             this.welcome_nudge_sent[cid] <- true;
+            // Stage 2.2B (backlog #119) — drop hardcoded £; the
+            // welcome modal (STR_WARWORKS_BRIEFING) carries the
+            // {CURRENCY_SHORT}-substituted amount, this is just the
+            // backup news nudge.
             GSNews.Create(GSNews.NT_GENERAL,
                 "Welcome to Warworks. Place your headquarters within " +
                 Config.hq_corner_max_distance +
-                " tiles of a map corner to claim your \xC2\xA3" +
-                Config.hq_placement_reward + " startup grant. " +
+                " tiles of a map corner to claim your startup grant. " +
                 "Open the Story Book for the full briefing.",
                 cid, GSNews.NR_NONE, 0);
         }
@@ -143,6 +146,21 @@ function MainGS::ProcessMonthEnd() {
     GSLog.Info("  END OF MONTH: " + _MonthName(GSDate.GetMonth(now)) +
                " " + GSDate.GetYear(now));
     GSLog.Info("============================================================");
+
+    // Stage 2.2B (backlog #117) — monthly HQ-placement reminder.
+    // Fires unconditionally until hq_reward_paid[human_company] is
+    // true. Runs BEFORE every other gate (founding_date /
+    // outpost_type / grace) so a player who hasn't placed HQ keeps
+    // getting nudged even before NewGRF cargo resolution completes
+    // and even during the 9-month grace window.
+    if (this.human_company != -1) {
+        this.RemindHQPlacementMonthly(this.human_company);
+        // V1.13 §5 follow-up (Stage 2.2B, 2026-06-19) — once HQ is
+        // placed, nudge the player every month until they fund their
+        // first Outpost. Predicate inside the function guards both
+        // sides (HQ paid AND no Outposts yet).
+        this.RemindOutpostFundingMonthly(this.human_company);
+    }
 
     if (this.founding_date == -1) {
         GSLog.Info("[skip] No company has been founded yet. No work to do.");
@@ -283,8 +301,16 @@ function MainGS::ProcessMonthEnd() {
     // HQ-MATE-supply mechanism on 2026-06-01.)
 
     if (in_grace) {
+        // Stage 2.2B (backlog #116, 2026-06-15) — refresh the Goals
+        // window text during grace too, so the per-company % climbs
+        // as Outposts stock up instead of being frozen at 0% for the
+        // whole grace window. CheckVictory's win-test is short-
+        // circuited by the in_grace flag at the top, so the only
+        // side-effect of running it here is the UpdateTerritoryGoal
+        // call inside (idempotent, just SetText on the existing goal).
+        this.CheckVictory();
         GSLog.Info("");
-        GSLog.Info("[done] In grace. No victory check this month.");
+        GSLog.Info("[done] In grace. Goals refreshed; no win check.");
         GSLog.Info("");
         return;
     }
@@ -321,6 +347,10 @@ function MainGS::Save() {
         training_dummy_company         = this.training_dummy_company,
         training_dummy_rig_built       = this.training_dummy_rig_built,
         territory_goal                 = this.territory_goal,
+        // Stage 2.2B (backlog #115) — day-1 seed idempotency flag.
+        territory_goal_seeded          = this.territory_goal_seeded,
+        // Stage 2.2B (backlog #123) — DryTheMap one-shot guard.
+        map_dried                      = this.map_dried,
         prev_marked_for_demolition     = {},
         outpost_signs                  = {},
         outpost_labels                 = {},
@@ -348,12 +378,19 @@ function MainGS::Save() {
         welcome_story_page_company       = {},
         hq_reward_paid                   = {},
         outpost_count                    = {},
+        outpost_refunded                 = {},
         hq_corner_warning_sent           = {},
         pre_hq_industry_warning_sent     = {},
         pre_hq_raw_warning_sent          = {},
         news_suppression_configured      = this.news_suppression_configured,
         global_goal                      = this.global_goal,
+        global_standings                 = {},
     };
+    if (this.global_standings != null) {
+        foreach (cid, gid in this.global_standings) {
+            out.global_standings[cid.tostring()] <- gid;
+        }
+    }
     if (this.prev_marked_for_demolition != null) {
         foreach (t, _ in this.prev_marked_for_demolition) {
             out.prev_marked_for_demolition[t.tostring()] <- true;
@@ -516,6 +553,11 @@ function MainGS::Save() {
             out.outpost_count[cid.tostring()] <- n;
         }
     }
+    if (this.outpost_refunded != null) {
+        foreach (cid, n in this.outpost_refunded) {
+            out.outpost_refunded[cid.tostring()] <- n;
+        }
+    }
     if (this.hq_corner_warning_sent != null) {
         foreach (cid, v in this.hq_corner_warning_sent) {
             out.hq_corner_warning_sent[cid.tostring()] <- v;
@@ -549,6 +591,15 @@ function MainGS::Load(version, data) {
     this.terraform_configured           = false;
     this.postgen_done                   = false;
     this.territory_goal                 = -1;
+    // Stage 2.2B (backlog #115) — day-1 seed idempotency flag. Reset
+    // to false so a fresh-loaded game re-seeds on next Tick if the
+    // save predates this field (back-compat); the post-load
+    // condition below pulls the persisted value when present.
+    this.territory_goal_seeded          = false;
+    // Stage 2.2B (backlog #123) — DryTheMap guard. Load default
+    // false so saves predating this field re-terraform on first
+    // reload; persisted value (when present) wins below.
+    this.map_dried                      = false;
     this.prev_marked_for_demolition     = {};
     this.outpost_signs                  = {};
     this.outpost_labels                 = {};
@@ -592,11 +643,13 @@ function MainGS::Load(version, data) {
     this.welcome_story_page_company     = {};
     this.hq_reward_paid                 = {};
     this.outpost_count                  = {};
+    this.outpost_refunded               = {};
     this.hq_corner_warning_sent         = {};
     this.pre_hq_industry_warning_sent   = {};
     this.pre_hq_raw_warning_sent        = {};
     this.news_suppression_configured    = false;
     this.global_goal                    = -1;
+    this.global_standings               = {};
 
     if (typeof data != "table") {
         GSLog.Warning("Load v" + version + ": unexpected data shape, resetting");
@@ -626,6 +679,12 @@ function MainGS::Load(version, data) {
         this.outpost_owner[this.training_dummy_iid] <- tag;
     }
     if ("territory_goal" in data) this.territory_goal = data.territory_goal;
+    if ("territory_goal_seeded" in data) {
+        this.territory_goal_seeded = data.territory_goal_seeded;
+    }
+    if ("map_dried" in data) {
+        this.map_dried = data.map_dried;
+    }
     if ("territory_goals" in data && typeof data.territory_goals == "table") {
         foreach (k, v in data.territory_goals) {
             this.territory_goals[k.tointeger()] <- v;
@@ -836,6 +895,29 @@ function MainGS::Load(version, data) {
             this.outpost_count[k.tointeger()] <- n;
         }
     }
+    // V1.13 §4 port (Stage 2.2B, 2026-06-18) — restore outpost_refunded
+    // when persisted; for pre-v14 saves back-fill from outpost_count
+    // capped by free_quota so ReconcileOutpostRefunds doesn't
+    // double-pay refunds the player already received on the previous
+    // GS version.
+    if ("outpost_refunded" in data &&
+        typeof data.outpost_refunded == "table") {
+        foreach (k, n in data.outpost_refunded) {
+            this.outpost_refunded[k.tointeger()] <- n;
+        }
+    } else {
+        local fq = Config.outpost_free_count;
+        foreach (cid, n in this.outpost_count) {
+            local capped = (n < fq) ? n : fq;
+            this.outpost_refunded[cid] <- capped;
+        }
+        if (this.outpost_count.len() > 0) {
+            GSLog.Info("[refund] Load back-fill: pre-v14 save — set " +
+                       "outpost_refunded = min(outpost_count, " + fq +
+                       ") for " + this.outpost_count.len() +
+                       " compan(y/ies).");
+        }
+    }
     if ("hq_corner_warning_sent" in data &&
         typeof data.hq_corner_warning_sent == "table") {
         foreach (k, v in data.hq_corner_warning_sent) {
@@ -865,6 +947,11 @@ function MainGS::Load(version, data) {
     }
     if ("global_goal" in data) {
         this.global_goal = data.global_goal;
+    }
+    if ("global_standings" in data && typeof data.global_standings == "table") {
+        foreach (k, v in data.global_standings) {
+            this.global_standings[k.tointeger()] <- v;
+        }
     }
 
     // Stage 2.0B (2026-06-12) — post-Load reconciliation pass.
