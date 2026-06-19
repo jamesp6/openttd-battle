@@ -559,6 +559,7 @@ require("setup.nut");
 require("testharness.nut");
 require("combat.nut");
 require("sweep.nut");
+require("sweep_trains.nut");
 require("lifecycle.nut");
 
 

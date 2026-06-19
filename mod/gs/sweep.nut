@@ -86,6 +86,9 @@ function MainGS::ProcessForeignInfraSweep() {
                 waypoint = 0, station = 0, depot = 0, airport = 0,
                 bridge = 0, tunnel = 0, cargo_news = 0,
                 in_grace = true, detected = 0,
+                // Stage 2.3b — train handling counters.
+                trains_sold = 0, trains_crashed = 0,
+                trains_deferred = 0, trapped_tiles = [],
             };
             GSLog.Info("[sweep]   company " + cid + ": in grace — SKIP.");
             continue;
@@ -102,6 +105,9 @@ function MainGS::ProcessForeignInfraSweep() {
                 bridge = 0, tunnel = 0, cargo_news = 0,
                 in_grace = false, detected = 0,
                 cargo_news_for = {},
+                // Stage 2.3b — train handling counters.
+                trains_sold = 0, trains_crashed = 0,
+                trains_deferred = 0, trapped_tiles = [],
             };
             GSLog.Info("[sweep]   company " + cid + ": no foreign tiles.");
             continue;
@@ -123,6 +129,13 @@ function MainGS::ProcessForeignInfraSweep() {
             // for this pass — prevents a 3-tile station firing three
             // duplicate news entries (one per tile).
             cargo_news_for = {},
+            // Stage 2.3b — train handling counters + trapped-tile log.
+            // trapped_tiles is an array of { tile, vid } entries
+            // recorded by _SweepRail / _SweepBridge / _SweepTunnel when
+            // a demolish refuses with ERR_VEHICLE_IN_THE_WAY; consumed
+            // by _SweepTrappedTrains after the per-tile loop.
+            trains_sold = 0, trains_crashed = 0,
+            trains_deferred = 0, trapped_tiles = [],
         };
         this.last_sweep_stats[cid] <- stats;
 
@@ -137,6 +150,12 @@ function MainGS::ProcessForeignInfraSweep() {
             this._SweepTile(t, cid, stats);
         }
 
+        // Stage 2.3b — sacrificial-crash pass for trains the per-tile
+        // sweep recorded as ERR_VEHICLE_IN_THE_WAY blockers (rail tiles
+        // + bridge/tunnel heads). De-dups by vid and applies the §S2-5
+        // step-3/4 mechanism. Defined in sweep_trains.nut.
+        this._SweepTrappedTrains(cid, stats);
+
         GSLog.Info("[sweep]   company " + cid + ": done. " +
                    "attempted=" + stats.attempted +
                    " cleared=" + stats.cleared +
@@ -150,7 +169,11 @@ function MainGS::ProcessForeignInfraSweep() {
                    " air=" + stats.airport +
                    " brg=" + stats.bridge +
                    " tun=" + stats.tunnel +
-                   " cargo_news=" + stats.cargo_news + ")");
+                   " cargo_news=" + stats.cargo_news +
+                   " trains_sold=" + stats.trains_sold +
+                   " trapped=" + stats.trapped_tiles.len() +
+                   " crashed=" + stats.trains_crashed +
+                   " deferred=" + stats.trains_deferred + ")");
     }
 
     if (!any_company_swept) {
@@ -289,6 +312,16 @@ function MainGS::_SweepTile(tile, owner, stats) {
 // Generic owner-mode DemolishTile + cost capture + refund.
 // Returns true on success, false on refusal.
 function MainGS::_SweepDemolish(tile, owner, stats, class_tag) {
+    // Snapshot vehicle-at-tile BEFORE attempting the demolish.
+    // Empirically the failed DemolishTile causes the engine to re-
+    // evaluate rail-block reservations, which can shift trains off
+    // the tile in the same call. A post-demolish lookup then finds no
+    // vehicle here and the trapped-tile recording silently no-ops.
+    // Pre-snapshot is cheap (one GSVehicleList scan) and keeps the
+    // trapped-train pass correct.
+    local pre_vid = ("trapped_tiles" in stats)
+                        ? this._SweepFindVehicleAt(tile, owner)
+                        : -1;
     local ok;
     local cost;
     {
@@ -307,14 +340,70 @@ function MainGS::_SweepDemolish(tile, owner, stats, class_tag) {
         }
     } else {
         stats.refused += 1;
-        if (Config.verbose_logging) {
-            GSLog.Info("[sweep]     " + class_tag + " (" +
-                       GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) +
-                       ") REFUSED — err=" + GSError.GetLastError() +
-                       " '" + GSError.GetLastErrorString() + "'");
+        local err = GSError.GetLastError();
+        local err_str = GSError.GetLastErrorString();
+        // Stage 2.3b — record vehicle-blocked tiles for the trapped-
+        // train sacrificial-crash pass. err=265 (ERR_VEHICLE_IN_THE_WAY)
+        // is the spike-verified code (s2.1 phase2a depot, phase2b3
+        // bridge). Other refusals (e.g. industry tile under foreign
+        // puppet) stay in `refused` only. Log unconditionally on
+        // refusal (small volume; helps diagnose unexpected codes).
+        local vid = -1;
+        if (err == GSError.ERR_VEHICLE_IN_THE_WAY && ("trapped_tiles" in stats)) {
+            // Prefer the PRE-demolish snapshot; fall back to a fresh
+            // lookup if the snapshot missed (vehicle joined the tile
+            // mid-tick, etc.). The post-demolish lookup may return -1
+            // for trains that the failed attempt shifted off the tile.
+            vid = pre_vid != -1 ? pre_vid : this._SweepFindVehicleAt(tile, owner);
+            if (vid != -1) {
+                stats.trapped_tiles.append({ tile = tile, vid = vid });
+            }
         }
+        GSLog.Info("[sweep]     " + class_tag + " (" +
+                   GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) +
+                   ") REFUSED — err=" + err + " '" + err_str + "'" +
+                   (vid != -1 ? " trapped_vid=" + vid : ""));
     }
     return ok;
+}
+
+// Stage 2.3b helper. Find a vehicle of company `owner` whose current
+// GSVehicle.GetLocation == `tile`. Returns -1 if none found. Used to
+// pair an ERR_VEHICLE_IN_THE_WAY refusal with the actual trapped
+// vehicle id for the sacrificial-crash pass.
+function MainGS::_SweepFindVehicleAt(tile, owner) {
+    // No GSVehicleList_Owner / GSVehicleList_Company variant exists
+    // (script_vehiclelist.hpp only offers _Station, _Waypoint, _Depot,
+    // _SharedOrders, _Group, _DefaultGroup). Iterate the global list
+    // and filter by owner + location. Cheap on small maps; on a
+    // populated 256x256 this is the dominant cost of the sweep — could
+    // be optimised later with a per-owner cached index, but the
+    // monthly cadence + small per-month vehicle delta keep it within
+    // budget for now.
+    //
+    // STATIONARY-ONLY filter: a moving train passing through a
+    // foreign tile in a single tick is NOT trapped — it'll move on
+    // next tick. Only flag vehicles whose current speed is zero
+    // (parked in a depot or genuinely stuck at a dead-end signal).
+    // Without this guard, every auto-orbiting train across the
+    // sweep's tiles triggers the sacrificial-crash machinery, which
+    // spends real money on depots / locos / signals that aren't
+    // perfectly recoverable when the crash doesn't fire (the
+    // sacrificial loco still exists in the new depot, accruing
+    // monthly maintenance; the divider signal cost wasn't captured;
+    // etc.). Tests for the trapped-train pass that need it to
+    // engage do so via synthesized trapped_tiles entries (see
+    // s2.3b_adjacent_depot.nut, s2.3b_bridge_trapped.nut) — they
+    // bypass this helper.
+    local vlist = GSVehicleList();
+    foreach (vid, _ in vlist) {
+        if (!GSVehicle.IsValidVehicle(vid)) continue;
+        if (GSVehicle.GetOwner(vid) != owner) continue;
+        if (GSVehicle.GetLocation(vid) != tile) continue;
+        if (GSVehicle.GetCurrentSpeed(vid) != 0) continue;
+        return vid;
+    }
+    return -1;
 }
 
 // Refund helper. demo_cost is positive (money A spent on demolish).
@@ -395,6 +484,12 @@ function MainGS::_SweepStation(tile, owner, stats) {
 
 function MainGS::_SweepDepot(tile, owner, stats, kind) {
     stats.depot += 1;
+    // Stage 2.3b Step 1 — for rail depots, evacuate parked trains
+    // (SellVehicle + refund) BEFORE attempting the demolish. Road and
+    // ship depots are 2.3c (different vehicle types, different APIs).
+    if (kind == "rail") {
+        this._SweepTrainsInDepot(tile, owner, stats);
+    }
     return this._SweepDemolish(tile, owner, stats, kind + "_depot");
 }
 

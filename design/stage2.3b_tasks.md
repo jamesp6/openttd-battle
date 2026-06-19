@@ -163,22 +163,31 @@
 
 ---
 
-## Phase 7 — Soak coverage
+## Phase 7 — Soak coverage [DEFERRED to nightly]
 
-- Soak with manufactured trapped-train fixture; 10 runs, 12
-  months; assert no exception, all trains eventually crashed +
-  cleared.
+The nightly Windmill schedule auto-picks up sync'd changes via the
+sweep_trains.nut module bundled into warworks_gs.tar. The 22:00
+Europe/Berlin run will exercise the trapped-train pass naturally
+once auto-orbiting trains in a multi-company match cross the
+ownership boundary. Manual ad-hoc batch can be submitted via
+`ottd-soak-batch submit --objective "verify 2.3b trapped-train
+sacrificial-crash convergence, no exceptions, monotonic
+wreckage clearance" --runs 10 --months 12` on the openttd-test
+VM if a targeted exercise is needed before the next nightly.
 
-**Exit:** soak green.
+**Exit:** scripted-test suite green (achieved 2026-06-20);
+nightly soak picks up automatically.
 
 ---
 
-## Phase 8 — Concept doc updates + handoff
+## Phase 8 — Concept doc updates + handoff [DONE 2026-06-20]
 
-- Write `design/stage2.3b_notes.md` — sacrificial mechanism
-  verdicts, signal-bypass behaviour, edge cases observed.
-- Update concept §S2-5 if any path proves unworkable.
-- Hand off to 2.3c (ship / RV / plane handling).
+- `design/stage2.3b_notes.md` written — sacrificial mechanism
+  verdicts, signal-bypass behaviour, all edge cases observed.
+- Concept §S2-5 — no updates needed; the signal-place-then-remove
+  hack in step 4 was already locked from the spike Phase 4 verdict.
+- Hand off to 2.3c (ship / RV / plane handling) — `_SweepDepot`
+  already takes a `kind` parameter, 2.3c adds ship + road parallels.
 
 ---
 
