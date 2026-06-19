@@ -330,6 +330,13 @@ class MainGS extends GSController {
     last_known_company_colour      = null;
     last_decay_day                 = -1;
 
+    // Stage 2.3a — last foreign-infrastructure sweep telemetry.
+    // Filled by ProcessForeignInfraSweep; consumed only by scripted
+    // tests (production never reads these). Not persisted on Save —
+    // each monthly sweep overwrites them.
+    last_sweep_stats               = null;
+    last_sweep_order               = null;
+
     // Stage 1.1 label tracking. 2026-06-13 redesign:
     //   outpost_labels       : industry_id -> "Red-3" string
     //   outpost_label_signs  : industry_id -> sign_id of the label
@@ -551,6 +558,7 @@ require("territory.nut");
 require("setup.nut");
 require("testharness.nut");
 require("combat.nut");
+require("sweep.nut");
 require("lifecycle.nut");
 
 

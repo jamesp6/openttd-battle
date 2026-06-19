@@ -102,6 +102,14 @@ function RunMonthCycle(gs, in_grace) {
     local boundary_owners = gs.ComputeBoundaryByOwner(gs.ownership_matrix);
     gs.ApplyBoundaryByOwner(boundary_owners);
 
+    // Stage 2.3a — foreign-infrastructure sweep. The production
+    // ProcessMonthEnd calls this just after ApplyBoundaryByOwner /
+    // CheckHQEnemyTerritoryLoss; mirroring that order here so
+    // scenarios driving the helper exercise the sweep alongside the
+    // territory pipeline. (Per-company grace skip is internal to
+    // ProcessForeignInfraSweep — callers pass no in_grace flag.)
+    gs.ProcessForeignInfraSweep();
+
     // Step 7: ScanAndDemolish was removed 2026-06-13 (user directive:
     // player infrastructure in neutral territory must NOT be cleared).
     // No demolition pass. Rails/stations on lost-territory tiles

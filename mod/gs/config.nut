@@ -520,6 +520,28 @@ Config <- {
     hq_relocation_months = 18,
 
     // ---------------------------------------------------------------
+    // Stage 2.3a — foreign-infrastructure sweep refund
+    // ---------------------------------------------------------------
+    //
+    // Concept §S2-5 calls for a "full refund of tile build cost" when
+    // the monthly sweep clears foreign infrastructure. The GS API
+    // exposes no retrospective build-cost lookup, so the sweep
+    // captures the engine-charged demolition cost via GSAccounting
+    // and refunds (demo_cost × this multiplier). Default 5 is a
+    // working approximation — build cost is typically 4-6× demolish
+    // cost for the affected classes (rail, signals, stations,
+    // depots, airports, bridges, tunnels). Tunable via the soak-rig
+    // config matrix:
+    //
+    //   sweep_refund_multiplier = 0   → no refund (owner eats demo cost)
+    //   sweep_refund_multiplier = 1   → demo-cost-zero-out (sweep is
+    //                                   free, no build-cost recovery)
+    //   sweep_refund_multiplier = 5   → ~build-cost refund (default)
+    //   sweep_refund_multiplier > 10  → over-refund (sweep profitable)
+    //
+    sweep_refund_multiplier = 5,
+
+    // ---------------------------------------------------------------
     // Logging
     // ---------------------------------------------------------------
 

@@ -300,6 +300,14 @@ function MainGS::ProcessMonthEnd() {
     // (The Stage 1.10 MonthlyHQSupplyTick was removed along with the
     // HQ-MATE-supply mechanism on 2026-06-01.)
 
+    // Stage 2.3a — §S2-5 foreign-infrastructure sweep. Runs every
+    // monthly tick (the function's own per-company loop applies the
+    // grace skip, so this call is unconditional here — a global
+    // in_grace early-return would suppress sweeping for companies
+    // whose grace has already expired in mixed-grace games). See
+    // mod/gs/sweep.nut for the full mechanic.
+    this.ProcessForeignInfraSweep();
+
     if (in_grace) {
         // Stage 2.2B (backlog #116, 2026-06-15) — refresh the Goals
         // window text during grace too, so the per-company % climbs

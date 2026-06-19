@@ -68,7 +68,8 @@ $expected = @(
     'util.nut', 'events.nut', 'victory.nut',
     'hq.nut', 'industries.nut', 'territory.nut',
     'setup.nut', 'testharness.nut',
-    'combat.nut', 'lifecycle.nut'
+    'combat.nut', 'lifecycle.nut',
+    'sweep.nut'
 )
 $missing = @()
 foreach ($name in $expected) {

@@ -150,12 +150,16 @@ from 2.1 verdict matrix.
 
 ---
 
-## Phase 6 — Concept doc updates + handoff
+## Phase 6 — Concept doc updates + handoff (2026-06-19, DONE)
 
-- Write `design/stage2.3a_notes.md` — implementation findings,
-  per-class verdicts.
-- Update concept §S2-5 if any per-class path proves unworkable.
-- Hand off to 2.3b (train sacrifice).
+- `design/stage2.3a_notes.md` written.
+- Concept §S2-5 untouched — every per-class path works as the 2.1
+  spike predicted; no mechanic divergence to record.
+- Handoff to 2.3b: `last_sweep_stats[cid]` per-class counters +
+  ascending-id iteration + tile-index ordering are stable hooks
+  2.3b can extend. Train-pre-sell pre-pass + sacrificial-crash
+  active path land there. See notes file §"What 2.3b / 2.3c need
+  to add on top of 2.3a".
 
 ---
 

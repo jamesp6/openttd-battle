@@ -45,21 +45,26 @@ class Harness {
 		GSLog.Info("[TEST] " + out);
 	}
 
-	// Open a case. Every assertion until the next Case() is attributed here.
+	// Open a case. Every assertion until the next Case() is attributed
+	// here. Case() does NOT bump _total — each assertion does, so the
+	// DONE line's total reflects the number of checks actually run
+	// (not the number of Case labels opened). A Case with N asserts
+	// counts as N tests; a Case with no asserts counts as 0.
 	function Case(name) {
 		this._current = name;
-		this._total++;
 		this._line("CASE " + name);
 		return this;
 	}
 
 	function _fail(reason) {
+		this._total++;
 		this._failed++;
 		this._line("FAIL " + this._current + " tick=" + this._tick() +
 		           " reason=" + reason);
 	}
 
 	function _pass() {
+		this._total++;
 		this._passed++;
 		this._line("PASS " + this._current);
 	}
