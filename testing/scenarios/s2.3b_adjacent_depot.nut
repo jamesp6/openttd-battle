@@ -110,10 +110,26 @@ function RunTests(t) {
 		"trapped-train machinery engaged: crashed=" + stats.trains_crashed +
 		" deferred=" + stats.trains_deferred);
 
-	t.Case("refund_positive");
-	t.AssertTrue(stats.refunded_total > 0,
-		"refunded_total > 0 includes depot + loco build cost refunds " +
-		"(got " + stats.refunded_total + ")");
+	// Spend discipline (playtest fix 2026-06-20): the trapped train here
+	// sits mid-row on the boxed spike fixture (stations both sides, map
+	// edge / fixture depot capping the ends) — there is NO aligned open
+	// track end to build a colinear sacrificial depot against, so the
+	// machinery correctly DEFERS without spending. The OLD perpendicular
+	// finder would have built a misaligned depot here (refund > 0) that
+	// could never produce a crash — wasted money. Assert the new,
+	// stricter contract:
+	//   - crashed  → a colinear depot WAS built → refund > 0
+	//   - deferred → nothing buildable → refund == 0 (no wasted spend)
+	t.Case("refund_matches_outcome");
+	if (stats.trains_crashed >= 1) {
+		t.AssertTrue(stats.refunded_total > 0,
+			"crash built an aligned depot → refund > 0 (got " +
+			stats.refunded_total + ")");
+	} else {
+		t.AssertTrue(stats.refunded_total == 0,
+			"deferred → no misaligned depot built → refund == 0 (got " +
+			stats.refunded_total + ")");
+	}
 
 	// Best-effort assertion — passes if the engine cooperated, doesn't
 	// fail the scenario otherwise. The crash outcome is sampled by

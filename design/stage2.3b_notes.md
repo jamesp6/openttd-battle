@@ -8,6 +8,66 @@ the bridge/tunnel defer fallback). Ship + plane + RV handling stays in
 
 ---
 
+## Session log — 2026-06-20 (PM) — crash-geometry fix
+
+Playtest reported the crash mechanism "did not work very well." Root
+cause: `_SweepFindAdjacentDepotSite` placed the sacrificial depot at a
+PERPENDICULAR off-axis neighbour (depot exit faced AWAY from the
+trapped train's track), so the sacrificial loco exited sideways and
+could never reserve a straight path into the train. Worked by luck on
+a straight orthogonal row; failed on stations, diagonal track, and
+bridge heads — exactly the playtest symptom.
+
+Fix — detect the track ENDS and place the depot COLINEAR:
+- `_SweepOrthoDir(a, b)` — unit tile-index step (±1 / ±mx) from a
+  toward b when colinear.
+- `_SweepTrackAxisDirs(tile)` — returns the track-end directions at a
+  tile: bridge/tunnel span via `GetOtherBridgeEnd`/`GetOtherTunnelEnd`;
+  rail station via `GetRailStationDirection`; plain/corner rail via
+  `GetRailTracks` TrackBits (straight bits → axis; the four corner
+  bits each map to their two orthogonal edges, covering diagonal
+  track).
+- `_SweepIsThroughRail(tile)` — plain rail / station / waypoint the
+  loco can travel through (depot excluded).
+- `_SweepFindAdjacentDepotSite` rewritten: walk each axis direction
+  THROUGH plain rail, stations and bridge/tunnel spans (jump to the
+  far end) to the true track end, then drop the depot on the first
+  clear flat tile past it, fronting the last track tile. Requires
+  depot_front != trapped (≥1 track tile for the divider signal).
+- `_SweepFindExtensionDepotSite` rewritten COLINEAR: when no clear
+  tile exists at an open end, lay connecting rail STRAIGHT along the
+  axis then place the depot colinear at the end. Old version laid a
+  perpendicular spur — the same root bug — now removed.
+- `_SweepFindSignalTile` now requires PLAIN rail for the signal tile
+  (stations/waypoints report IsRailTile=true but reject BuildSignal).
+
+New scenario `s2.3b_crash_geometry.nut` (21 cases): builds straight,
+station, diagonal (corner), and bridge shapes in scratch flat land and
+asserts, deterministically (no flaky crash-event timing): (1) axis
+detection returns the correct track-end directions; (2) the depot site
+is colinear with the axis and rail-connected back to the trapped tile,
+depot one step back along the same axis. Initially reproduced the bug
+(straight depot placed `mx` off-axis; station/diagonal/bridge → null),
+green after the fix.
+
+Updated two integration scenarios for the stricter contract:
+- `s2.3b_extension_path.nut` — rebuilt around a single-rail stub where
+  the track ends at the train: adjacent finder now correctly returns
+  null, extension lays one colinear rail and returns an aligned site.
+- `s2.3b_adjacent_depot.nut` — a train boxed mid-row (no aligned open
+  end) now DEFERS with zero spend; assertion changed from
+  "refund > 0 always" to "crashed → refund > 0; deferred → refund ==
+  0 (no wasted misaligned depot)." This encodes the improvement: the
+  old code wasted money building a depot that could never crash.
+
+Behaviour change: a fully-boxed trapped train (stations/edges capping
+every track end, no clear land to extend onto) now defers cleanly
+instead of spending on an unusable perpendicular depot. Real trapped
+trains (open track ends, bridge approaches) get a colinear depot and a
+real crash path.
+
+---
+
 ## Session log — 2026-06-20
 
 Single session took Stage 2.3b from "Phase 0 prereqs green" to "Phase 6

@@ -1,6 +1,6 @@
 /*
  * s2.3b_extension_path.nut — Stage 2.3b Phase 4 (extension-rail
- *                            fallback).
+ *                            fallback, COLINEAR).
  * @long
  * @requires-grf
  * @requires-company:2
@@ -8,30 +8,67 @@
  * @seed:17
  * @map:6
  *
- * Source: design/stage2.3b_tasks.md Phase 4.
+ * Source: design/stage2.3b_tasks.md Phase 4 + playtest fix 2026-06-20.
  *
- * Asserts that when an adjacent-buildable site is unavailable,
- * _SweepFindExtensionDepotSite probes outward along the rail
- * direction, lays extension rail, and returns a viable depot site
- * with extension_tiles populated.
+ * When the track ends right at the trapped train (no clear depot tile
+ * with a rail tile already between), the adjacent-aligned finder
+ * returns null and the extension fallback must lay connecting rail
+ * COLINEAR with the track axis, then place the depot at the end —
+ * depot exit, extension rail, and the train's track all on one
+ * straight line.
  *
- * Function-level test: directly call _SweepFindAdjacentDepotSite +
- * _SweepFindExtensionDepotSite on contrived geometry, assert their
- * return values. The full crash flow's integration is verified by
- * s2.3b_adjacent_depot + the soak coverage; this scenario focuses on
- * the extension-search predicate alone.
- *
- * The spike fixture's main rail row at y=base_y-4 has gap tiles at
- * x=base_x+3..base_x+7. We mark one specific gap tile as trapped,
- * with NO adjacent rail tile (because the rail row is the only rail
- * around) — _SweepFindAdjacentDepotSite returns null (no adjacent
- * rail neighbour that isn't the trapped tile itself). Then
- * _SweepFindExtensionDepotSite probes along the row, laying
- * extension rail, and returns a site.
+ * Fixture: a single plain-rail stub in scratch flat land with clear
+ * land on both sides. The track "ends" at the stub tile itself, so:
+ *   - _SweepFindAdjacentDepotSite returns null (no rail between a
+ *     clear tile and the train).
+ *   - _SweepFindExtensionDepotSite lays one rail tile outward and
+ *     returns an aligned site (depot one step further, fronting the
+ *     newly-laid rail).
  */
 require("modgs.nut");
 require("builder.nut");
 require("sweep_fixture.nut");
+
+// Aligned-site predicate (same as s2.3b_crash_geometry).
+function _aligned(info, trapped) {
+	if (info == null) return false;
+	local mx = GSMap.GetMapSizeX();
+	local f = info.depot_front, d = info.depot_tile;
+	local fx = GSMap.GetTileX(f), fy = GSMap.GetTileY(f);
+	local tx = GSMap.GetTileX(trapped), ty = GSMap.GetTileY(trapped);
+	local dt;
+	if (fy == ty && fx != tx)      dt = (tx > fx) ? 1 : -1;
+	else if (fx == tx && fy != ty) dt = (ty > fy) ? mx : -mx;
+	else return false;
+	if (d != f - dt) return false;
+	local cur = f;
+	for (local i = 0; i < 40; i++) {
+		if (cur == trapped) return true;
+		if (!GSRail.IsRailTile(cur)) return false;
+		cur += dt;
+		if (!GSMap.IsValidTile(cur)) return false;
+	}
+	return false;
+}
+
+function _flat_rect(cx, cy, w, h, maxr) {
+	for (local r = 0; r <= maxr; r++)
+		for (local dx = -r; dx <= r; dx++)
+			for (local dy = -r; dy <= r; dy++) {
+				if (r > 0 && dx > -r && dx < r && dy > -r && dy < r) continue;
+				local ox = cx + dx, oy = cy + dy;
+				if (ox < 2 || oy < 2) continue;
+				local ok = true;
+				for (local x = 0; x < w && ok; x++)
+					for (local y = 0; y < h && ok; y++) {
+						local tl = GSMap.GetTileIndex(ox + x, oy + y);
+						if (!GSMap.IsValidTile(tl) || !GSTile.IsBuildable(tl) ||
+						    GSTile.GetSlope(tl) != GSTile.SLOPE_FLAT) ok = false;
+					}
+				if (ok) return GSMap.GetTileIndex(ox, oy);
+			}
+	return -1;
+}
 
 function RunTests(t) {
 	local fx = SweepFixtureSetup(t, false);
@@ -39,51 +76,48 @@ function RunTests(t) {
 	local gs = fx.gs;
 	local A  = fx.A;
 	local b  = fx.b;
+	local railtype = GSRail.GetRailType(b.track_middle);
+	local NE_SW = GSRail.RAILTRACK_NE_SW;
 
-	// Trapped tile: one of the gap rail tiles (bx+5, by-4).
-	local trapped_tile = GSMap.GetTileIndex(b.base_x + 5, b.base_y - 4);
-
-	// The adjacent-depot predicate looks for a NEIGHBOUR-OF-NEIGHBOUR
-	// pattern: R (rail tile, plain track, adjacent to trapped) + D
-	// (buildable, adjacent to R, not trapped). For trapped at (bx+5,
-	// by-4), R candidates are (bx+4, by-4) and (bx+6, by-4) (both
-	// plain rail). D candidates around those would be the rail row's
-	// neighbours. Should succeed.
-	t.Case("adjacent_site_found");
-	local adj = gs._SweepFindAdjacentDepotSite(trapped_tile);
-	t.AssertTrue(adj != null,
-		"adjacent site found for mid-gap trapped tile");
-	if (adj != null) {
-		t.Case("adjacent_site_depot_front_not_trapped");
-		t.AssertTrue(adj.depot_front != trapped_tile,
-			"depot_front separate from trapped (signal-hack viable)");
+	// Scratch strip: 5 wide, build a single plain rail at the middle so
+	// both neighbours are clear (track ends at the stub).
+	local nw = _flat_rect(b.base_x, b.base_y - 16, 5, 1, 30);
+	t.Case("scratch_area_found");
+	t.AssertTrue(nw != -1, "found scratch strip");
+	if (nw == -1) return;
+	local ox = GSMap.GetTileX(nw), oy = GSMap.GetTileY(nw);
+	local trapped_tile = GSMap.GetTileIndex(ox + 2, oy);   // middle
+	{
+		local cm = GSCompanyMode(A);
+		GSRail.SetCurrentRailType(railtype);
+		GSRail.BuildRailTrack(trapped_tile, NE_SW);
 	}
+	t.Case("stub_is_isolated_rail");
+	t.AssertTrue(GSRail.IsRailTile(trapped_tile) &&
+		!GSRail.IsRailTile(GSMap.GetTileIndex(ox + 1, oy)) &&
+		!GSRail.IsRailTile(GSMap.GetTileIndex(ox + 3, oy)),
+		"single rail stub with clear neighbours");
 
-	// Now construct a setup where adjacent search MUST fall through
-	// to extension: pick a trapped tile that's isolated. Easiest: use
-	// the EAST end of the gap (bx+7, by-4) and demolish (bx+8) which
-	// is station B's NW edge. The plain-rail neighbours of (bx+7) on
-	// the row are (bx+6) and (bx+8). (bx+8) is currently station B (a
-	// rail station tile, not plain track) — already rejected by the
-	// filter. (bx+6) is plain rail. So adjacent search MIGHT still
-	// find (bx+6) as R. To force extension, we'd need to demolish all
-	// adjacent rail. Skip that — instead, just call the extension
-	// function directly and assert it produces a site.
-	t.Case("extension_function_produces_site");
-	local synth_stats = {
-		refunded_total = 0,
-	};
-	local ext = gs._SweepFindExtensionDepotSite(trapped_tile, A,
-	                                            synth_stats, 5);
-	// Extension may return null if surroundings don't permit; the
-	// adjacent path likely already covers this geometry. Accept both
-	// outcomes — non-null means the function works; null means the
-	// adjacent path is sufficient and extension wasn't exercised.
-	GSLog.Info("[extension_path] adjacent=" + (adj == null ? "null" :
-	           "depot=" + adj.depot_tile + "+front=" + adj.depot_front) +
-	           " extension=" + (ext == null ? "null" :
-	           "depot=" + ext.depot_tile + " ext_tiles=" +
-	           ext.extension_tiles.len()));
-	t.AssertTrue(adj != null || ext != null,
-		"at least one of adjacent / extension returns a viable site");
+	// Adjacent-aligned finder: track ends at the train, no rail between
+	// a clear tile and the train → null (extension is required).
+	t.Case("adjacent_returns_null");
+	local adj = gs._SweepFindAdjacentDepotSite(trapped_tile);
+	t.AssertTrue(adj == null,
+		"adjacent finder returns null when track ends at the train " +
+		(adj == null ? "" : "(got front=" + adj.depot_front + ")"));
+
+	// Extension fallback: lays one colinear rail tile, returns aligned
+	// site fronting it.
+	t.Case("extension_produces_aligned_site");
+	local synth = { refunded_total = 0 };
+	local ext = gs._SweepFindExtensionDepotSite(trapped_tile, A, synth, 5);
+	t.AssertTrue(ext != null && _aligned(ext, trapped_tile),
+		"extension returns colinear aligned site " +
+		(ext == null ? "(null)" :
+		 "(front=" + ext.depot_front + " depot=" + ext.depot_tile +
+		 " laid=" + ext.extension_tiles.len() + ")"));
+
+	t.Case("extension_laid_rail");
+	t.AssertTrue(ext != null && ext.extension_tiles.len() >= 1,
+		"extension actually laid >= 1 connecting rail tile");
 }

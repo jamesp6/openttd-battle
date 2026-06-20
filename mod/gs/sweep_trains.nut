@@ -517,129 +517,236 @@ function MainGS::_SweepPollForCrash(sacrificial, trapped_vid, owner, stats,
 
 // --- helpers -------------------------------------------------------
 
-// Find a viable adjacent-depot site for the §S2-5 step-3a path.
-//
-// The signal-place-then-remove hack (spike Phase 4) requires the
-// depot to be one rail-tile REMOVED from the trapped train, with at
-// least one rail tile between depot_front and trapped_tile so a
-// divider signal can split the block. A depot whose front IS the
-// trapped tile (depot_front == trapped_tile) leaves no room — the
-// hack can't fire and the trains alternate forever per Phase 4.
-//
-// Strategy:
-//   1. For each orthogonally-adjacent neighbour R of trapped_tile
-//      that IS a rail tile (the train's rail line continues there):
-//   2.   For each orthogonally-adjacent neighbour D of R that is
-//        FLAT BUILDABLE and not the trapped tile itself:
-//   3.     Return { depot_tile=D, depot_front=R, extension_tiles=[] }
-//
-// This puts D off-rail, R on the rail row one tile from trapped,
-// satisfying the signal-hack geometry. If no such (R, D) pair exists,
-// the caller falls back to _SweepFindExtensionDepotSite (Phase 4b).
-function MainGS::_SweepFindAdjacentDepotSite(trapped_tile) {
+// Unit orthogonal tile-index step (±1 or ±mx) pointing from tile `a`
+// toward tile `b`, when they share a row or column. -1/+1 along X
+// (east/west), -mx/+mx along Y (north/south). Returns 0 if not
+// orthogonally colinear (shouldn't happen for bridge/tunnel ends,
+// which are always straight).
+function MainGS::_SweepOrthoDir(a, b) {
     local mx = GSMap.GetMapSizeX();
-    local rail_neighbours = [
-        trapped_tile - 1, trapped_tile + 1,
-        trapped_tile - mx, trapped_tile + mx,
-    ];
-    foreach (R in rail_neighbours) {
-        if (!GSMap.IsValidTile(R)) continue;
-        if (!GSRail.IsRailTile(R)) continue;
-        if (GSRail.IsRailDepotTile(R)) continue;   // can't build depot adjacent to depot
-        // Signals only attach to plain rail track. Stations + waypoints
-        // return IsRailTile=true but reject BuildSignal with err=2
-        // ERR_PRECONDITION_FAILED.
-        if (GSTile.IsStationTile(R)) continue;
-        if (GSRail.IsRailWaypointTile(R)) continue;
-        local d_neighbours = [R - 1, R + 1, R - mx, R + mx];
-        foreach (D in d_neighbours) {
-            if (D == trapped_tile) continue;
-            if (!GSMap.IsValidTile(D)) continue;
-            if (!GSTile.IsBuildable(D)) continue;
-            if (GSTile.GetSlope(D) != GSTile.SLOPE_FLAT) continue;
-            return { depot_tile = D, depot_front = R, extension_tiles = [] };
+    local ax = GSMap.GetTileX(a), ay = GSMap.GetTileY(a);
+    local bx = GSMap.GetTileX(b), by = GSMap.GetTileY(b);
+    if (ay == by && ax != bx) return (bx > ax) ? 1 : -1;
+    if (ax == bx && ay != by) return (by > ay) ? mx : -mx;
+    return 0;
+}
+
+// Detect the orthogonal axis direction(s) the track at `tile`
+// connects to — the "ends of the track the train is placed on"
+// (playtest bug 2026-06-20). Returns an array of unit tile-index
+// steps (±1 / ±mx). The sacrificial depot must be laid colinear with
+// ONE of these so the depot exit feeds straight into the trapped
+// train's track.
+//
+//   - Bridge / tunnel head: the span runs straight; the reachable
+//     approach is OFF the near head, away from the far end. Returns
+//     the single outbound direction (-dir-toward-other-end).
+//   - Rail station: GetRailStationDirection gives the platform axis
+//     (NE_SW → X, NW_SE → Y); both directions along it are ends.
+//   - Plain / corner rail: GetRailTracks is a TrackBits mask. The two
+//     straight bits map to their axis; the four corner bits each
+//     connect two orthogonal edges (e.g. NW_NE connects the NW and
+//     NE edges). Diagonal track is a run of corner pieces, so a
+//     corner's two edges are the directions a sacrificial loco can
+//     approach from.
+function MainGS::_SweepTrackAxisDirs(tile) {
+    local mx = GSMap.GetMapSizeX();
+    // NE neighbour = -1 (X-), SW = +1 (X+), NW = -mx (Y-), SE = +mx (Y+).
+    if (GSBridge.IsBridgeTile(tile)) {
+        local dir = this._SweepOrthoDir(tile, GSBridge.GetOtherBridgeEnd(tile));
+        return (dir != 0) ? [-dir] : [];
+    }
+    if (GSTunnel.IsTunnelTile(tile)) {
+        local dir = this._SweepOrthoDir(tile, GSTunnel.GetOtherTunnelEnd(tile));
+        return (dir != 0) ? [-dir] : [];
+    }
+    if (GSRail.IsRailStationTile(tile)) {
+        local sd = GSRail.GetRailStationDirection(tile);
+        if (sd == GSRail.RAILTRACK_NE_SW) return [-1, 1];
+        return [-mx, mx];
+    }
+    local tr = GSRail.GetRailTracks(tile);
+    local dirs = [];
+    local add = function(arr, v) {
+        foreach (e in arr) if (e == v) return;
+        arr.append(v);
+    };
+    if (tr & GSRail.RAILTRACK_NE_SW) { add(dirs, -1);  add(dirs, 1);  }
+    if (tr & GSRail.RAILTRACK_NW_SE) { add(dirs, -mx); add(dirs, mx); }
+    if (tr & GSRail.RAILTRACK_NW_NE) { add(dirs, -mx); add(dirs, -1); }  // NW + NE
+    if (tr & GSRail.RAILTRACK_SW_SE) { add(dirs, 1);   add(dirs, mx); }  // SW + SE
+    if (tr & GSRail.RAILTRACK_NW_SW) { add(dirs, -mx); add(dirs, 1);  }  // NW + SW
+    if (tr & GSRail.RAILTRACK_NE_SE) { add(dirs, -1);  add(dirs, mx); }  // NE + SE
+    return dirs;
+}
+
+// True if `tile` is part of a continuous rail line (plain track,
+// station, or waypoint) — i.e. the sacrificial loco can travel
+// through it. Depots are excluded (they cap the line). Bridge/tunnel
+// handled separately by the caller (span jump).
+function MainGS::_SweepIsThroughRail(tile) {
+    if (!GSRail.IsRailTile(tile)) return false;
+    if (GSRail.IsRailDepotTile(tile)) return false;
+    return true;
+}
+
+// Find a viable AXIS-ALIGNED depot site for the §S2-5 step-3a path
+// (playtest fix 2026-06-20).
+//
+// Walk along each track-axis direction from the trapped tile, passing
+// THROUGH plain rail, stations, waypoints and bridge/tunnel spans
+// (jumping across to the far end), until reaching the first clear flat
+// tile past the end of the track. Place the depot there, fronting the
+// last track tile — so the depot's exit track is colinear with the
+// trapped train's line and the sacrificial loco drives straight at it.
+//
+// Requires depot_front != trapped_tile (≥1 track tile between depot
+// and train, so a divider signal has somewhere to sit). If the track
+// ends right at the trapped tile in a direction (no room), that
+// direction is skipped; the caller falls back to
+// _SweepFindExtensionDepotSite which lays connecting rail.
+//
+// Returns { depot_tile, depot_front, extension_tiles=[], axis_dt } or
+// null.
+function MainGS::_SweepFindAdjacentDepotSite(trapped_tile) {
+    local dirs = this._SweepTrackAxisDirs(trapped_tile);
+    foreach (dt in dirs) {
+        local cur = trapped_tile;   // last confirmed track tile
+        local guard = 0;
+        while (guard++ < 60) {
+            local nxt = cur + dt;
+            if (!GSMap.IsValidTile(nxt)) break;
+
+            // Bridge / tunnel span: jump across to the far head and keep
+            // walking the same axis.
+            if (GSBridge.IsBridgeTile(nxt)) {
+                local far = GSBridge.GetOtherBridgeEnd(nxt);
+                // far end is several tiles along dt; advance cur to it.
+                cur = far;
+                continue;
+            }
+            if (GSTunnel.IsTunnelTile(nxt)) {
+                local far = GSTunnel.GetOtherTunnelEnd(nxt);
+                cur = far;
+                continue;
+            }
+
+            // Through-rail (plain / station / waypoint): keep walking.
+            if (this._SweepIsThroughRail(nxt)) {
+                cur = nxt;
+                continue;
+            }
+
+            // A rail depot caps the line — can't pass, can't depot here.
+            if (GSRail.IsRailDepotTile(nxt)) break;
+
+            // First non-rail tile: candidate depot site if clear + flat
+            // and there is at least one track tile (cur) between it and
+            // the trapped train.
+            if (cur != trapped_tile &&
+                GSTile.IsBuildable(nxt) &&
+                GSTile.GetSlope(nxt) == GSTile.SLOPE_FLAT) {
+                return {
+                    depot_tile = nxt,
+                    depot_front = cur,
+                    extension_tiles = [],
+                    axis_dt = dt,
+                };
+            }
+            break;   // blocked (water, building, or track ends at train)
         }
     }
     return null;
 }
 
-// Extension-rail fallback. Walk along the rail track direction laying
-// extra rail tiles outward from the trapped tile, stopping at the
-// first extension whose neighbour offers a buildable adjacent site.
-// Budget = max extension tiles laid.
+// Extension-rail fallback (playtest fix 2026-06-20 — now COLINEAR).
+//
+// Used when _SweepFindAdjacentDepotSite finds no clear depot tile past
+// an open track end (e.g. the track ends right at the trapped train,
+// or the only clear land is one tile too far). Walks each track-axis
+// direction, laying connecting rail STRAIGHT along the axis, then
+// places the depot colinear at the end — depot exit, extension rail,
+// and the trapped train's track all share one straight line so the
+// sacrificial loco drives directly at the train.
+//
+// Old behaviour laid a perpendicular spur and opened the depot AWAY
+// from the line — the depot exit never connected to the train's track,
+// which is the root cause this fix addresses. Aligned placement is now
+// used here too, not just in the adjacent finder.
+//
+// Budget = max colinear rail tiles laid before giving up a direction.
 function MainGS::_SweepFindExtensionDepotSite(trapped_tile, owner, stats,
                                               budget) {
-    local mx = GSMap.GetMapSizeX();
-    // Probe in all four cardinal directions; first success wins.
-    local dirs = [
-        { dt = -1, name = "W" },
-        { dt =  1, name = "E" },
-        { dt = -mx, name = "N" },
-        { dt =  mx, name = "S" },
-    ];
-    foreach (d in dirs) {
-        local extension = [];
-        local prev_tile = trapped_tile;
-        for (local step = 1; step <= budget; step++) {
-            local candidate = trapped_tile + d.dt * step;
-            if (!GSMap.IsValidTile(candidate)) break;
-            // Lay rail from prev_tile through candidate to the next step.
-            local next_tile = trapped_tile + d.dt * (step + 1);
-            if (!GSMap.IsValidTile(next_tile)) break;
+    local dirs = this._SweepTrackAxisDirs(trapped_tile);
+    foreach (dt in dirs) {
+        // Walk to the existing track end along this axis (through
+        // plain rail, stations, bridge/tunnel spans).
+        local end = trapped_tile;
+        local guard = 0;
+        while (guard++ < 60) {
+            local nxt = end + dt;
+            if (!GSMap.IsValidTile(nxt)) { end = -1; break; }
+            if (GSBridge.IsBridgeTile(nxt)) { end = GSBridge.GetOtherBridgeEnd(nxt); continue; }
+            if (GSTunnel.IsTunnelTile(nxt)) { end = GSTunnel.GetOtherTunnelEnd(nxt); continue; }
+            if (this._SweepIsThroughRail(nxt)) { end = nxt; continue; }
+            break;   // nxt is the first non-track tile past the end
+        }
+        if (end == -1) continue;
 
-            // BuildRailTrack/BuildRail requires a tile that's buildable
-            // or already plain rail. Signal-able rail is plain track
-            // only — station/depot/waypoint rail tiles refuse
-            // BuildSignal with ERR_PRECONDITION_FAILED. Reject those
-            // outright; the extension walks past them by laying NEW
-            // rail only on fresh-buildable tiles.
-            local already_plain_rail = GSRail.IsRailTile(candidate) &&
-                                       !GSTile.IsStationTile(candidate) &&
-                                       !GSRail.IsRailDepotTile(candidate) &&
-                                       !GSRail.IsRailWaypointTile(candidate);
-            local is_station_like = (GSTile.IsStationTile(candidate) ||
-                                     GSRail.IsRailDepotTile(candidate) ||
-                                     GSRail.IsRailWaypointTile(candidate));
-            if (is_station_like) break;   // can't sign here, can't lay over, give up this dir
-            if (!already_plain_rail) {
-                if (!GSTile.IsBuildable(candidate)) break;
-                if (GSTile.GetSlope(candidate) != GSTile.SLOPE_FLAT) break;
+        // Lay colinear rail outward from `end`, one tile at a time, then
+        // try to drop the depot on the next clear tile fronting the last
+        // rail. Stop at budget or first blocked tile.
+        local prev = end;
+        local laid = [];
+        for (local step = 1; step <= budget; step++) {
+            local cand = end + dt * step;
+            local beyond = end + dt * (step + 1);
+            if (!GSMap.IsValidTile(cand) || !GSMap.IsValidTile(beyond)) break;
+
+            // Stop if we run into station/depot/waypoint/bridge/tunnel —
+            // can't lay plain rail over them.
+            if (GSTile.IsStationTile(cand) || GSRail.IsRailDepotTile(cand) ||
+                GSRail.IsRailWaypointTile(cand) || GSBridge.IsBridgeTile(cand) ||
+                GSTunnel.IsTunnelTile(cand)) break;
+
+            // `cand` must become plain rail. If not already, build it
+            // colinear (BuildRail straight from prev through cand to
+            // beyond keeps the piece on the axis).
+            if (!GSRail.IsRailTile(cand)) {
+                if (!GSTile.IsBuildable(cand) ||
+                    GSTile.GetSlope(cand) != GSTile.SLOPE_FLAT) break;
                 local rail_ok;
                 local rail_cost;
                 {
-                    local cm = GSCompanyMode(owner);
+                    local cm  = GSCompanyMode(owner);
                     local acc = GSAccounting();
-                    rail_ok = GSRail.BuildRail(prev_tile, candidate, next_tile);
+                    GSRail.SetCurrentRailType(GSRail.GetRailType(trapped_tile));
+                    rail_ok = GSRail.BuildRail(prev, cand, beyond);
                     rail_cost = acc.GetCosts();
                 }
                 if (!rail_ok) break;
-                extension.append(candidate);
+                laid.append(cand);
                 if (rail_cost > 0) {
                     GSCompany.ChangeBankBalance(owner, rail_cost,
-                        GSCompany.EXPENSES_CONSTRUCTION, candidate);
+                        GSCompany.EXPENSES_CONSTRUCTION, cand);
                     stats.refunded_total += rail_cost;
                 }
             }
-            // Look for a buildable neighbour off this candidate
-            // (orthogonal, NOT along the extension direction so the
-            // depot opens AWAY from the line).
-            local off_neighbours;
-            if (d.dt == 1 || d.dt == -1) {
-                off_neighbours = [candidate - mx, candidate + mx];
-            } else {
-                off_neighbours = [candidate - 1, candidate + 1];
-            }
-            foreach (n in off_neighbours) {
-                if (!GSMap.IsValidTile(n)) continue;
-                if (!GSTile.IsBuildable(n)) continue;
-                if (GSTile.GetSlope(n) != GSTile.SLOPE_FLAT) continue;
+
+            // Now `cand` is rail. If `beyond` is clear flat, depot goes
+            // there fronting cand — colinear, with cand (plain rail) as
+            // the signal-able divider between depot and train.
+            if (!GSRail.IsRailTile(beyond) &&
+                GSTile.IsBuildable(beyond) &&
+                GSTile.GetSlope(beyond) == GSTile.SLOPE_FLAT) {
                 return {
-                    depot_tile = n,
-                    depot_front = candidate,
-                    extension_tiles = extension,
+                    depot_tile = beyond,
+                    depot_front = cand,
+                    extension_tiles = laid,
+                    axis_dt = dt,
                 };
             }
-            prev_tile = candidate;
+            prev = cand;
         }
     }
     return null;
@@ -730,8 +837,15 @@ function MainGS::_SweepFindSignalTile(from, to) {
         local next = cur + dt;
         if (!GSMap.IsValidTile(next)) return null;
         if (cur == to) return null;
-        if (GSRail.IsRailTile(cur) && GSRail.IsRailTile(next)) {
-            // Make sure `next` isn't already past `to`.
+        // Signal tile must be PLAIN rail — stations / waypoints / depots
+        // report IsRailTile=true but reject BuildSignal (err=2
+        // ERR_PRECONDITION_FAILED). `next` only needs to be rail-ish so
+        // the signal has a facing direction.
+        local plain = GSRail.IsRailTile(cur) &&
+                      !GSTile.IsStationTile(cur) &&
+                      !GSRail.IsRailWaypointTile(cur) &&
+                      !GSRail.IsRailDepotTile(cur);
+        if (plain && GSRail.IsRailTile(next)) {
             return { tile = cur, front = next };
         }
         cur = next;
