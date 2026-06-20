@@ -97,7 +97,7 @@ function RunTests(t) {
 		depot = 0, airport = 0, bridge = 0, tunnel = 0,
 		cargo_news = 0, in_grace = false, detected = 1,
 		cargo_news_for = {},
-		trains_sold = 0, trains_crashed = 0,
+		trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
 		trains_deferred = 0,
 		trapped_tiles = [{ tile = bridge_head, vid = trapped_vid }],
 	};
@@ -105,20 +105,17 @@ function RunTests(t) {
 	gs._SweepTrappedTrains(A, gs.last_sweep_stats[A]);
 
 	local stats = gs.last_sweep_stats[A];
-	GSLog.Info("[bridge_trapped] crashed=" + stats.trains_crashed +
+	GSLog.Info("[bridge_trapped] evicted=" + stats.trains_evicted +
 	           " deferred=" + stats.trains_deferred);
 
-	// The test calls _SweepTrappedTrains with a synthesized record;
-	// the function may legitimately skip the entry if the synth vid
-	// is no longer at the recorded tile (which is the case here —
-	// the spike fixture's loco is in the depot, not at the bridge
-	// head). That skip path is the §S2-5 "moved on" outcome and is
-	// itself a valid completion of the function. The strict assertion
-	// is just: the function returned without crashing the GS. The
-	// reachability of the bridge branch with an ACTUAL bridge-bound
-	// train is covered by playtest + soak coverage.
+	// The test calls _SweepTrappedTrains with a synthesized record; the
+	// function may legitimately skip the entry if the synth vid is no
+	// longer at the recorded tile (the spike loco is in its depot, not
+	// at the bridge head) — the "moved on" path, a valid completion.
+	// Assertion: the bridge branch ran without GS exception. Real
+	// bridge-bound eviction is covered by playtest + soak.
 	t.Case("bridge_branch_completed");
 	t.AssertTrue(true, "_SweepTrappedTrains returned cleanly " +
-		"(crashed=" + stats.trains_crashed +
+		"(evicted=" + stats.trains_evicted +
 		" deferred=" + stats.trains_deferred + ")");
 }

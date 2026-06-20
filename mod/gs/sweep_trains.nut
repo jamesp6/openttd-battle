@@ -178,11 +178,11 @@ function MainGS::_SweepTrappedTrains(owner, stats) {
     if (stats.trapped_tiles.len() == 0) return;
 
     GSLog.Info("[sweep_trains]   company " + owner + ": " +
-               stats.trapped_tiles.len() + " trapped train(s) to sacrifice.");
+               stats.trapped_tiles.len() + " trapped train(s) to evict.");
 
     // De-dup by vehicle id — a long train spans multiple tiles, each
     // tile might independently appear in trapped_tiles, but the
-    // sacrificial-crash should fire once per train.
+    // eviction should fire once per train.
     local seen = {};
     foreach (entry in stats.trapped_tiles) {
         local vid = entry.vid;
@@ -216,97 +216,84 @@ function MainGS::_SweepTrappedTrains(owner, stats) {
         local on_structure = GSBridge.IsBridgeTile(trapped_tile) ||
                              GSTunnel.IsTunnelTile(trapped_tile);
         if (on_structure) {
-            // Try the per-Phase-5 budget probe: probe Phase 4 with a
-            // small budget (4) — if no adjacent or short-range
-            // extension succeeds, defer to next month.
-            if (!this._SweepCrashTrapped(trapped_tile, vid, owner, stats, 4)) {
+            // Bridge/tunnel: small extension budget (4); defer if no
+            // aligned depot site reachable.
+            if (!this._SweepEvacuateTrapped(trapped_tile, vid, owner, stats, 4)) {
                 stats.trains_deferred += 1;
                 GSLog.Info("[sweep_trains]     vid=" + vid +
                            " on bridge/tunnel @ (" +
                            GSMap.GetTileX(trapped_tile) + "," +
                            GSMap.GetTileY(trapped_tile) +
-                           ") — deferred to next month (Phase 5 fallback).");
+                           ") — deferred to next month.");
             }
             continue;
         }
 
-        // Non-bridge/tunnel trapped trains: full extension-rail budget
-        // (10 tiles) for the §S2-5 step-3b fallback.
-        if (!this._SweepCrashTrapped(trapped_tile, vid, owner, stats, 10)) {
+        // Non-bridge/tunnel trapped trains: full extension-rail budget.
+        if (!this._SweepEvacuateTrapped(trapped_tile, vid, owner, stats, 10)) {
             stats.trains_deferred += 1;
             GSLog.Info("[sweep_trains]     vid=" + vid + " @ (" +
                        GSMap.GetTileX(trapped_tile) + "," +
                        GSMap.GetTileY(trapped_tile) +
-                       ") — no path to sacrificial depot, deferred.");
+                       ") — no aligned depot reachable, deferred.");
         }
     }
 }
 
 
-// _SweepCrashTrapped: apply the §S2-5 step-3+4 signal-place-then-remove
-// hack against one trapped train. Returns true if a crash event was
-// observed; false if the depot could not be built within the budget
-// (caller logs + defers).
+// _SweepEvacuateTrapped: evict one trapped train from foreign rail.
 //
-// `budget` caps how far along the rail direction we probe for an
-// extension-rail path before giving up. Phase 4 uses ~10; Phase 5
-// bridge/tunnel fallback uses a smaller value (e.g. 4) to defer quickly.
-function MainGS::_SweepCrashTrapped(trapped_tile, vid, owner, stats, budget) {
-    GSLog.Info("[sweep_trains]   crash-attempt vid=" + vid + " @ (" +
+// Approach (playtest revision 2026-06-20 — the signal-place-then-remove
+// crash mechanic was too timing-sensitive to fire reliably in
+// practice; deferred to a later iteration):
+//   1. SendVehicleToDepot(vid) — if the train can already reach one of
+//      the owner's depots over the network, route it there and sell.
+//      No construction needed.
+//   2. If no depot is reachable, build a rail depot ALIGNED with the
+//      trapped train's track axis (adjacent finder, or extension
+//      fallback that lays colinear connecting rail) so the engine
+//      pathfinder has a target, then route + sell.
+//
+// Refund policy: the FORCED construction (fallback depot + any
+// connecting rail) is refunded so the mechanic itself doesn't bill the
+// owner. The TRAIN is NOT refunded beyond the engine's automatic scrap
+// credit on SellVehicle — rolling stock left on conquered territory is
+// forfeit (the earlier full-refund design is superseded for this path).
+//
+// `budget` is the extension-rail probe distance for the fallback depot
+// finder. Returns true if the train was evicted + sold; false to defer
+// (no reachable or buildable depot, or the train never arrived within
+// the poll budget — another attempt next month).
+function MainGS::_SweepEvacuateTrapped(trapped_tile, vid, owner, stats, budget) {
+    GSLog.Info("[sweep_trains]   evict-attempt vid=" + vid + " @ (" +
                GSMap.GetTileX(trapped_tile) + "," +
                GSMap.GetTileY(trapped_tile) + ") budget=" + budget);
 
-    // Step 3a — try adjacent buildable neighbour first.
+    // Step 1: try an already-reachable depot (no build).
+    if (this._SweepSendPollSell(vid, owner, stats)) return true;
+
+    // Step 2: build an aligned depot, then route + sell.
     local depot_info = this._SweepFindAdjacentDepotSite(trapped_tile);
     if (depot_info == null) {
-        // Step 3b — extension-rail fallback. Probe outward along the
-        // rail track direction for an extension path that ends with an
-        // adjacent buildable neighbour.
         depot_info = this._SweepFindExtensionDepotSite(trapped_tile, owner,
                                                        stats, budget);
         if (depot_info == null) return false;
     }
-
-    // Build the rail depot at the chosen neighbour, with `front` set
-    // to the rail tile (so the depot opens onto the foreign rail row).
-    local depot_tile = depot_info.depot_tile;
+    local depot_tile  = depot_info.depot_tile;
     local depot_front = depot_info.depot_front;
 
-    // PRE-FLIGHT: viability check for the §S2-5 step-4 signal-place-
-    // then-remove hack. The hack needs a rail tile BETWEEN the depot's
-    // front and the trapped train where a divider signal can sit.
-    // When depot_front == trapped_tile (the trapped train is parked
-    // AT the rail tile the depot's exit opens onto, e.g. trapped in
-    // the existing foreign depot that the 2.3a sweep refused) there's
-    // no room for the signal and the trains would alternate forever
-    // (spike Phase 4 finding). Bail before spending money on the
-    // depot / loco / wagon — the trapped train will be revisited next
-    // month, possibly with different geometry after other foreign
-    // tiles in the area have cleared.
-    if (depot_front == trapped_tile) {
-        GSLog.Info("[sweep_trains]     depot_front == trapped_tile — " +
-                   "no room for signal hack, defer to next month.");
-        return false;
-    }
-
-    local rail_built_extra = depot_info.extension_tiles;
     GSLog.Info("[sweep_trains]     building depot at (" +
                GSMap.GetTileX(depot_tile) + "," + GSMap.GetTileY(depot_tile) +
                ") front=(" + GSMap.GetTileX(depot_front) + "," +
-               GSMap.GetTileY(depot_front) + ") extension_tiles=" +
-               rail_built_extra.len());
+               GSMap.GetTileY(depot_front) + ") ext=" +
+               depot_info.extension_tiles.len());
 
-    // Determine the railtype to build with. Use the existing railtype of
-    // the trapped tile so depot + sacrificial can run on it.
     local railtype = GSRail.GetRailType(trapped_tile);
     if (railtype < 0) {
-        // Fallback — first usable railtype.
         for (local c = 0; c < 64; c++) {
             GSRail.SetCurrentRailType(c);
             if (GSRail.GetCurrentRailType() == c) { railtype = c; break; }
         }
-    } else {
-        GSRail.SetCurrentRailType(railtype);
     }
 
     local depot_ok;
@@ -324,195 +311,59 @@ function MainGS::_SweepCrashTrapped(trapped_tile, vid, owner, stats, budget) {
                    GSError.GetLastErrorString() + "'");
         return false;
     }
-    // Refund the depot build cost so the puppeted owner pays nothing.
     if (depot_cost > 0) {
         GSCompany.ChangeBankBalance(owner, depot_cost,
             GSCompany.EXPENSES_CONSTRUCTION, depot_tile);
         stats.refunded_total += depot_cost;
     }
 
-    // Pick the cheapest buildable loco for this railtype.
-    local loco_engine = this._SweepCheapestLoco(railtype);
-    if (loco_engine == -1) {
-        GSLog.Info("[sweep_trains]     no buildable loco for railtype " +
-                   railtype);
-        return false;
-    }
-
-    local sacrificial = -1;
-    local loco_cost;
-    {
-        local cm = GSCompanyMode(owner);
-        local acc = GSAccounting();
-        sacrificial = GSVehicle.BuildVehicle(depot_tile, loco_engine);
-        loco_cost = acc.GetCosts();
-    }
-    if (!GSVehicle.IsValidVehicle(sacrificial)) {
-        GSLog.Info("[sweep_trains]     loco build REFUSED — err=" +
-                   GSError.GetLastError() + " '" +
-                   GSError.GetLastErrorString() + "' engine=" + loco_engine);
-        return false;
-    }
-    if (loco_cost > 0) {
-        GSCompany.ChangeBankBalance(owner, loco_cost,
-            GSCompany.EXPENSES_CONSTRUCTION, depot_tile);
-        stats.refunded_total += loco_cost;
-    }
-
-    // Attach a single wagon so the loco is a "real" train — spike
-    // Phase 4 finding: solo locos sometimes refuse to depart.
-    local wagon_engine = this._SweepCheapestWagon(railtype);
-    if (wagon_engine != -1) {
-        local sac_wagon;
-        local wagon_cost;
-        {
-            local cm = GSCompanyMode(owner);
-            local acc = GSAccounting();
-            sac_wagon = GSVehicle.BuildVehicle(depot_tile, wagon_engine);
-            wagon_cost = acc.GetCosts();
-            if (GSVehicle.IsValidVehicle(sac_wagon)) {
-                GSVehicle.MoveWagon(sac_wagon, 0, sacrificial, 0);
-            }
-        }
-        if (wagon_cost > 0) {
-            GSCompany.ChangeBankBalance(owner, wagon_cost,
-                GSCompany.EXPENSES_CONSTRUCTION, depot_tile);
-            stats.refunded_total += wagon_cost;
-        }
-    }
-
-    // Wire an order so the loco has somewhere to go — target the
-    // trapped train's tile via GoToTile semantics. Use AppendOrder
-    // against a station if available, otherwise an arbitrary tile
-    // order (GSOrder.AppendOrder requires a station/depot/waypoint).
-    // Simpler: use SendVehicleToDepot toward a remote depot, but we
-    // don't have one. Use a station found along the rail direction.
-    // Simplest workable: order to the trapped_tile-side. We use the
-    // trapped tile itself as a goto-station target by ordering toward
-    // the nearest station tile; if none, just StartStopVehicle and
-    // the loco will exit toward the open track end.
-    {
-        local cm = GSCompanyMode(owner);
-        // Place a conditional skip target by AppendOrder on the
-        // trapped tile if it's a station; else search outward briefly.
-        local target_station_tile = this._SweepFindNearbyStationOnRail(
-            trapped_tile, owner, 30);
-        if (target_station_tile != -1) {
-            GSOrder.AppendOrder(sacrificial, target_station_tile,
-                                GSOrder.OF_NONE);
-        }
-    }
-
-    // Step-4 hack: place the divider signal between depot_front and
-    // trapped_tile. depot_front != trapped_tile guaranteed by the
-    // pre-flight check above.
-    local sig = this._SweepFindSignalTile(depot_front, trapped_tile);
-    local signal_ok = false;
-    local div_tile = -1, div_front = -1;
-    if (sig != null) {
-        div_tile  = sig.tile;
-        div_front = sig.front;
-        {
-            local cm = GSCompanyMode(owner);
-            signal_ok = GSRail.BuildSignal(div_tile, div_front,
-                GSRail.SIGNALTYPE_NORMAL_TWOWAY);
-        }
-        if (!signal_ok) {
-            GSLog.Info("[sweep_trains]     divider signal build failed at (" +
-                       GSMap.GetTileX(div_tile) + "," +
-                       GSMap.GetTileY(div_tile) + ") err=" +
-                       GSError.GetLastError() + " '" +
-                       GSError.GetLastErrorString() + "'");
-        }
-    } else {
-        GSLog.Info("[sweep_trains]     no signal site between depot and " +
-                   "trapped — skipping signal hack (may still crash via " +
-                   "direct collision).");
-    }
-
-    // Start the sacrificial. Drain stale crash events first so we only
-    // observe THIS crash.
-    while (GSEventController.IsEventWaiting()) {
-        GSEventController.GetNextEvent();
-    }
-    local start_ok;
-    {
-        local cm = GSCompanyMode(owner);
-        start_ok = GSVehicle.StartStopVehicle(sacrificial);
-    }
-    if (!start_ok) {
-        GSLog.Info("[sweep_trains]     StartStopVehicle failed for vid=" +
-                   sacrificial + " err=" + GSError.GetLastError());
-        return false;
-    }
-
-    // Phase B/C of the spike recipe: poll for the loco to physically
-    // leave the depot, then remove the signal, then poll for the
-    // crash event. The whole loop is bounded by a generous tick
-    // budget; if no crash within budget, the train will either move
-    // on its own next month (deferred) or the next sweep tries again.
-    return this._SweepPollForCrash(sacrificial, vid, owner, stats,
-                                    signal_ok, div_tile, div_front,
-                                    depot_tile);
+    // Retry the route now that a reachable depot exists.
+    if (this._SweepSendPollSell(vid, owner, stats)) return true;
+    GSLog.Info("[sweep_trains]     vid=" + vid + " did not reach the built " +
+               "depot within budget — defer to next month.");
+    return false;
 }
 
+// SendVehicleToDepot + poll-to-arrival + force-sell (no train refund).
+// Returns true on sell, false if no depot reachable / never arrived.
+function MainGS::_SweepSendPollSell(vid, owner, stats) {
+    local sent;
+    {
+        local cm = GSCompanyMode(owner);
+        sent = GSVehicle.SendVehicleToDepot(vid);
+    }
+    if (!sent) return false;
 
-// Poll for: (a) sacrificial physically leaves depot, (b) remove
-// signal, (c) ET_VEHICLE_CRASHED observed for either trapped or
-// sacrificial. Returns true on crash observation; false on timeout.
-function MainGS::_SweepPollForCrash(sacrificial, trapped_vid, owner, stats,
-                                    signal_built, div_tile, div_front,
-                                    depot_tile) {
-    local crashed = false;
-    local signal_removed = !signal_built;   // If no signal placed, skip removal.
-    // Poll budget: 600 iterations × Sleep(10 ticks). Spike Phase 4
-    // observed crashes within ~150 polls on the canonical fixture.
-    // Trapped trains that don't crash this pass get a fresh attempt
-    // next month (the §S2-5 retry-next-month convention).
-    local max_iter = 600;
-    local sleep_ticks = 10;
-    for (local i = 0; i < max_iter && !crashed; i++) {
-        while (GSEventController.IsEventWaiting()) {
-            local e = GSEventController.GetNextEvent();
-            if (e == null) break;
-            if (e.GetEventType() == GSEvent.ET_VEHICLE_CRASHED) {
-                local crash = GSEventVehicleCrashed.Convert(e);
-                local cvid = crash.GetVehicleID();
-                if (cvid == trapped_vid || cvid == sacrificial) {
-                    crashed = true;
-                }
-            }
+    local arrived = false;
+    local kicked = false;
+    for (local i = 0; i < 400 && !arrived; i++) {
+        if (!GSVehicle.IsValidVehicle(vid)) break;
+        if (GSVehicle.IsStoppedInDepot(vid)) { arrived = true; break; }
+        if (!kicked && i >= 30 && GSVehicle.GetCurrentSpeed(vid) == 0) {
+            local cm = GSCompanyMode(owner);
+            GSVehicle.StartStopVehicle(vid);   // unblock if user-stopped
+            kicked = true;
         }
-        if (!signal_removed) {
-            // Trigger: sacrificial has physically left its depot tile.
-            local sac_tile = GSVehicle.GetLocation(sacrificial);
-            if (sac_tile != depot_tile &&
-                GSVehicle.IsValidVehicle(sacrificial) &&
-                !GSVehicle.IsStoppedInDepot(sacrificial)) {
-                local removed;
-                {
-                    local cm = GSCompanyMode(owner);
-                    removed = GSRail.RemoveSignal(div_tile, div_front);
-                }
-                signal_removed = true;
-                if (Config.verbose_logging) {
-                    GSLog.Info("[sweep_trains]     RemoveSignal -> " +
-                               removed + " (sac left depot)");
-                }
-            }
-        }
-        if (!crashed) GSController.Sleep(sleep_ticks);
+        GSController.Sleep(10);
     }
-    if (crashed) {
-        stats.trains_crashed += 1;
-        GSLog.Info("[sweep_trains]     CRASH OBSERVED vid=" + trapped_vid +
-                   " / sacrificial=" + sacrificial);
-    } else {
-        GSLog.Info("[sweep_trains]     no crash observed within " +
-                   max_iter + " polls for vid=" + trapped_vid);
+    if (!arrived || !GSVehicle.IsValidVehicle(vid)) return false;
+
+    local sold;
+    {
+        local cm = GSCompanyMode(owner);
+        sold = GSVehicle.SellVehicle(vid);
     }
-    return crashed;
+    if (!sold) {
+        GSLog.Info("[sweep_trains]     SellVehicle REFUSED vid=" + vid +
+                   " err=" + GSError.GetLastError());
+        return false;
+    }
+    stats.trains_evicted += 1;
+    GSLog.Info("[sweep_trains]     EVICTED vid=" + vid +
+               " (sent to depot + force-sold, no train refund).");
+    return true;
 }
+
 
 
 // --- helpers -------------------------------------------------------
@@ -748,108 +599,6 @@ function MainGS::_SweepFindExtensionDepotSite(trapped_tile, owner, stats,
             }
             prev = cand;
         }
-    }
-    return null;
-}
-
-// Cheapest buildable loco for a railtype. Iterate the engine list and
-// pick the min-cost non-wagon engine that can run on the railtype.
-function MainGS::_SweepCheapestLoco(railtype) {
-    local best = -1;
-    local best_cost = -1;
-    foreach (e, _ in GSEngineList(GSVehicle.VT_RAIL)) {
-        if (!GSEngine.IsBuildable(e)) continue;
-        if (GSEngine.IsWagon(e)) continue;
-        if (!GSEngine.HasPowerOnRail(e, railtype)) continue;
-        local c = GSEngine.GetPrice(e);
-        if (best == -1 || c < best_cost) {
-            best = e;
-            best_cost = c;
-        }
-    }
-    return best;
-}
-
-// Cheapest buildable wagon for a railtype.
-function MainGS::_SweepCheapestWagon(railtype) {
-    local best = -1;
-    local best_cost = -1;
-    foreach (e, _ in GSEngineList(GSVehicle.VT_RAIL)) {
-        if (!GSEngine.IsBuildable(e)) continue;
-        if (!GSEngine.IsWagon(e)) continue;
-        if (!GSEngine.CanRunOnRail(e, railtype)) continue;
-        local c = GSEngine.GetPrice(e);
-        if (best == -1 || c < best_cost) {
-            best = e;
-            best_cost = c;
-        }
-    }
-    return best;
-}
-
-// Find a station of the right railtype within `range` Chebyshev tiles
-// of `tile`. Returns a tile index suitable as a station-order target,
-// or -1 if none. Used to give the sacrificial loco SOMETHING to head
-// toward — without an order it might stay in its depot.
-function MainGS::_SweepFindNearbyStationOnRail(tile, owner, range) {
-    local tx = GSMap.GetTileX(tile), ty = GSMap.GetTileY(tile);
-    for (local r = 1; r <= range; r++) {
-        for (local dx = -r; dx <= r; dx++) {
-            for (local dy = -r; dy <= r; dy++) {
-                local adx = (dx < 0) ? -dx : dx;
-                local ady = (dy < 0) ? -dy : dy;
-                if (adx != r && ady != r) continue;
-                local nx = tx + dx, ny = ty + dy;
-                if (nx < 1 || ny < 1) continue;
-                local t = GSMap.GetTileIndex(nx, ny);
-                if (!GSMap.IsValidTile(t)) continue;
-                if (!GSTile.IsStationTile(t)) continue;
-                if (!GSRail.IsRailStationTile(t)) continue;
-                return t;
-            }
-        }
-    }
-    return -1;
-}
-
-// Find a rail tile between `from` and `to` that we can place a signal
-// on (using `from`-or-adjacent as the tile, with the next step toward
-// `to` as the front tile). Returns { tile, front } or null.
-function MainGS::_SweepFindSignalTile(from, to) {
-    local mx = GSMap.GetMapSizeX();
-    local fx = GSMap.GetTileX(from), fy = GSMap.GetTileY(from);
-    local tx = GSMap.GetTileX(to),   ty = GSMap.GetTileY(to);
-    local dt;
-    if (fy == ty) {
-        // Horizontal — east or west.
-        dt = (tx > fx) ? 1 : -1;
-    } else if (fx == tx) {
-        // Vertical — south or north.
-        dt = (ty > fy) ? mx : -mx;
-    } else {
-        // Not on the same row/col — fall back to no signal site.
-        return null;
-    }
-    // Walk from `from` toward `to`, looking for the first rail tile
-    // that has a valid `next` rail tile in the same direction.
-    local cur = from;
-    for (local i = 0; i < 50; i++) {
-        local next = cur + dt;
-        if (!GSMap.IsValidTile(next)) return null;
-        if (cur == to) return null;
-        // Signal tile must be PLAIN rail — stations / waypoints / depots
-        // report IsRailTile=true but reject BuildSignal (err=2
-        // ERR_PRECONDITION_FAILED). `next` only needs to be rail-ish so
-        // the signal has a facing direction.
-        local plain = GSRail.IsRailTile(cur) &&
-                      !GSTile.IsStationTile(cur) &&
-                      !GSRail.IsRailWaypointTile(cur) &&
-                      !GSRail.IsRailDepotTile(cur);
-        if (plain && GSRail.IsRailTile(next)) {
-            return { tile = cur, front = next };
-        }
-        cur = next;
-        if (cur == to) return null;
     }
     return null;
 }

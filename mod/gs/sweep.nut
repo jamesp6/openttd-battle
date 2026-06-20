@@ -87,7 +87,7 @@ function MainGS::ProcessForeignInfraSweep() {
                 bridge = 0, tunnel = 0, cargo_news = 0,
                 in_grace = true, detected = 0,
                 // Stage 2.3b — train handling counters.
-                trains_sold = 0, trains_crashed = 0,
+                trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
                 trains_deferred = 0, trapped_tiles = [],
             };
             GSLog.Info("[sweep]   company " + cid + ": in grace — SKIP.");
@@ -106,7 +106,7 @@ function MainGS::ProcessForeignInfraSweep() {
                 in_grace = false, detected = 0,
                 cargo_news_for = {},
                 // Stage 2.3b — train handling counters.
-                trains_sold = 0, trains_crashed = 0,
+                trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
                 trains_deferred = 0, trapped_tiles = [],
             };
             GSLog.Info("[sweep]   company " + cid + ": no foreign tiles.");
@@ -134,7 +134,7 @@ function MainGS::ProcessForeignInfraSweep() {
             // recorded by _SweepRail / _SweepBridge / _SweepTunnel when
             // a demolish refuses with ERR_VEHICLE_IN_THE_WAY; consumed
             // by _SweepTrappedTrains after the per-tile loop.
-            trains_sold = 0, trains_crashed = 0,
+            trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
             trains_deferred = 0, trapped_tiles = [],
         };
         this.last_sweep_stats[cid] <- stats;
@@ -172,7 +172,7 @@ function MainGS::ProcessForeignInfraSweep() {
                    " cargo_news=" + stats.cargo_news +
                    " trains_sold=" + stats.trains_sold +
                    " trapped=" + stats.trapped_tiles.len() +
-                   " crashed=" + stats.trains_crashed +
+                   " evicted=" + stats.trains_evicted +
                    " deferred=" + stats.trains_deferred + ")");
     }
 

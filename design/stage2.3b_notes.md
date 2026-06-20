@@ -8,6 +8,46 @@ the bridge/tunnel defer fallback). Ship + plane + RV handling stays in
 
 ---
 
+## Session log — 2026-06-20 (PM2) — drop crash, switch to eviction
+
+Playtest verdict: even with aligned rails/depots, the crash never fired
+— signal placement/removal was too fast / unreliable. User directive:
+shelve the crash mechanic; instead build the (aligned) depot, send the
+trapped train to a depot, and FORCE-SELL it WITHOUT a train refund.
+Also noted: sacrificial vehicles need no wagons (now moot — no
+sacrificial vehicle at all).
+
+Reworked `_SweepEvacuateTrapped` (was `_SweepCrashTrapped`):
+1. `SendVehicleToDepot(vid)` first — if the train can already reach one
+   of the owner's depots over the network, route + sell, no build.
+2. Otherwise build a depot aligned with the track axis (the geometry
+   work from PM1 still does the placement), then route + sell.
+3. `_SweepSendPollSell` helper: SendVehicleToDepot → poll to arrival
+   (kick once if stalled) → SellVehicle. No train refund — engine scrap
+   credit only (rolling stock on conquered territory is forfeit). The
+   forced fallback-depot construction IS refunded.
+
+Removed dead crash machinery: `_SweepPollForCrash`, `_SweepCheapestLoco`,
+`_SweepCheapestWagon`, `_SweepFindNearbyStationOnRail`,
+`_SweepFindSignalTile` (no callers). No more loco/wagon/signal builds,
+no ET_VEHICLE_CRASHED polling.
+
+Stats: added `trains_evicted` (kept `trains_crashed` = 0 for back-compat
+of any external reader); summary log now prints `evicted=`.
+
+Tests updated:
+- s2.3b_adjacent_depot: spike-row train reaches its home depot via
+  send-first → EVICTED (vid force-sold) confirmed in the run log;
+  asserts evicted → vid invalid, deferred → refund == 0.
+- s2.3b_bridge_trapped: counter rename crashed→evicted.
+- crash_geometry / extension_path unchanged (geometry funcs intact).
+
+Crash mechanic parked for a later iteration; the signal-timing problem
+(reliable block-merge in headless + live) is unsolved and out of scope
+for now.
+
+---
+
 ## Session log — 2026-06-20 (PM) — crash-geometry fix
 
 Playtest reported the crash mechanism "did not work very well." Root

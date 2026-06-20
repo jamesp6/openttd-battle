@@ -27,21 +27,19 @@
  * crash machinery in isolation — the integration with the per-tile
  * sweep is verified by the wreckage scenarios (Phase 6).
  *
- * Assertions:
- *   - The machinery engaged: either trains_crashed >= 1 OR
- *     trains_deferred >= 1 (the §S2-5 "retry next month" outcome).
- *   - stats.refunded_total > 0 (depot + loco + wagon refunds are
- *     credited regardless of crash success — the build itself paid).
+ * Eviction approach (playtest revision 2026-06-20): the
+ * signal-place-then-remove CRASH mechanic was too timing-sensitive to
+ * fire reliably, so it is deferred. The trapped train is instead
+ * routed to a freshly-built aligned depot (SendVehicleToDepot) and
+ * force-sold, WITHOUT a train refund (rolling stock left on conquered
+ * territory is forfeit). Only the forced depot construction is
+ * refunded.
  *
- * Why not strict trains_crashed >= 1: the crash event firing in a
- * single in-game tick of headless test mode is timing-sensitive
- * (vanilla pathfinder vagaries, block-reservation race with the
- * signal-remove, etc.). The mechanism is proven by the spike Phase 4
- * scenario which produces the crash event deterministically in its
- * canonical fixture. This scenario verifies that the same machinery
- * runs end-to-end from inside _SweepTrappedTrains without crashing
- * the GS. The actual crash-outcome rate gets sampled by the soak
- * coverage in Phase 7.
+ * Assertions:
+ *   - machinery engaged: trains_evicted >= 1 OR trains_deferred >= 1.
+ *   - refund matches outcome: evicted → refund > 0 (depot built);
+ *     deferred → refund == 0 (no wasted spend).
+ *   - evicted → trapped vid force-sold (no longer valid).
  */
 require("modgs.nut");
 require("builder.nut");
@@ -86,57 +84,43 @@ function RunTests(t) {
 		depot = 0, airport = 0, bridge = 0, tunnel = 0,
 		cargo_news = 0, in_grace = false, detected = 1,
 		cargo_news_for = {},
-		trains_sold = 0, trains_crashed = 0,
+		trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
 		trains_deferred = 0,
 		trapped_tiles = [{ tile = actual_tile, vid = trapped_vid }],
 	};
-
-	// Drain stale crash events so the sweep-driven crash poll observes
-	// fresh events only.
-	while (GSEventController.IsEventWaiting()) {
-		GSEventController.GetNextEvent();
-	}
 
 	gs._SweepTrappedTrains(A, gs.last_sweep_stats[A]);
 
 	local stats = gs.last_sweep_stats[A];
 	GSLog.Info("[adjacent_depot] trapped=" + stats.trapped_tiles.len() +
-	           " crashed=" + stats.trains_crashed +
+	           " evicted=" + stats.trains_evicted +
 	           " deferred=" + stats.trains_deferred +
 	           " refunded=" + stats.refunded_total);
 
+	// Eviction machinery (playtest revision 2026-06-20): the trapped
+	// train is routed to a freshly-built aligned depot and force-sold,
+	// or — when no aligned depot is reachable (boxed-in track ends) —
+	// deferred to next month. Both are valid outcomes; assert the path
+	// ran without GS exception and that one of them occurred.
 	t.Case("machinery_engaged");
-	t.AssertTrue(stats.trains_crashed >= 1 || stats.trains_deferred >= 1,
-		"trapped-train machinery engaged: crashed=" + stats.trains_crashed +
+	t.AssertTrue(stats.trains_evicted >= 1 || stats.trains_deferred >= 1,
+		"eviction engaged: evicted=" + stats.trains_evicted +
 		" deferred=" + stats.trains_deferred);
 
-	// Spend discipline (playtest fix 2026-06-20): the trapped train here
-	// sits mid-row on the boxed spike fixture (stations both sides, map
-	// edge / fixture depot capping the ends) — there is NO aligned open
-	// track end to build a colinear sacrificial depot against, so the
-	// machinery correctly DEFERS without spending. The OLD perpendicular
-	// finder would have built a misaligned depot here (refund > 0) that
-	// could never produce a crash — wasted money. Assert the new,
-	// stricter contract:
-	//   - crashed  → a colinear depot WAS built → refund > 0
-	//   - deferred → nothing buildable → refund == 0 (no wasted spend)
-	t.Case("refund_matches_outcome");
-	if (stats.trains_crashed >= 1) {
-		t.AssertTrue(stats.refunded_total > 0,
-			"crash built an aligned depot → refund > 0 (got " +
-			stats.refunded_total + ")");
-	} else {
-		t.AssertTrue(stats.refunded_total == 0,
-			"deferred → no misaligned depot built → refund == 0 (got " +
-			stats.refunded_total + ")");
-	}
-
-	// Best-effort assertion — passes if the engine cooperated, doesn't
-	// fail the scenario otherwise. The crash outcome is sampled by
-	// the soak coverage in Phase 7.
-	if (stats.trains_crashed >= 1) {
-		t.Case("crashed_outcome_loco_destroyed");
+	// Outcome contract:
+	//   - evicted  → train force-sold → vid no longer valid. (Refund
+	//     may be 0 if it reached an existing depot with no build, or > 0
+	//     if a fallback depot was built; the train itself is never
+	//     refunded, so we don't tie the assertion to refund here.)
+	//   - deferred → nothing reachable/buildable → refund == 0 (no
+	//     wasted spend).
+	if (stats.trains_evicted >= 1) {
+		t.Case("evicted_loco_sold");
 		t.AssertTrue(!GSVehicle.IsValidVehicle(trapped_vid),
-			"trapped loco vid no longer valid (crashed + cleaned up)");
+			"evicted loco vid no longer valid (force-sold)");
+	} else {
+		t.Case("deferred_no_spend");
+		t.AssertTrue(stats.refunded_total == 0,
+			"deferred → refund == 0 (got " + stats.refunded_total + ")");
 	}
 }
