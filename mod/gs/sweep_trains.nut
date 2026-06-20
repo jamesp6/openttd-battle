@@ -191,22 +191,14 @@ function MainGS::_SweepTrappedTrains(owner, stats) {
         if (!GSVehicle.IsValidVehicle(vid)) continue;
         if (GSVehicle.GetVehicleType(vid) != GSVehicle.VT_RAIL) continue;
 
-        // Quick-skip: if the vehicle has moved off the recorded tile by
-        // the time the trapped-train pass runs, it's no longer trapped
-        // here — the per-tile sweep's refused entry was a one-tick
-        // moment-of-transit snapshot. The vehicle will get caught on a
-        // later monthly pass if it's still problematic. Skipping here
-        // avoids spending the sacrificial-crash budget on a vehicle
-        // that vacated voluntarily.
-        if (GSVehicle.GetLocation(vid) != entry.tile) {
-            if (Config.verbose_logging) {
-                GSLog.Info("[sweep_trains]   vid=" + vid +
-                           " no longer at tile (" +
-                           GSMap.GetTileX(entry.tile) + "," +
-                           GSMap.GetTileY(entry.tile) + ") — moved on, skip.");
-            }
-            continue;
-        }
+        // No moved-on skip (dropped 2026-06-20 with the stationary
+        // filter): eviction routes the train to a depot and sells it
+        // regardless of where it has drifted to since the per-tile
+        // sweep recorded it, so its current location is irrelevant.
+        // De-dup by vid (above) still prevents acting twice on one
+        // train that spanned several recorded tiles. entry.tile is now
+        // only a hint for the fallback-depot geometry when send-to-
+        // depot can't reach an existing depot.
 
         // Bridge/tunnel fallback (Phase 5): a train on a bridge span
         // returns the bridge head tile from GetLocation. Defer if

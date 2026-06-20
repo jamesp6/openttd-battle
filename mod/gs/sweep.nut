@@ -381,26 +381,21 @@ function MainGS::_SweepFindVehicleAt(tile, owner) {
     // monthly cadence + small per-month vehicle delta keep it within
     // budget for now.
     //
-    // STATIONARY-ONLY filter: a moving train passing through a
-    // foreign tile in a single tick is NOT trapped — it'll move on
-    // next tick. Only flag vehicles whose current speed is zero
-    // (parked in a depot or genuinely stuck at a dead-end signal).
-    // Without this guard, every auto-orbiting train across the
-    // sweep's tiles triggers the sacrificial-crash machinery, which
-    // spends real money on depots / locos / signals that aren't
-    // perfectly recoverable when the crash doesn't fire (the
-    // sacrificial loco still exists in the new depot, accruing
-    // monthly maintenance; the divider signal cost wasn't captured;
-    // etc.). Tests for the trapped-train pass that need it to
-    // engage do so via synthesized trapped_tiles entries (see
-    // s2.3b_adjacent_depot.nut, s2.3b_bridge_trapped.nut) — they
-    // bypass this helper.
+    // No stationary filter (dropped 2026-06-20): the old crash mechanic
+    // wasted money on passing trains, so it only flagged speed==0
+    // vehicles. The eviction model (SendVehicleToDepot + force-sell)
+    // costs nothing for a train that's merely transiting — it just
+    // routes it to a depot and sells it — so we flag ANY of the
+    // owner's vehicles sitting on the foreign tile, moving or not.
+    // This makes moving trains and trains on bridges / tunnels (which
+    // are essentially never stationary mid-span) detectable in the
+    // same pass instead of only when they happen to halt. §S2-5: a
+    // train on conquered rail is forfeit regardless of speed.
     local vlist = GSVehicleList();
     foreach (vid, _ in vlist) {
         if (!GSVehicle.IsValidVehicle(vid)) continue;
         if (GSVehicle.GetOwner(vid) != owner) continue;
         if (GSVehicle.GetLocation(vid) != tile) continue;
-        if (GSVehicle.GetCurrentSpeed(vid) != 0) continue;
         return vid;
     }
     return -1;

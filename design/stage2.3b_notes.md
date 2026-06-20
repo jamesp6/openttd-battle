@@ -46,6 +46,27 @@ Crash mechanic parked for a later iteration; the signal-timing problem
 (reliable block-merge in headless + live) is unsolved and out of scope
 for now.
 
+### Follow-up — drop the stationary filter (2026-06-20 PM3)
+
+`_SweepFindVehicleAt` had a `GetCurrentSpeed == 0` filter and
+`_SweepTrappedTrains` had a "moved off the recorded tile → skip" guard.
+Both existed to stop the old crash mechanic wasting money on passing
+trains. With crash removed, eviction (send-to-depot + sell) costs
+nothing for a transiting train, so both were dropped. Effect:
+- Moving trains on foreign rail are now detected + evicted in the same
+  pass instead of only when they happen to halt.
+- Trains on bridges / tunnels (essentially never stationary mid-span)
+  are now reachable — the head tile's demolish-refusal records the vid
+  regardless of speed.
+- De-dup by vid is retained; `entry.tile` is now only a geometry hint
+  for the fallback depot when send-to-depot can't reach an existing
+  one.
+All stranded trains of a company are handled in ONE monthly pass
+(one `_SweepTrappedTrains` call iterates every recorded trapped tile).
+The 2.3a auto-start sweep scenarios (orbiting train) stayed green — the
+orbiting train routes to its home depot via send-first rather than
+timing out as it did under the old crash poll.
+
 ---
 
 ## Session log — 2026-06-20 (PM) — crash-geometry fix
