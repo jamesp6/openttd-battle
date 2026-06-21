@@ -117,6 +117,29 @@ with company B's (conqueror) station butting the west end; asserts the
 finder returns a depot on the EAST end and that every tile on the
 train → depot_front path is A-owned (genuinely reachable).
 
+### Follow-up — simultaneous multi-train eviction (2026-06-21)
+
+Previously each train was fully handled (build depot → send → POLL-to-
+arrival → sell) before the next started, so N trains cost N × travel-
+time. Restructured `_SweepTrappedTrains` into two phases:
+- Phase 1 DISPATCH (`_SweepDispatchTrapped`): for every distinct train,
+  build an aligned depot if needed and issue SendVehicleToDepot. No
+  waiting. Collect dispatched vids.
+- Phase 2 POLL+SELL (`_SweepPollSellAll`): one shared poll loop watches
+  all dispatched trains and force-sells each as it parks. Shared budget
+  (600 iters) → the whole batch takes the time of the slowest single
+  train, not the sum. Non-arrivals are deferred (keep their depot
+  order, caught next month).
+`_SweepSendPollSell` split into `_SweepTrySendToDepot` (send, no wait) +
+the batch poll.
+
+New test `s2.3b_multi_train.nut` (17 cases): three independent
+depot+loco lines; launches each loco onto its track, seeds all three as
+trapped, asserts a SINGLE `_SweepTrappedTrains` call evicts all three
+(trains_evicted == 3, every vid sold). Trains must be ON the track when
+seeded — seeding while parked makes SendVehicleToDepot drive them OUT to
+seek a depot, so they never settle in the poll window.
+
 ---
 
 ## Session log — 2026-06-20 (PM) — crash-geometry fix

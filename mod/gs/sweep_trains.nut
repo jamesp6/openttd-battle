@@ -180,10 +180,22 @@ function MainGS::_SweepTrappedTrains(owner, stats) {
     GSLog.Info("[sweep_trains]   company " + owner + ": " +
                stats.trapped_tiles.len() + " trapped train(s) to evict.");
 
-    // De-dup by vehicle id — a long train spans multiple tiles, each
-    // tile might independently appear in trapped_tiles, but the
-    // eviction should fire once per train.
+    // Two phases so all trains are handled SIMULTANEOUSLY (their travel
+    // to their depots overlaps) instead of one-at-a-time:
+    //   Phase 1 — DISPATCH: for each distinct train, build an aligned
+    //             depot if needed and issue SendVehicleToDepot. No
+    //             waiting. Collect the vids that were successfully
+    //             dispatched.
+    //   Phase 2 — POLL+SELL: a single poll loop watches every dispatched
+    //             train and force-sells each one as soon as it parks in
+    //             its depot. The budget is shared, so N trains take the
+    //             time of the slowest single train, not the sum.
+    //
+    // De-dup by vid — a long train spans multiple recorded tiles but
+    // must be evicted once. entry.tile is only a geometry hint for the
+    // fallback depot when send-to-depot can't reach an existing one.
     local seen = {};
+    local dispatched = [];
     foreach (entry in stats.trapped_tiles) {
         local vid = entry.vid;
         if (vid in seen) continue;
@@ -191,80 +203,52 @@ function MainGS::_SweepTrappedTrains(owner, stats) {
         if (!GSVehicle.IsValidVehicle(vid)) continue;
         if (GSVehicle.GetVehicleType(vid) != GSVehicle.VT_RAIL) continue;
 
-        // No moved-on skip (dropped 2026-06-20 with the stationary
-        // filter): eviction routes the train to a depot and sells it
-        // regardless of where it has drifted to since the per-tile
-        // sweep recorded it, so its current location is irrelevant.
-        // De-dup by vid (above) still prevents acting twice on one
-        // train that spanned several recorded tiles. entry.tile is now
-        // only a hint for the fallback-depot geometry when send-to-
-        // depot can't reach an existing depot.
-
-        // Bridge/tunnel fallback (Phase 5): a train on a bridge span
-        // returns the bridge head tile from GetLocation. Defer if
-        // either end of the bridge or the tunnel head sits in a
-        // foreign tile with no terrestrial adjacent buildable.
         local trapped_tile = entry.tile;
         local on_structure = GSBridge.IsBridgeTile(trapped_tile) ||
                              GSTunnel.IsTunnelTile(trapped_tile);
-        if (on_structure) {
-            // Bridge/tunnel: small extension budget (4); defer if no
-            // aligned depot site reachable.
-            if (!this._SweepEvacuateTrapped(trapped_tile, vid, owner, stats, 4)) {
-                stats.trains_deferred += 1;
-                GSLog.Info("[sweep_trains]     vid=" + vid +
-                           " on bridge/tunnel @ (" +
-                           GSMap.GetTileX(trapped_tile) + "," +
-                           GSMap.GetTileY(trapped_tile) +
-                           ") — deferred to next month.");
-            }
-            continue;
-        }
+        local budget = on_structure ? 4 : 10;
 
-        // Non-bridge/tunnel trapped trains: full extension-rail budget.
-        if (!this._SweepEvacuateTrapped(trapped_tile, vid, owner, stats, 10)) {
+        if (this._SweepDispatchTrapped(trapped_tile, vid, owner, stats, budget)) {
+            dispatched.append(vid);
+        } else {
             stats.trains_deferred += 1;
             GSLog.Info("[sweep_trains]     vid=" + vid + " @ (" +
                        GSMap.GetTileX(trapped_tile) + "," +
                        GSMap.GetTileY(trapped_tile) +
-                       ") — no aligned depot reachable, deferred.");
+                       ") — no reachable/buildable depot, deferred.");
         }
     }
+
+    // Phase 2 — one shared poll loop sells every dispatched train as it
+    // arrives.
+    this._SweepPollSellAll(dispatched, owner, stats);
 }
 
 
-// _SweepEvacuateTrapped: evict one trapped train from foreign rail.
+// _SweepDispatchTrapped: build a depot if needed and ROUTE one train to
+// a depot. Does NOT wait or sell — that's batched in _SweepPollSellAll
+// so all trains travel concurrently.
 //
-// Approach (playtest revision 2026-06-20 — the signal-place-then-remove
-// crash mechanic was too timing-sensitive to fire reliably in
-// practice; deferred to a later iteration):
-//   1. SendVehicleToDepot(vid) — if the train can already reach one of
-//      the owner's depots over the network, route it there and sell.
-//      No construction needed.
-//   2. If no depot is reachable, build a rail depot ALIGNED with the
-//      trapped train's track axis (adjacent finder, or extension
-//      fallback that lays colinear connecting rail) so the engine
-//      pathfinder has a target, then route + sell.
+//   1. SendVehicleToDepot — if the train can already reach one of the
+//      owner's depots over its own track, route it there. No build.
+//   2. Otherwise build a depot ALIGNED with the train's track axis
+//      (adjacent finder, or extension fallback laying colinear rail),
+//      flatten the depot tile if sloped, then route.
 //
-// Refund policy: the FORCED construction (fallback depot + any
-// connecting rail) is refunded so the mechanic itself doesn't bill the
-// owner. The TRAIN is NOT refunded beyond the engine's automatic scrap
-// credit on SellVehicle — rolling stock left on conquered territory is
-// forfeit (the earlier full-refund design is superseded for this path).
+// Refund: forced construction (depot + connecting rail) is refunded;
+// the TRAIN is not (rolling stock on conquered territory is forfeit).
 //
-// `budget` is the extension-rail probe distance for the fallback depot
-// finder. Returns true if the train was evicted + sold; false to defer
-// (no reachable or buildable depot, or the train never arrived within
-// the poll budget — another attempt next month).
-function MainGS::_SweepEvacuateTrapped(trapped_tile, vid, owner, stats, budget) {
-    GSLog.Info("[sweep_trains]   evict-attempt vid=" + vid + " @ (" +
+// `budget` is the extension-rail probe distance. Returns true if a
+// depot order was set (train dispatched); false to defer.
+function MainGS::_SweepDispatchTrapped(trapped_tile, vid, owner, stats, budget) {
+    GSLog.Info("[sweep_trains]   evict-dispatch vid=" + vid + " @ (" +
                GSMap.GetTileX(trapped_tile) + "," +
                GSMap.GetTileY(trapped_tile) + ") budget=" + budget);
 
-    // Step 1: try an already-reachable depot (no build).
-    if (this._SweepSendPollSell(vid, owner, stats)) return true;
+    // Step 1: already-reachable depot (no build).
+    if (this._SweepTrySendToDepot(vid, owner)) return true;
 
-    // Step 2: build an aligned depot, then route + sell.
+    // Step 2: build an aligned depot, then route.
     local depot_info = this._SweepFindAdjacentDepotSite(trapped_tile);
     if (depot_info == null) {
         depot_info = this._SweepFindExtensionDepotSite(trapped_tile, owner,
@@ -288,8 +272,7 @@ function MainGS::_SweepEvacuateTrapped(trapped_tile, vid, owner, stats, budget) 
         }
     }
 
-    // Uneven-terrain handling: a rail depot needs a flat tile. If the
-    // chosen site is sloped, flatten it before building.
+    // Uneven-terrain handling: a rail depot needs a flat tile.
     this._SweepFlattenTile(depot_tile, owner, stats);
 
     local depot_ok;
@@ -313,51 +296,67 @@ function MainGS::_SweepEvacuateTrapped(trapped_tile, vid, owner, stats, budget) 
         stats.refunded_total += depot_cost;
     }
 
-    // Retry the route now that a reachable depot exists.
-    if (this._SweepSendPollSell(vid, owner, stats)) return true;
-    GSLog.Info("[sweep_trains]     vid=" + vid + " did not reach the built " +
-               "depot within budget — defer to next month.");
+    // Route to the built depot.
+    if (this._SweepTrySendToDepot(vid, owner)) return true;
+    GSLog.Info("[sweep_trains]     vid=" + vid + " could not be routed to " +
+               "the built depot — defer.");
     return false;
 }
 
-// SendVehicleToDepot + poll-to-arrival + force-sell (no train refund).
-// Returns true on sell, false if no depot reachable / never arrived.
-function MainGS::_SweepSendPollSell(vid, owner, stats) {
-    local sent;
-    {
-        local cm = GSCompanyMode(owner);
-        sent = GSVehicle.SendVehicleToDepot(vid);
-    }
-    if (!sent) return false;
+// Issue SendVehicleToDepot under the owner's mode. Returns true if the
+// engine accepted the order (a reachable depot exists). Does not wait.
+function MainGS::_SweepTrySendToDepot(vid, owner) {
+    local cm = GSCompanyMode(owner);
+    return GSVehicle.SendVehicleToDepot(vid);
+}
 
-    local arrived = false;
-    local kicked = false;
-    for (local i = 0; i < 400 && !arrived; i++) {
-        if (!GSVehicle.IsValidVehicle(vid)) break;
-        if (GSVehicle.IsStoppedInDepot(vid)) { arrived = true; break; }
-        if (!kicked && i >= 30 && GSVehicle.GetCurrentSpeed(vid) == 0) {
-            local cm = GSCompanyMode(owner);
-            GSVehicle.StartStopVehicle(vid);   // unblock if user-stopped
-            kicked = true;
+// Batch poll: watch every dispatched train and force-sell each as soon
+// as it parks in a depot. Shared budget — all trains travel at once.
+// Non-arrivals (still en route when the budget runs out) are counted as
+// deferred; they keep their depot order and are caught next month.
+function MainGS::_SweepPollSellAll(vids, owner, stats) {
+    if (vids.len() == 0) return;
+
+    local remaining = {};
+    foreach (v in vids) remaining[v] <- true;
+    local kicked = {};
+
+    for (local i = 0; i < 600 && remaining.len() > 0; i++) {
+        local done = [];
+        foreach (v, _ in remaining) {
+            if (!GSVehicle.IsValidVehicle(v)) { done.append(v); continue; }
+            if (GSVehicle.IsStoppedInDepot(v)) {
+                local sold;
+                {
+                    local cm = GSCompanyMode(owner);
+                    sold = GSVehicle.SellVehicle(v);
+                }
+                if (sold) {
+                    stats.trains_evicted += 1;
+                    GSLog.Info("[sweep_trains]     EVICTED vid=" + v +
+                               " (sent to depot + force-sold, no refund).");
+                } else {
+                    GSLog.Info("[sweep_trains]     SellVehicle REFUSED vid=" +
+                               v + " err=" + GSError.GetLastError());
+                }
+                done.append(v);
+            } else if (i >= 30 && GSVehicle.GetCurrentSpeed(v) == 0 &&
+                       !(v in kicked)) {
+                local cm = GSCompanyMode(owner);
+                GSVehicle.StartStopVehicle(v);   // unblock if halted
+                kicked[v] <- true;
+            }
         }
-        GSController.Sleep(10);
+        foreach (v in done) delete remaining[v];
+        if (remaining.len() > 0) GSController.Sleep(10);
     }
-    if (!arrived || !GSVehicle.IsValidVehicle(vid)) return false;
 
-    local sold;
-    {
-        local cm = GSCompanyMode(owner);
-        sold = GSVehicle.SellVehicle(vid);
+    // Anything still en route when the shared budget ran out — defer.
+    foreach (v, _ in remaining) {
+        stats.trains_deferred += 1;
+        GSLog.Info("[sweep_trains]     vid=" + v + " did not reach a depot " +
+                   "within the shared budget — deferred to next month.");
     }
-    if (!sold) {
-        GSLog.Info("[sweep_trains]     SellVehicle REFUSED vid=" + vid +
-                   " err=" + GSError.GetLastError());
-        return false;
-    }
-    stats.trains_evicted += 1;
-    GSLog.Info("[sweep_trains]     EVICTED vid=" + vid +
-               " (sent to depot + force-sold, no train refund).");
-    return true;
 }
 
 
