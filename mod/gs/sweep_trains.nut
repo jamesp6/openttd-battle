@@ -500,6 +500,13 @@ function MainGS::_SweepIsThroughRail(tile) {
 // null.
 function MainGS::_SweepFindAdjacentDepotSite(trapped_tile) {
     local dirs = this._SweepTrackAxisDirs(trapped_tile);
+    // The stranded train can only travel over its OWN rail. A foreign
+    // tile on the line (e.g. the conqueror's station) is impassable, so
+    // a depot built beyond it is unreachable. Walk only through tiles
+    // owned by the train's owner; a direction blocked by foreign infra
+    // is abandoned and the other end of the segment is tried instead
+    // (playtest fix 2026-06-21).
+    local owner = GSTile.GetOwner(trapped_tile);
     foreach (dt in dirs) {
         local cur = trapped_tile;   // last confirmed track tile
         local guard = 0;
@@ -508,21 +515,24 @@ function MainGS::_SweepFindAdjacentDepotSite(trapped_tile) {
             if (!GSMap.IsValidTile(nxt)) break;
 
             // Bridge / tunnel span: jump across to the far head and keep
-            // walking the same axis.
+            // walking the same axis — but only if the head is the
+            // train's own (a foreign bridge/tunnel is impassable).
             if (GSBridge.IsBridgeTile(nxt)) {
-                local far = GSBridge.GetOtherBridgeEnd(nxt);
-                // far end is several tiles along dt; advance cur to it.
-                cur = far;
+                if (GSTile.GetOwner(nxt) != owner) break;
+                cur = GSBridge.GetOtherBridgeEnd(nxt);
                 continue;
             }
             if (GSTunnel.IsTunnelTile(nxt)) {
-                local far = GSTunnel.GetOtherTunnelEnd(nxt);
-                cur = far;
+                if (GSTile.GetOwner(nxt) != owner) break;
+                cur = GSTunnel.GetOtherTunnelEnd(nxt);
                 continue;
             }
 
-            // Through-rail (plain / station / waypoint): keep walking.
+            // Through-rail (plain / station / waypoint): keep walking,
+            // but only over the train's own track. Foreign rail/station
+            // on the line blocks the train → stop, try the other end.
             if (this._SweepIsThroughRail(nxt)) {
+                if (GSTile.GetOwner(nxt) != owner) break;
                 cur = nxt;
                 continue;
             }
@@ -571,16 +581,27 @@ function MainGS::_SweepFindExtensionDepotSite(trapped_tile, owner, stats,
                                               budget) {
     local dirs = this._SweepTrackAxisDirs(trapped_tile);
     foreach (dt in dirs) {
-        // Walk to the existing track end along this axis (through
-        // plain rail, stations, bridge/tunnel spans).
+        // Walk to the existing track end along this axis (through the
+        // train's OWN plain rail / stations / bridge-tunnel spans only;
+        // foreign infra on the line is impassable so we stop there and
+        // try the other end).
         local end = trapped_tile;
         local guard = 0;
         while (guard++ < 60) {
             local nxt = end + dt;
             if (!GSMap.IsValidTile(nxt)) { end = -1; break; }
-            if (GSBridge.IsBridgeTile(nxt)) { end = GSBridge.GetOtherBridgeEnd(nxt); continue; }
-            if (GSTunnel.IsTunnelTile(nxt)) { end = GSTunnel.GetOtherTunnelEnd(nxt); continue; }
-            if (this._SweepIsThroughRail(nxt)) { end = nxt; continue; }
+            if (GSBridge.IsBridgeTile(nxt)) {
+                if (GSTile.GetOwner(nxt) != owner) break;
+                end = GSBridge.GetOtherBridgeEnd(nxt); continue;
+            }
+            if (GSTunnel.IsTunnelTile(nxt)) {
+                if (GSTile.GetOwner(nxt) != owner) break;
+                end = GSTunnel.GetOtherTunnelEnd(nxt); continue;
+            }
+            if (this._SweepIsThroughRail(nxt)) {
+                if (GSTile.GetOwner(nxt) != owner) break;
+                end = nxt; continue;
+            }
             break;   // nxt is the first non-track tile past the end
         }
         if (end == -1) continue;

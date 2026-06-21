@@ -99,6 +99,24 @@ Tests:
   a tile that started sloped after the flatten step. Bumps the
   terraform throttle for the test only.
 
+### Follow-up — depot must be on the REACHABLE end (2026-06-21)
+
+Playtest (screenshot): a stranded foreign train on a captured segment
+had the conqueror's STATION on one end. The depot finder walked through
+that station to the far end and built the depot there — unreachable,
+because a train cannot run over another company's station. The depot
+must go on the OTHER end, over the train's own track.
+
+Fix: both depot-site finders now derive the train's owner from
+`GSTile.GetOwner(trapped_tile)` and walk only through tiles owned by
+that company. A direction blocked by foreign infra (station / rail /
+bridge / tunnel) is abandoned, so the other end of the segment is used.
+
+New test `s2.3b_blocked_end.nut` (15 cases): company A's rail segment
+with company B's (conqueror) station butting the west end; asserts the
+finder returns a depot on the EAST end and that every tile on the
+train → depot_front path is A-owned (genuinely reachable).
+
 ---
 
 ## Session log — 2026-06-20 (PM) — crash-geometry fix
