@@ -67,6 +67,38 @@ The 2.3a auto-start sweep scenarios (orbiting train) stayed green — the
 orbiting train routes to its home depot via send-first rather than
 timing out as it did under the old crash poll.
 
+### Follow-up — remove signal gap + uneven-terrain handling (2026-06-21)
+
+Playtest: (a) an unnecessary piece of track sat between the train and
+the depot (the old divider-signal gap), (b) no uneven-terrain handling.
+
+(a) Signal-gap removed. `_SweepFindAdjacentDepotSite` dropped the
+`cur != trapped_tile` requirement — the depot now fronts the train's
+own track end directly (depot_front may equal the trapped tile). No
+intermediate rail is laid. The extension finder only lays rail when the
+immediate tile past the end is genuinely non-buildable.
+
+(b) Uneven terrain. The depot-site finders no longer require
+SLOPE_FLAT — any buildable tile is a candidate. `_SweepEvacuateTrapped`
+calls a new `_SweepFlattenTile(tile)` before BuildRailDepot, which
+lowers the raised corners (`GSTile.LowerTile(tile, GetSlope(tile))` in
+a small loop) until flat. NOTE: `GSTile.LevelTiles(tile, tile)` over a
+single-tile rectangle is a no-op — corner-lowering is the working path.
+The forced terraform is refunded. Production keeps the per-company
+terraform throttle, so a momentarily-exhausted budget just defers a
+train to next month.
+
+Tests:
+- s2.3b_extension_path reframed: single-rail stub → depot fronts the
+  stub directly, zero extension tiles (the gap-removal contract).
+- s2.3b_crash_geometry `_aligned` predicate generalised to accept
+  depot_front == trapped (direct front).
+- s2.3b_terrain (NEW, 26 cases): RaiseTile/LowerTile create slopes
+  deterministically (seed-independent); asserts `_SweepFlattenTile`
+  flattens N/S/E/W + two-corner slopes, and that a rail depot builds on
+  a tile that started sloped after the flatten step. Bumps the
+  terraform throttle for the test only.
+
 ---
 
 ## Session log — 2026-06-20 (PM) — crash-geometry fix

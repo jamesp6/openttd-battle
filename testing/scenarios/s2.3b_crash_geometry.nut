@@ -42,23 +42,24 @@ require("modgs.nut");
 require("builder.nut");
 require("sweep_fixture.nut");
 
+// Aligned site: depot orthogonally adjacent to depot_front (one unit
+// step), and depot_front colinear-rail-connected back to the trapped
+// tile along the OPPOSITE direction (so depot exit → front → … →
+// trapped is one straight line). depot_front may EQUAL trapped now —
+// the signal-gap track between depot and train was removed.
 function _aligned(info, trapped) {
 	if (info == null) return false;
 	local mx = GSMap.GetMapSizeX();
 	local f  = info.depot_front;
 	local d  = info.depot_tile;
-	local fx = GSMap.GetTileX(f),  fy = GSMap.GetTileY(f);
-	local tx = GSMap.GetTileX(trapped), ty = GSMap.GetTileY(trapped);
-	local dt;
-	if (fy == ty && fx != tx)      dt = (tx > fx) ? 1 : -1;
-	else if (fx == tx && fy != ty) dt = (ty > fy) ? mx : -mx;
-	else return false;
-	if (d != f - dt) return false;
+	local fd = d - f;   // front → depot step; must be one unit ortho
+	if (fd != 1 && fd != -1 && fd != mx && fd != -mx) return false;
+	local toward = -fd; // front → trapped direction (opposite the depot)
 	local cur = f;
 	for (local i = 0; i < 40; i++) {
 		if (cur == trapped) return true;
 		if (!GSRail.IsRailTile(cur)) return false;
-		cur += dt;
+		cur += toward;
 		if (!GSMap.IsValidTile(cur)) return false;
 	}
 	return false;

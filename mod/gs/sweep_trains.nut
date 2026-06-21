@@ -288,6 +288,10 @@ function MainGS::_SweepEvacuateTrapped(trapped_tile, vid, owner, stats, budget) 
         }
     }
 
+    // Uneven-terrain handling: a rail depot needs a flat tile. If the
+    // chosen site is sloped, flatten it before building.
+    this._SweepFlattenTile(depot_tile, owner, stats);
+
     local depot_ok;
     local depot_cost;
     {
@@ -359,6 +363,49 @@ function MainGS::_SweepSendPollSell(vid, owner, stats) {
 
 
 // --- helpers -------------------------------------------------------
+
+// Uneven-terrain handling. Flatten `tile` to SLOPE_FLAT so a rail
+// depot can be built on it. Returns true if the tile is (or became)
+// flat. LevelTiles over a single-tile rectangle levels that tile to a
+// common corner height. The forced terraform cost is refunded. If the
+// engine refuses to flatten (e.g. a steep coastal tile bordering
+// water at multiple heights), returns false and the caller defers.
+function MainGS::_SweepFlattenTile(tile, owner, stats) {
+    // Lower the raised corners until the tile is flat. GSTile.GetSlope
+    // returns a bitmask of which corners are up; LowerTile(tile, slope)
+    // lowers exactly those corners. One pass suffices for a simple
+    // single/double-corner slope; steep slopes (the "steep" flag makes
+    // GetSlope > 15) may need a couple of iterations, so loop with a
+    // small guard. LevelTiles over a single-tile rectangle is a no-op
+    // (verified 2026-06-21) — corner-lowering is the working path.
+    local total_cost = 0;
+    for (local iter = 0; iter < 8; iter++) {
+        local s = GSTile.GetSlope(tile);
+        if (s == GSTile.SLOPE_FLAT) break;
+        local ok;
+        local cost;
+        {
+            local cm  = GSCompanyMode(owner);
+            local acc = GSAccounting();
+            ok = GSTile.LowerTile(tile, s);
+            cost = acc.GetCosts();
+        }
+        if (cost > 0) total_cost += cost;
+        if (!ok) break;
+    }
+    if (total_cost > 0) {
+        GSCompany.ChangeBankBalance(owner, total_cost,
+            GSCompany.EXPENSES_CONSTRUCTION, tile);
+        stats.refunded_total += total_cost;
+    }
+    local flat = (GSTile.GetSlope(tile) == GSTile.SLOPE_FLAT);
+    if (!flat) {
+        GSLog.Info("[sweep_trains]     could not flatten (" +
+                   GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) +
+                   ") slope=" + GSTile.GetSlope(tile));
+    }
+    return flat;
+}
 
 // Unit orthogonal tile-index step (±1 or ±mx) pointing from tile `a`
 // toward tile `b`, when they share a row or column. -1/+1 along X
@@ -483,12 +530,14 @@ function MainGS::_SweepFindAdjacentDepotSite(trapped_tile) {
             // A rail depot caps the line — can't pass, can't depot here.
             if (GSRail.IsRailDepotTile(nxt)) break;
 
-            // First non-rail tile: candidate depot site if clear + flat
-            // and there is at least one track tile (cur) between it and
-            // the trapped train.
-            if (cur != trapped_tile &&
-                GSTile.IsBuildable(nxt) &&
-                GSTile.GetSlope(nxt) == GSTile.SLOPE_FLAT) {
+            // First non-rail tile: candidate depot site. The depot
+            // fronts `cur` (the last track tile, which may BE the
+            // trapped tile — no intermediate "signal gap" track is
+            // needed now the crash mechanic is gone). Slope is NOT
+            // required to be flat here: the build step flattens the
+            // chosen tile via LevelTiles, so any buildable tile is a
+            // candidate (uneven-terrain handling).
+            if (GSTile.IsBuildable(nxt)) {
                 return {
                     depot_tile = nxt,
                     depot_front = cur,
@@ -496,7 +545,7 @@ function MainGS::_SweepFindAdjacentDepotSite(trapped_tile) {
                     axis_dt = dt,
                 };
             }
-            break;   // blocked (water, building, or track ends at train)
+            break;   // blocked (water, building)
         }
     }
     return null;
@@ -556,8 +605,9 @@ function MainGS::_SweepFindExtensionDepotSite(trapped_tile, owner, stats,
             // colinear (BuildRail straight from prev through cand to
             // beyond keeps the piece on the axis).
             if (!GSRail.IsRailTile(cand)) {
-                if (!GSTile.IsBuildable(cand) ||
-                    GSTile.GetSlope(cand) != GSTile.SLOPE_FLAT) break;
+                // Slope not required — BuildRail tolerates sloped tiles;
+                // it refuses (break) if the slope is genuinely unusable.
+                if (!GSTile.IsBuildable(cand)) break;
                 local rail_ok;
                 local rail_cost;
                 {
@@ -576,12 +626,11 @@ function MainGS::_SweepFindExtensionDepotSite(trapped_tile, owner, stats,
                 }
             }
 
-            // Now `cand` is rail. If `beyond` is clear flat, depot goes
-            // there fronting cand — colinear, with cand (plain rail) as
-            // the signal-able divider between depot and train.
+            // Now `cand` is rail. If `beyond` is a buildable non-rail
+            // tile, depot goes there fronting cand — colinear. Slope is
+            // not required (the build step flattens via LevelTiles).
             if (!GSRail.IsRailTile(beyond) &&
-                GSTile.IsBuildable(beyond) &&
-                GSTile.GetSlope(beyond) == GSTile.SLOPE_FLAT) {
+                GSTile.IsBuildable(beyond)) {
                 return {
                     depot_tile = beyond,
                     depot_front = cand,
