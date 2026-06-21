@@ -133,12 +133,40 @@ time. Restructured `_SweepTrappedTrains` into two phases:
 `_SweepSendPollSell` split into `_SweepTrySendToDepot` (send, no wait) +
 the batch poll.
 
-New test `s2.3b_multi_train.nut` (17 cases): three independent
+New test `s2.3b_multi_train.nut` (18 cases): three independent
 depot+loco lines; launches each loco onto its track, seeds all three as
 trapped, asserts a SINGLE `_SweepTrappedTrains` call evicts all three
-(trains_evicted == 3, every vid sold). Trains must be ON the track when
-seeded — seeding while parked makes SendVehicleToDepot drive them OUT to
-seek a depot, so they never settle in the poll window.
+(trains_evicted == 3, every vid sold) AND the blocked tiles are
+demolished. Trains must be ON the track when seeded — seeding while
+parked makes SendVehicleToDepot drive them OUT to seek a depot, so they
+never settle in the poll window.
+
+### Follow-up — end the job: cleanup phase (2026-06-21)
+
+After eviction, the same pass now finishes the job (Phase 3 in
+`_SweepTrappedTrains`). For every train ACTUALLY evicted:
+- `_SweepRemoveBuilt` demolishes the temporary eviction depot + any
+  extension rail the sweep built for it (no refund — the build was
+  already refunded, so refunding the demolish too would over-credit).
+- `_SweepCleanupBlocked` demolishes the original blocked infrastructure
+  (the tiles the train sat on, now empty) with the 2.3a refund model.
+Both are owner-guarded (GSTile.GetOwner == owner) so the conqueror's
+infra is never touched. Trains that only deferred keep their depot —
+they are still heading to it.
+
+Plumbing: `_SweepDispatchTrapped` now returns `{ built_tiles = [...] }`
+(the depot + extension it built, or empty for the send-first path) or
+null; `_SweepPollSellAll` returns the list of vids it actually sold.
+`_SweepTrappedTrains` threads per-vid built-tile and original-tile lists
+and runs cleanup only for evicted vids.
+
+New test `s2.3b_cleanup.nut` (18 cases): unit-tests both helpers —
+`_SweepRemoveBuilt` clears a built depot + rail, `_SweepCleanupBlocked`
+demolishes A-owned blocked rail, and the owner guard leaves B-owned
+tiles intact. (Forcing the end-to-end BUILD path in headless is
+impractical — a train's home depot can't be demolished while the train
+exists — so the helpers are unit-tested directly; blocked-tile
+clearance end-to-end is covered by s2.3b_multi_train.)
 
 ---
 

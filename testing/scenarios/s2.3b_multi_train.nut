@@ -147,4 +147,20 @@ function RunTests(t) {
 		if (GSVehicle.IsValidVehicle(vid)) all_gone = false;
 	}
 	t.AssertTrue(all_gone, "every loco vid force-sold (no longer valid)");
+
+	// Cleanup phase: the original infrastructure each train was blocking
+	// (its seeded tile) is demolished in the same pass once the train is
+	// gone.
+	t.Case("blocked_tiles_cleared");
+	local all_cleared = true;
+	local left = "";
+	foreach (e in trapped) {
+		if (GSRail.IsRailTile(e.tile)) {
+			all_cleared = false;
+			left += " " + e.tile;
+		}
+	}
+	t.AssertTrue(all_cleared,
+		"original blocked rail tiles demolished post-eviction (left:" +
+		left + ")");
 }

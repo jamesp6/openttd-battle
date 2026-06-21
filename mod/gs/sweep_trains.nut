@@ -196,8 +196,15 @@ function MainGS::_SweepTrappedTrains(owner, stats) {
     // fallback depot when send-to-depot can't reach an existing one.
     local seen = {};
     local dispatched = [];
+    local built = {};   // vid -> [tiles WE built (eviction depot + extension)]
+    local orig  = {};   // vid -> [original blocked infra tiles]
     foreach (entry in stats.trapped_tiles) {
         local vid = entry.vid;
+        // Record every recorded tile for this train (before the de-dup
+        // skip) so cleanup demolishes all of the infra it was blocking.
+        if (!(vid in orig)) orig[vid] <- [];
+        orig[vid].append(entry.tile);
+
         if (vid in seen) continue;
         seen[vid] <- true;
         if (!GSVehicle.IsValidVehicle(vid)) continue;
@@ -208,8 +215,11 @@ function MainGS::_SweepTrappedTrains(owner, stats) {
                              GSTunnel.IsTunnelTile(trapped_tile);
         local budget = on_structure ? 4 : 10;
 
-        if (this._SweepDispatchTrapped(trapped_tile, vid, owner, stats, budget)) {
+        local info = this._SweepDispatchTrapped(trapped_tile, vid, owner,
+                                                stats, budget);
+        if (info != null) {
             dispatched.append(vid);
+            built[vid] <- info.built_tiles;
         } else {
             stats.trains_deferred += 1;
             GSLog.Info("[sweep_trains]     vid=" + vid + " @ (" +
@@ -220,8 +230,23 @@ function MainGS::_SweepTrappedTrains(owner, stats) {
     }
 
     // Phase 2 — one shared poll loop sells every dispatched train as it
-    // arrives.
-    this._SweepPollSellAll(dispatched, owner, stats);
+    // arrives. Returns the vids actually sold this pass.
+    local evicted = this._SweepPollSellAll(dispatched, owner, stats);
+
+    // Phase 3 — CLEANUP. For every train that was actually evicted, end
+    // the job in the SAME pass: demolish the temporary eviction depot +
+    // extension rail we built for it (no refund — the build was already
+    // refunded), and demolish the original infrastructure it was
+    // blocking (now empty; refunded per the 2.3a model). Trains that
+    // only deferred keep their depot — they are still heading to it.
+    foreach (vid in evicted) {
+        if (vid in built) {
+            foreach (tl in built[vid]) this._SweepRemoveBuilt(tl, owner);
+        }
+        if (vid in orig) {
+            foreach (tl in orig[vid]) this._SweepCleanupBlocked(tl, owner, stats);
+        }
+    }
 }
 
 
@@ -238,22 +263,26 @@ function MainGS::_SweepTrappedTrains(owner, stats) {
 // Refund: forced construction (depot + connecting rail) is refunded;
 // the TRAIN is not (rolling stock on conquered territory is forfeit).
 //
-// `budget` is the extension-rail probe distance. Returns true if a
-// depot order was set (train dispatched); false to defer.
+// `budget` is the extension-rail probe distance. Returns a result
+// { built_tiles = [...] } if a depot order was set (train dispatched) —
+// built_tiles lists the tiles WE built (eviction depot + extension rail)
+// so the cleanup phase can remove them after the sale, or is empty when
+// the train reached an existing depot without any build. Returns null
+// to defer.
 function MainGS::_SweepDispatchTrapped(trapped_tile, vid, owner, stats, budget) {
     GSLog.Info("[sweep_trains]   evict-dispatch vid=" + vid + " @ (" +
                GSMap.GetTileX(trapped_tile) + "," +
                GSMap.GetTileY(trapped_tile) + ") budget=" + budget);
 
     // Step 1: already-reachable depot (no build).
-    if (this._SweepTrySendToDepot(vid, owner)) return true;
+    if (this._SweepTrySendToDepot(vid, owner)) return { built_tiles = [] };
 
     // Step 2: build an aligned depot, then route.
     local depot_info = this._SweepFindAdjacentDepotSite(trapped_tile);
     if (depot_info == null) {
         depot_info = this._SweepFindExtensionDepotSite(trapped_tile, owner,
                                                        stats, budget);
-        if (depot_info == null) return false;
+        if (depot_info == null) return null;
     }
     local depot_tile  = depot_info.depot_tile;
     local depot_front = depot_info.depot_front;
@@ -288,7 +317,7 @@ function MainGS::_SweepDispatchTrapped(trapped_tile, vid, owner, stats, budget) 
         GSLog.Info("[sweep_trains]     depot build REFUSED — err=" +
                    GSError.GetLastError() + " '" +
                    GSError.GetLastErrorString() + "'");
-        return false;
+        return null;
     }
     if (depot_cost > 0) {
         GSCompany.ChangeBankBalance(owner, depot_cost,
@@ -296,11 +325,18 @@ function MainGS::_SweepDispatchTrapped(trapped_tile, vid, owner, stats, budget) 
         stats.refunded_total += depot_cost;
     }
 
+    // Tiles we built, for the post-eviction cleanup (depot + any
+    // extension rail laid by the extension finder).
+    local built_tiles = [depot_tile];
+    foreach (e in depot_info.extension_tiles) built_tiles.append(e);
+
     // Route to the built depot.
-    if (this._SweepTrySendToDepot(vid, owner)) return true;
+    if (this._SweepTrySendToDepot(vid, owner)) {
+        return { built_tiles = built_tiles };
+    }
     GSLog.Info("[sweep_trains]     vid=" + vid + " could not be routed to " +
                "the built depot — defer.");
-    return false;
+    return null;
 }
 
 // Issue SendVehicleToDepot under the owner's mode. Returns true if the
@@ -315,7 +351,8 @@ function MainGS::_SweepTrySendToDepot(vid, owner) {
 // Non-arrivals (still en route when the budget runs out) are counted as
 // deferred; they keep their depot order and are caught next month.
 function MainGS::_SweepPollSellAll(vids, owner, stats) {
-    if (vids.len() == 0) return;
+    local evicted = [];
+    if (vids.len() == 0) return evicted;
 
     local remaining = {};
     foreach (v in vids) remaining[v] <- true;
@@ -333,6 +370,7 @@ function MainGS::_SweepPollSellAll(vids, owner, stats) {
                 }
                 if (sold) {
                     stats.trains_evicted += 1;
+                    evicted.append(v);
                     GSLog.Info("[sweep_trains]     EVICTED vid=" + v +
                                " (sent to depot + force-sold, no refund).");
                 } else {
@@ -357,6 +395,36 @@ function MainGS::_SweepPollSellAll(vids, owner, stats) {
         GSLog.Info("[sweep_trains]     vid=" + v + " did not reach a depot " +
                    "within the shared budget — deferred to next month.");
     }
+    return evicted;
+}
+
+// Remove a tile WE built for the eviction (depot / extension rail).
+// No refund — its construction was already refunded on the way in, so
+// refunding the demolish too would over-credit the owner. Guarded to
+// only touch the owner's own tile.
+function MainGS::_SweepRemoveBuilt(tile, owner) {
+    if (!GSMap.IsValidTile(tile)) return;
+    if (GSTile.GetOwner(tile) != owner) return;
+    local cm = GSCompanyMode(owner);
+    local ok = GSTile.DemolishTile(tile);
+    if (Config.verbose_logging) {
+        GSLog.Info("[sweep_trains]     cleanup: removed built tile (" +
+                   GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) +
+                   ") -> " + ok);
+    }
+}
+
+// Demolish the original infrastructure the train was blocking, now that
+// the train is gone. Owner-owned only; refunded via the 2.3a model
+// (_SweepDemolish captures the demolish cost and refunds × multiplier).
+// Skips tiles already cleared (GetOwner flips to OWNER_NONE) or never
+// ours.
+function MainGS::_SweepCleanupBlocked(tile, owner, stats) {
+    if (!GSMap.IsValidTile(tile)) return;
+    if (GSTile.GetOwner(tile) != owner) return;
+    // Only in-scope rail-ish classes (defensive — never industry/HQ).
+    if (!this._SweepIsCandidate(tile)) return;
+    this._SweepDemolish(tile, owner, stats, "post-evict");
 }
 
 
