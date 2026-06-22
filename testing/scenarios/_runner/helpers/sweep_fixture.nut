@@ -304,6 +304,71 @@ function SweepFixtureTrainOnStation(t, target_station_tile) {
     return { fx = fx, vid = loco, rail_tile = GSVehicle.GetLocation(loco) };
 }
 
+// ====================================================================
+// Stage 2.3c — scratch-fixture helpers (ship / plane / RV scenarios).
+//
+// The 2.3a/b scenarios all hang off SpikeBuilder's rail fixture. The
+// 2.3c ship/plane/RV scenarios instead build small bespoke water /
+// airport / road fixtures in scratch flat land, then drive the sweep
+// against them. These helpers cover the shared scaffolding: flat-region
+// search (copied from the spike Phase 5/6 scenarios) and a bare
+// initialised-and-aged MainGS with no SpikeBuilder fixture.
+// ====================================================================
+
+function SweepFlat(tile) {
+    return GSMap.IsValidTile(tile) && GSTile.IsBuildable(tile) &&
+           GSTile.GetSlope(tile) == GSTile.SLOPE_FLAT;
+}
+
+// Find the NW corner of a flat w×h region near (cx, cy). Returns the
+// tile index or GSMap.TILE_INVALID. Diamond search out to max_r.
+function SweepFindFlatRect(cx, cy, w, h, max_r) {
+    for (local r = 0; r <= max_r; r++) {
+        for (local dx = -r; dx <= r; dx++) {
+            for (local dy = -r; dy <= r; dy++) {
+                local adx = (dx < 0) ? -dx : dx;
+                local ady = (dy < 0) ? -dy : dy;
+                if (r > 0 && adx != r && ady != r) continue;
+                local ox = cx + dx, oy = cy + dy;
+                if (ox < 2 || oy < 2) continue;
+                local ok = true;
+                for (local x = 0; x < w && ok; x++) {
+                    for (local y = 0; y < h && ok; y++) {
+                        if (!SweepFlat(GSMap.GetTileIndex(ox + x, oy + y))) {
+                            ok = false;
+                        }
+                    }
+                }
+                if (ok) return GSMap.GetTileIndex(ox, oy);
+            }
+        }
+    }
+    return GSMap.TILE_INVALID;
+}
+
+// Bare MainGS: initialised dicts + both companies aged past grace, but
+// NO SpikeBuilder fixture and NO ownership_matrix entries. The caller
+// builds its own fixture and stamps ownership_matrix for the tiles it
+// wants treated as foreign. Returns { gs, A, B } or null.
+function SweepBareGS(t) {
+    local companies = SweepWaitCompanies(2, 300);
+    t.Case("sweep_bare_two_companies");
+    t.AssertTrue(companies.len() >= 2,
+        "two idle-AI companies present (got " + companies.len() + ")");
+    if (companies.len() < 2) return null;
+    local A = companies[0];
+    local B = companies[1];
+    local gs = MainGS();
+    SweepInitGS(gs);
+    SweepAgeCompaniesPastGrace(gs, [A, B]);
+    return { gs = gs, A = A, B = B };
+}
+
+// Stamp a single tile as `terr_owner`-owned territory.
+function SweepMarkTileForeign(gs, tile, terr_owner) {
+    gs.ownership_matrix[tile] <- terr_owner;
+}
+
 // One-shot full setup. Returns { gs, A, B, b } or null on failure.
 // SpikeBuilder.BuildAll opens its own harness cases.
 function SweepFixtureSetup(t, auto_start) {

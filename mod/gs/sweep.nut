@@ -89,6 +89,10 @@ function MainGS::ProcessForeignInfraSweep() {
                 // Stage 2.3b — train handling counters.
                 trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
                 trains_deferred = 0, trapped_tiles = [],
+                // Stage 2.3c — ship + plane handling counters.
+                ships_sold = 0, ships_evicted = 0, ships_deferred = 0,
+                planes_sold = 0, planes_routed = 0, planes_deferred = 0,
+                foreign_docks = {}, foreign_airports = {},
             };
             GSLog.Info("[sweep]   company " + cid + ": in grace — SKIP.");
             continue;
@@ -108,6 +112,10 @@ function MainGS::ProcessForeignInfraSweep() {
                 // Stage 2.3b — train handling counters.
                 trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
                 trains_deferred = 0, trapped_tiles = [],
+                // Stage 2.3c — ship + plane handling counters.
+                ships_sold = 0, ships_evicted = 0, ships_deferred = 0,
+                planes_sold = 0, planes_routed = 0, planes_deferred = 0,
+                foreign_docks = {}, foreign_airports = {},
             };
             GSLog.Info("[sweep]   company " + cid + ": no foreign tiles.");
             continue;
@@ -136,6 +144,23 @@ function MainGS::ProcessForeignInfraSweep() {
             // by _SweepTrappedTrains after the per-tile loop.
             trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
             trains_deferred = 0, trapped_tiles = [],
+            // Stage 2.3c — ship + plane handling.
+            //   ships_sold     : ships sold from foreign ship depots.
+            //   ships_evicted  : ships at foreign docks routed to a
+            //                    transient depot and force-sold.
+            //   ships_deferred : ships that could not be evicted this pass.
+            //   planes_sold    : planes sold from foreign hangars.
+            //   planes_routed  : planes on foreign airport tiles issued
+            //                    SendVehicleToDepot (fly home, not sold).
+            //   planes_deferred: planes that could not be routed this pass.
+            //   foreign_docks    : { station_id -> a dock tile } recorded
+            //                      by _SweepStation for the ship post-pass.
+            //   foreign_airports : { station_id -> an airport tile } recorded
+            //                      by _SweepAirport on a vehicle-blocked
+            //                      RemoveAirport, for the plane post-pass.
+            ships_sold = 0, ships_evicted = 0, ships_deferred = 0,
+            planes_sold = 0, planes_routed = 0, planes_deferred = 0,
+            foreign_docks = {}, foreign_airports = {},
         };
         this.last_sweep_stats[cid] <- stats;
 
@@ -156,6 +181,15 @@ function MainGS::ProcessForeignInfraSweep() {
         // step-3/4 mechanism. Defined in sweep_trains.nut.
         this._SweepTrappedTrains(cid, stats);
 
+        // Stage 2.3c — ship + plane post-passes. Ships parked at foreign
+        // docks get a transient depot + send + sell (sweep_ships.nut);
+        // planes still occupying foreign airport tiles after the
+        // RemoveAirport attempt get SendVehicleToDepot to fly home
+        // (sweep_planes.nut). Both consume the foreign_docks /
+        // foreign_airports maps the per-tile sweep recorded above.
+        this._SweepTrappedShips(cid, stats);
+        this._SweepPlanesOnAirport(cid, stats);
+
         GSLog.Info("[sweep]   company " + cid + ": done. " +
                    "attempted=" + stats.attempted +
                    " cleared=" + stats.cleared +
@@ -173,7 +207,11 @@ function MainGS::ProcessForeignInfraSweep() {
                    " trains_sold=" + stats.trains_sold +
                    " trapped=" + stats.trapped_tiles.len() +
                    " evicted=" + stats.trains_evicted +
-                   " deferred=" + stats.trains_deferred + ")");
+                   " deferred=" + stats.trains_deferred +
+                   " ships_sold=" + stats.ships_sold +
+                   " ships_evicted=" + stats.ships_evicted +
+                   " planes_sold=" + stats.planes_sold +
+                   " planes_routed=" + stats.planes_routed + ")");
     }
 
     if (!any_company_swept) {
@@ -450,6 +488,21 @@ function MainGS::_SweepWaypoint(tile, owner, stats) {
 function MainGS::_SweepStation(tile, owner, stats) {
     stats.station += 1;
 
+    // Stage 2.3c Phase 2 — if this is a DOCK tile, record its owning
+    // station for the ship post-pass. A ship loading at a dock sits on
+    // an adjacent water tile, not on the dock tile itself, so the dock
+    // DemolishTile below may well succeed while a ship is still using
+    // the (now-gone) facility — the post-pass routes any such ship to a
+    // transient depot and sells it. Recorded regardless of demolish
+    // outcome; de-dup by station_id.
+    if (GSMarine.IsDockTile(tile) && ("foreign_docks" in stats)) {
+        local dock_sid = GSStation.GetStationID(tile);
+        if (GSStation.IsValidStation(dock_sid) &&
+            !(dock_sid in stats.foreign_docks)) {
+            stats.foreign_docks[dock_sid] <- tile;
+        }
+    }
+
     // Phase 5: cargo-loss news. Read cargo waiting BEFORE demolition,
     // because the station may cease to exist once the last tile is gone.
     local station_id = GSStation.GetStationID(tile);
@@ -484,6 +537,10 @@ function MainGS::_SweepDepot(tile, owner, stats, kind) {
     // ship depots are 2.3c (different vehicle types, different APIs).
     if (kind == "rail") {
         this._SweepTrainsInDepot(tile, owner, stats);
+    } else if (kind == "ship") {
+        // Stage 2.3c Phase 1 — evacuate ships parked in a foreign ship
+        // depot (SellVehicle + full refund) BEFORE the demolish.
+        this._SweepShipsInDepot(tile, owner, stats);
     }
     return this._SweepDemolish(tile, owner, stats, kind + "_depot");
 }
@@ -509,6 +566,14 @@ function MainGS::_SweepAirport(tile, owner, stats) {
             if (GSStation.IsValidStation(s2)) { station_id = s2; break; }
         }
     }
+
+    // Stage 2.3c Phase 3 — sell planes parked in this airport's hangars
+    // (SellVehicle + full refund) BEFORE attempting RemoveAirport, the
+    // same way the rail depot pre-pass clears parked trains. Planes that
+    // are taxiing / on a runway are NOT in a hangar and stay; they're
+    // handled by the Phase 4 post-pass (SendVehicleToDepot) after the
+    // RemoveAirport attempt below refuses.
+    this._SweepPlanesInHangar(tile, station_id, owner, stats);
 
     // Phase 5: cargo-loss news on the airport's owning station.
     local lost = 0;
@@ -548,6 +613,17 @@ function MainGS::_SweepAirport(tile, owner, stats) {
         }
     } else {
         stats.refused += 1;
+        // Stage 2.3c Phase 4 — RemoveAirport refuses while a plane is
+        // taxiing / on a runway / loading (ERR_VEHICLE_IN_THE_WAY).
+        // Record the airport so the post-pass can SendVehicleToDepot the
+        // occupant(s). Recorded by station_id (de-dup) with a footprint
+        // tile for the occupant scan. Next month's pass clears the
+        // now-empty airport.
+        if (("foreign_airports" in stats) &&
+            GSStation.IsValidStation(station_id) &&
+            !(station_id in stats.foreign_airports)) {
+            stats.foreign_airports[station_id] <- tile;
+        }
         if (Config.verbose_logging) {
             GSLog.Info("[sweep]     airport (" +
                        GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) +

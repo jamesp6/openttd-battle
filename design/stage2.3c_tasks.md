@@ -1,5 +1,12 @@
 # Stage 2.3c — Ship + plane + road-vehicle handling
 
+> **STATUS: DONE (2026-06-22).** All seven phases implemented, 9
+> scenarios green (152 cases) on the openttd-test VM; 2.3a/2.3b
+> regression re-run green. See `design/stage2.3c_notes.md`. New code:
+> `mod/gs/sweep_ships.nut`, `mod/gs/sweep_planes.nut`, hooks in
+> `sweep.nut`, requires in `main.nut`. One concept finding flagged
+> (§S2-5 Phase 5 airport-bound-plane footnote, Open Questions).
+
 **Session conventions (READ BEFORE STARTING):**
 
 - **Mod scope only — no engine fork.** This project ships as NewGRF + Squirrel GS / AI only. **Do NOT fork or modify the OpenTTD binary.** Do NOT edit `src/*.cpp`, do NOT run `cmake` / `make` / `ninja`, do NOT propose engine patches or Tier D changes. If a mechanic appears to require engine work, STOP and surface to the user. See `CLAUDE.md` top section and concept §11 top-of-section.
@@ -162,7 +169,10 @@ attempted.
 - Write `design/stage2.3c_notes.md`.
 - Update concept §S2-5 if any class's path proves unworkable
   (unlikely; 2.1 already verified the cross-co APIs).
-- Stage 2.3 (a + b + c) complete. Hand off to 2.4 (QMTR fork prep).
+- Stage 2.3 (a + b + c) complete. Hand off to **2.3d** (overrun
+  capture). After 2.3d, Stage 2 reaches its human-playtest exit
+  gate; then the **2→3 boundary** (Quartermaster rename + BaNaNaS)
+  precedes **Stage 3.0** (QMTR fork prep, `design/stage3_plan.md`).
 
 ---
 

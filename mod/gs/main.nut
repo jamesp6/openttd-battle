@@ -560,6 +560,8 @@ require("testharness.nut");
 require("combat.nut");
 require("sweep.nut");
 require("sweep_trains.nut");
+require("sweep_ships.nut");
+require("sweep_planes.nut");
 require("lifecycle.nut");
 
 
