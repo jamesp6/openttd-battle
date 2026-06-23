@@ -208,12 +208,20 @@ function MainGS::EnsureAudit(industry_id, founder) {
     if (founder == -1) return;   // can't attribute; try again next pass
     this.outpost_audit[industry_id] <- {
         founder           = founder,
+        // Stage 2.3d (§6 #11) — logical (battle-layer) owner. On fresh
+        // fund this equals the founder; capture detection re-points it
+        // to whichever company's M2 territory overruns the centre tile.
+        // The engine industry-owner field is ignored by the battle
+        // layer; this is the single source of truth for "who owns this
+        // Outpost" for deliveries, pulses, owned-count and the sign.
+        logical_owner     = founder,
         last_capture_tick = -1,
         capture_count     = 0,
     };
     if (Config.verbose_logging) {
         GSLog.Info("[audit] Outpost #" + industry_id + " founded by company " +
-                   founder + " — audit row created.");
+                   founder + " — audit row created (logical_owner=" +
+                   founder + ").");
     }
 }
 
@@ -231,17 +239,26 @@ function MainGS::RecordCapture(industry_id, prev_owner, new_owner) {
         // for some reason at first sight.
         this.outpost_audit[industry_id] <- {
             founder           = prev_owner,
+            logical_owner     = prev_owner,
             last_capture_tick = -1,
             capture_count     = 0,
         };
     }
     local row = this.outpost_audit[industry_id];
+    // Stage 2.3d (§6 #11) — logical ownership transfers to the new
+    // owner. Stockpile inheritance is implicit: the engine stockpile
+    // stays physically in place, and because the battle layer now reads
+    // it under new_owner's identity, whatever MATE was in it becomes
+    // the conqueror's reserve. Re-capture is symmetric — this runs
+    // again on every subsequent flip.
+    row.logical_owner      = new_owner;
     row.capture_count     += 1;
     row.last_capture_tick  = GSDate.GetCurrentDate();
     if (Config.verbose_logging) {
         GSLog.Info("[audit] Outpost #" + industry_id + " captured: company " +
                    prev_owner + " -> " + new_owner +
-                   " (capture_count=" + row.capture_count +
+                   " (logical_owner=" + new_owner +
+                   ", capture_count=" + row.capture_count +
                    ", tick=" + row.last_capture_tick + ").");
     }
 }
@@ -252,19 +269,48 @@ function MainGS::RecordCapture(industry_id, prev_owner, new_owner) {
 // monthly pipeline via _runner/helpers/cycle.nut::RunMonthCycle can
 // re-use the same code path without copy-pasting it.
 //
-// `pre_tx_owner[iid]` must be a snapshot of OutpostOwner(iid) taken
-// BEFORE this month's ApplyM2Transitions write to ownership_matrix.
-// `outposts.list` is the GatherOutposts product. Mutates outpost_audit
-// in place via RecordCapture; returns nothing.
+// Stage 2.3d (§6 #11) rewrite — capture is now defined relative to the
+// per-Outpost `logical_owner`, not a month-over-month snapshot. For
+// each Outpost we read the post-M2 owner of its centre (tower) tile via
+// OutpostOwner — whose primary resolution IS ownership_matrix[centre]
+// (the test harness injects the same value through the outpost_owner
+// override). If that owner is non-neutral and differs from the current
+// logical_owner, ownership transfers: RecordCapture re-points
+// logical_owner + bumps the audit counters, and ApplyCaptureLabel
+// rewrites the sign to "<NewOwnerColour>-CAP-<original_label>" in the
+// SAME monthly tick (SyncLabels runs earlier in ProcessMonthEnd, so we
+// cannot rely on it to reflect the capture until next month).
+//
+// `pre_tx_owner` is retained for call-site compatibility (ProcessMonthEnd
+// + RunMonthCycle still snapshot it) but is no longer consulted — the
+// logical_owner comparison subsumes it and is robust to no-op cycles.
 function MainGS::DetectAndRecordCaptures(outposts, pre_tx_owner) {
-    if (pre_tx_owner == null) return;
     foreach (op in outposts.list) {
-        local prev = (op.id in pre_tx_owner) ? pre_tx_owner[op.id] : -1;
-        local post = this.OutpostOwner(op.id);
-        if (prev == -1 || post == -1) continue;
-        if (prev == post) continue;
-        this.RecordCapture(op.id, prev, post);
+        local centre_owner = this.OutpostOwner(op.id);
+        if (centre_owner == -1) continue;            // unresolved / neutral
+        local cur = this.LogicalOwner(op.id);
+        if (cur == centre_owner) continue;           // no ownership change
+        this.RecordCapture(op.id, cur, centre_owner);
+        this.ApplyCaptureLabel(op.id, centre_owner);
     }
+}
+
+// Stage 2.3d (§6 #11) — battle-layer ("logical") owner of an Outpost.
+// This is the single source of truth the battle systems consult for
+// deliveries, pulses, owned-outpost count, and the sign channel.
+//
+// Resolution: the cached logical_owner on the audit row when present
+// (set at fund time = founder, re-pointed by RecordCapture on capture),
+// else fall back to the live territory derivation OutpostOwner(). The
+// fallback covers Outposts the GS has minted no audit row for yet
+// (first-sight before EnsureAudit, or saves predating the audit
+// concept). Returns a CompanyID or -1 if wholly unresolved.
+function MainGS::LogicalOwner(industry_id) {
+    if (this.outpost_audit != null && industry_id in this.outpost_audit) {
+        local lo = this.outpost_audit[industry_id].logical_owner;
+        if (lo != -1) return lo;
+    }
+    return this.OutpostOwner(industry_id);
 }
 
 // Helper for callers that drive a monthly cycle manually (tests +
@@ -551,6 +597,78 @@ function MainGS::BuildLabelText(industry_id) {
     return this.outpost_labels[industry_id];
 }
 
+// Stage 2.3d (§6 #11) — canonical label string for an Outpost.
+//
+// Base identity (Stage 2.2 Phase 4 Option A): "<FounderColour>-<N>"
+// e.g. "Red-3". The colour is the FOUNDER's livery, never the current
+// owner's; N is the global, mint-once index.
+//
+// When the Outpost has been captured (logical_owner differs from the
+// founder), the rendered label gains a captor prefix:
+//     "<CaptorColour>-CAP-<FounderColour>-<N>"   e.g. "Blue-CAP-Red-3".
+// The prefix is always built from the ORIGINAL founder base (not from
+// the possibly-already-CAP current string), so a third-party re-capture
+// produces "Green-CAP-Red-3", not a nested "Green-CAP-Blue-CAP-Red-3".
+// The global counter N is NOT advanced on capture — captures inherit
+// the founder's number; only fresh funds mint a new N.
+//
+// Returns "" if the Outpost has no minted number yet (caller should
+// have minted via NextLabelNumber first).
+function MainGS::ComputeOutpostLabel(industry_id) {
+    if (this.outpost_label_number == null) return "";
+    if (!(industry_id in this.outpost_label_number)) return "";
+    local n = this.outpost_label_number[industry_id];
+
+    // Founder colour (Option A) — fall back to the current owner when no
+    // audit row exists (legacy / pre-2.2 saves) so the label never goes
+    // blank.
+    local founder = this.OutpostOwner(industry_id);
+    if (this.outpost_audit != null && industry_id in this.outpost_audit) {
+        local fnd = this.outpost_audit[industry_id].founder;
+        if (fnd != -1) founder = fnd;
+    }
+    // ("base" is a reserved Squirrel keyword — name it founder_base.)
+    local founder_base = this.ColourName(this.CompanyColourId(founder)) + "-" + n;
+
+    // Captor prefix when logical ownership has moved off the founder.
+    local logical = this.LogicalOwner(industry_id);
+    if (logical != -1 && logical != founder) {
+        return this.ColourName(this.CompanyColourId(logical)) + "-CAP-" + founder_base;
+    }
+    return founder_base;
+}
+
+// Stage 2.3d (§6 #11) — rewrite an Outpost's stored label + live sign
+// to the captured form in the SAME tick a capture is detected. Called
+// from DetectAndRecordCaptures (after RecordCapture has re-pointed
+// logical_owner). SyncLabels recomputes the identical string on its
+// next monthly pass, so this is purely a "don't wait a month for the
+// sign to update" optimisation and is idempotent with SyncLabels.
+function MainGS::ApplyCaptureLabel(industry_id, new_owner) {
+    local fresh = this.ComputeOutpostLabel(industry_id);
+    if (fresh == "") return;
+    if (this.outpost_labels == null) this.outpost_labels = {};
+    this.outpost_labels[industry_id] <- fresh;
+    if (this.outpost_label_owner != null) {
+        this.outpost_label_owner[industry_id] <- new_owner;
+    }
+    if (this.outpost_label_signs != null &&
+        industry_id in this.outpost_label_signs) {
+        local sign_id = this.outpost_label_signs[industry_id];
+        // Sign was built under the previous owner's CompanyMode; rename
+        // under the NEW owner's mode so the text re-renders in the
+        // captor's livery colour. SetName is owner-scoped.
+        local cm = GSCompanyMode(new_owner);
+        if (GSSign.IsValidSign(sign_id)) {
+            GSSign.SetName(sign_id, fresh);
+        }
+    }
+    if (Config.verbose_logging) {
+        GSLog.Info("[label] Outpost #" + industry_id +
+                   " relabelled on capture -> \"" + fresh + "\".");
+    }
+}
+
 // Assign labels to new Outposts, place/update label signs, and
 // clean up vanished Outposts.
 // Stage 2.0 — push per-Outpost damage dealt + received into the
@@ -627,28 +745,15 @@ function MainGS::SyncLabels(outposts) {
         // Always refresh owner record (may have changed via M2).
         this.outpost_label_owner[op.id] <- owner;
 
-        // Stage 2.2 Phase 4 (Option A — bare founder label) — colour
-        // reflects the FOUNDER's primary livery, not the current owner.
-        // When Red captures Blue's "Blue-3" Outpost the sign text stays
-        // "Blue-3" forever; current ownership is read from the territory
-        // map instead. The founder is stored in outpost_audit (Phase 3).
-        // Fallback: legacy outposts whose audit row was never written
-        // (e.g. saves predating 2.2) use the current owner as before so
-        // labels never go blank.
-        local label_co = owner;
-        if (this.outpost_audit != null &&
-            op.id in this.outpost_audit) {
-            local fnd = this.outpost_audit[op.id].founder;
-            if (fnd != -1) label_co = fnd;
-        }
-        local colour_id;
-        {
-            local cm = GSCompanyMode(label_co);
-            colour_id = GSCompany.GetPrimaryLiveryColour(
-                            GSCompany.LS_DEFAULT);
-        }
-        local fresh_label = this.ColourName(colour_id) + "-" +
-                            this.outpost_label_number[op.id];
+        // Stage 2.2 Phase 4 (Option A) + Stage 2.3d (§6 #11) — the label
+        // string is now produced by the shared ComputeOutpostLabel
+        // helper. Uncaptured: "<FounderColour>-<N>" (founder livery, not
+        // the current owner — an "Blue-3" Outpost captured by Red still
+        // carries "Blue" in its base). Captured (logical_owner off the
+        // founder): "<CaptorColour>-CAP-<FounderColour>-<N>". Centralised
+        // so the capture path (ApplyCaptureLabel) and this monthly pass
+        // never drift.
+        local fresh_label = this.ComputeOutpostLabel(op.id);
         if (!(op.id in this.outpost_labels) ||
             this.outpost_labels[op.id] != fresh_label) {
             this.outpost_labels[op.id] <- fresh_label;

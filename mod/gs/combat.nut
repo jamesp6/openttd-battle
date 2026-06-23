@@ -86,11 +86,24 @@ function MainGS::PickNearestFromCandidates(atk_centre, candidates) {
 //
 // Returns the chosen target's industry id, or -1 if no eligible
 // target exists.
+// Defence-MATE stockpile of an Outpost. Overridable seam so targeting
+// tests can mark a candidate eligible without a real cargo rig (the
+// engine has no script-side stockpile writer). Production reads the
+// live engine buffer. Mirrors the _MateDeliveredBy seam.
+function MainGS::_OutpostStock(industry_id) {
+    return GSIndustry.GetStockpiledCargo(industry_id, this.defense_cargo);
+}
+
 function MainGS::FindNearestEligibleEnemy(attacker_iid) {
     if (this.outpost_type == -1 || this.defense_cargo == -1) return -1;
     if (!GSIndustry.IsValidIndustry(attacker_iid))           return -1;
 
-    local attacker_owner = this.OutpostOwner(attacker_iid);
+    // Stage 2.3d (§6 #11) — pulses fire from the LOGICAL owner. A
+    // captured Outpost attacks on behalf of its captor and treats the
+    // captor's enemies (not the founder's) as targets. LogicalOwner
+    // falls back to OutpostOwner for never-captured Outposts, so this is
+    // identity-preserving in the common case.
+    local attacker_owner = this.LogicalOwner(attacker_iid);
     if (attacker_owner == -1) return -1;
 
     local atk_centre = this.OutpostClaimCentre(attacker_iid);
@@ -104,11 +117,11 @@ function MainGS::FindNearestEligibleEnemy(attacker_iid) {
     foreach (iid, _ in all) {
         if (iid == attacker_iid) continue;
         if (GSIndustry.GetIndustryType(iid) != this.outpost_type) continue;
-        local tgt_owner = this.OutpostOwner(iid);
-        if (tgt_owner == attacker_owner) continue;
+        local tgt_owner = this.LogicalOwner(iid);
+        if (tgt_owner == attacker_owner) continue;   // same captor → friendly
         if (tgt_owner == -1) continue;
 
-        local stock = GSIndustry.GetStockpiledCargo(iid, this.defense_cargo);
+        local stock = this._OutpostStock(iid);
         if (stock <= 0) continue;
 
         local tgt_centre = this.OutpostClaimCentre(iid);
@@ -306,20 +319,48 @@ function MainGS::RunPulsePipeline(outposts) {
 // GSIndustry.GetStockpiledCargo — that's a separate read (stockpile
 // is the integral; deliveries is the per-month delta) and the two
 // are not interchangeable.
+// MATE units delivered to `industry_id` by `company` since the last
+// poll. keep_monitoring=true resets that company's per-industry window.
+// Pulled out as an overridable seam so scenario tests can inject
+// synthetic per-company deliveries without a real cargo rig (the engine
+// cargo monitor has no script-side writer). Mirrors the _PushDamageText
+// seam used by SyncDamageText.
+function MainGS::_MateDeliveredBy(company, industry_id) {
+    return GSCargoMonitor.GetIndustryDeliveryAmount(
+        company, this.defense_cargo, industry_id, true);
+}
+
 function MainGS::PollOutpostMateDeliveries(outposts) {
     if (this.defense_cargo == -1) {
         // MATE cargo not yet resolved. ProcessMonthEnd already guards
         // this case, but defend in depth.
         return;
     }
-    local total = 0;
-    local with_owner = 0;
+    local total       = 0;
+    local with_owner  = 0;
     foreach (op in outposts.list) {
-        local owner = this.OutpostOwner(op.id);
+        // Stage 2.3d (§6 #11) — deliveries are credited to the LOGICAL
+        // owner only. The monitor is per-company, so reading just the
+        // logical owner's window is the whole filter: any other
+        // company's MATE is never queried and so never enters the GS
+        // tally (outpost_mate_in). This replaces the pre-2.3d read that
+        // keyed on OutpostOwner — for a captured Outpost the credit now
+        // follows the captor.
+        //
+        // NOT enforced here: "no stockpile refill" for foreign
+        // deliveries. The defence stockpile the radius reads is the
+        // NewGRF's engine-filled incoming_cargo_waiting(MATE) buffer,
+        // and the only GS lever to reduce it is the quantised pulse
+        // signal-drain (SetStockpiledCargo does not exist in the engine
+        // fork). Per the 2026-06-22 design call this is deliberately
+        // IGNORED: an enemy who keeps railing MATE into an Outpost they
+        // have already lost is feeding the captor at their own expense —
+        // a rare, self-inflicted situation, not worth a monthly drain
+        // pass. See design/stage2.3d_notes.md.
+        local logical = this.LogicalOwner(op.id);
         local delivered = 0;
-        if (owner != -1) {
-            delivered = GSCargoMonitor.GetIndustryDeliveryAmount(
-                owner, this.defense_cargo, op.id, true);
+        if (logical != -1) {
+            delivered = this._MateDeliveredBy(logical, op.id);
             if (delivered < 0) delivered = 0;
             with_owner++;
         }
@@ -330,6 +371,6 @@ function MainGS::PollOutpostMateDeliveries(outposts) {
     if (Config.verbose_logging) {
         GSLog.Info("[pulse/mate-in] " + outposts.list.len() +
                    " Outpost(s) polled (" + with_owner + " with owner), " +
-                   "total MATE delivered this month=" + total);
+                   "logical-owner MATE delivered=" + total);
     }
 }

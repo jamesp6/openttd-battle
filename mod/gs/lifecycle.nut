@@ -429,12 +429,16 @@ function MainGS::Save() {
             out.outpost_label_signs[id.tostring()] <- sign;
         }
     }
-    // Stage 2.2 Phase 3 — audit rows. Nested {founder,
-    // last_capture_tick, capture_count} per industry id.
+    // Stage 2.2 Phase 3 + Stage 2.3d — audit rows. Nested {founder,
+    // logical_owner, last_capture_tick, capture_count} per industry id.
+    // logical_owner (§6 #11) is the battle-layer owner; persisted so a
+    // captured Outpost stays captured across save/load.
     if (this.outpost_audit != null) {
         foreach (id, row in this.outpost_audit) {
             out.outpost_audit[id.tostring()] <- {
                 founder           = row.founder,
+                logical_owner     = ("logical_owner" in row)
+                                        ? row.logical_owner : row.founder,
                 last_capture_tick = row.last_capture_tick,
                 capture_count     = row.capture_count,
             };
@@ -761,8 +765,16 @@ function MainGS::Load(version, data) {
     // 2.0/2.1 saves predate the audit concept).
     if ("outpost_audit" in data && typeof data.outpost_audit == "table") {
         foreach (k, row in data.outpost_audit) {
+            local fnd = ("founder" in row) ? row.founder : -1;
+            // Stage 2.3d (§6 #11) migration — pre-#11 saves have no
+            // logical_owner; default it to the founder (== the engine
+            // owner at fund time), a no-op for never-captured Outposts.
+            // The next end-of-month DetectAndRecordCaptures re-derives
+            // it from the centre tile, so any pre-existing capture state
+            // self-heals one month after load.
             local entry = {
-                founder           = ("founder"           in row) ? row.founder           : -1,
+                founder           = fnd,
+                logical_owner     = ("logical_owner"     in row) ? row.logical_owner     : fnd,
                 last_capture_tick = ("last_capture_tick" in row) ? row.last_capture_tick : -1,
                 capture_count     = ("capture_count"     in row) ? row.capture_count     : 0,
             };

@@ -6,20 +6,22 @@
  * Source: design/stage2.2_tasks.md Phase 4; design/stage2.2_notes.md
  * decision matrix (Option A — bare founder label, default).
  *
- * Phase 4 rule: a captured Outpost's "<Colour>-<N>" label keeps the
- * FOUNDER's colour forever, even after another company takes control.
- * The current owner is read from the territory map, not from the
- * label text.
+ * SUPERSEDED 2026-06-18 by Stage 2.3d / concept §6 #11. The original
+ * Phase 4 rule (label keeps the founder colour forever, unchanged on
+ * capture) is replaced: on a LOGICAL capture the label is rewritten to
+ * "<CaptorColour>-CAP-<FounderLabel>". The founder identity is retained
+ * inside the CAP form rather than erased, and the founder audit field is
+ * still immutable. This test now asserts the 2.3d behaviour while
+ * keeping the founder-immutability + N-never-re-mints guarantees that
+ * Phase 4 established.
  *
  * Flow:
- *   1. Build one Outpost owned by company A.
- *   2. SyncLabels seeds outpost_audit[iid].founder = A and writes
- *      outpost_labels[iid] = "<A-colour>-1".
- *   3. Transfer the Outpost to B (M2 capture surrogate: flip
- *      outpost_owner override; territory map flip would also work but
- *      is heavier to stage).
- *   4. SyncLabels again. The label text must STILL start with A's
- *      colour name; the audit founder must STILL be A.
+ *   1. Build one Outpost owned by company A; seed audit founder = A,
+ *      label "<A-colour>-1".
+ *   2. Flip the centre owner to B AND run DetectAndRecordCaptures (a
+ *      territory flip alone is not a logical capture).
+ *   3. Assert: founder still A; logical_owner now B; label rewritten to
+ *      "<B-colour>-CAP-<A-colour>-1"; N still 1.
  *
  * Subclasses MainGS to skip engine sign placement; the canonical
  * record is outpost_labels + outpost_audit, which the test reads
@@ -138,27 +140,36 @@ function RunTests(t) {
 		"initial label '" + initial_label + "' starts with A's colour '" +
 		a_colour + "'");
 
-	// --- Capture: flip ownership to B ---------------------------------
+	// --- Capture: flip the centre owner to B AND run detection --------
+	// 2026-06-18 (Stage 2.3d / §6 #11) supersedes the old Option A
+	// "bare founder, label never changes on capture" rule. The label is
+	// now rewritten to "<CaptorColour>-CAP-<FounderLabel>" the moment
+	// the logical owner transfers. Flipping outpost_owner alone is NOT a
+	// logical capture — DetectAndRecordCaptures must run to re-point
+	// logical_owner and trigger ApplyCaptureLabel.
 	gs.outpost_owner[iid] = B;
 	local outposts2 = gs.GatherOutposts(true);
-	gs.SyncLabels(outposts2);
+	gs.DetectAndRecordCaptures(outposts2, {});
 
 	t.Case("audit_founder_unchanged");
 	t.AssertEq(gs.outpost_audit[iid].founder, A,
 		"audit founder still A after capture by B");
+	t.AssertEq(gs.outpost_audit[iid].logical_owner, B,
+		"logical_owner transferred to B on capture");
 
-	t.Case("label_colour_persists");
+	t.Case("label_is_cap_form");
 	local post_label = gs.outpost_labels[iid];
-	t.AssertTrue(post_label.find(a_colour) == 0,
-		"post-capture label '" + post_label +
-		"' still starts with FOUNDER A's colour '" + a_colour +
-		"' (not B's '" + b_colour + "')");
+	local expected   = b_colour + "-CAP-" + initial_label;
+	t.AssertEq(post_label, expected,
+		"post-capture label is '" + expected +
+		"' (Captor-CAP-Founder-N), superseding Option A");
 
-	t.Case("label_text_unchanged");
-	t.AssertEq(post_label, initial_label,
-		"label text identical pre/post capture (Option A bare founder)");
+	t.Case("founder_base_preserved_in_label");
+	t.AssertTrue(post_label.find(a_colour) >= 0,
+		"founder colour '" + a_colour + "' is still present after the " +
+		"CAP prefix (the original identity is retained, not erased)");
 
 	t.Case("label_number_unchanged");
 	t.AssertEq(gs.outpost_label_number[iid], 1,
-		"label number N still 1 after capture");
+		"label number N still 1 after capture (captures never re-mint)");
 }
