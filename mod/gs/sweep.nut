@@ -45,6 +45,45 @@
  */
 
 
+// Per-company sweep telemetry row. Single source of truth for the
+// counter set, used for all three init sites (in-grace skip, no-foreign
+// short-circuit, and the live sweep). Adding a counter = one edit here.
+//   in_grace : true for the grace-skip row.
+//   detected : foreign-candidate tile count (0 for the skip/empty rows).
+function MainGS::_NewSweepStats(in_grace, detected) {
+    return {
+        attempted = 0, cleared = 0, refused = 0, refunded_total = 0,
+        rail = 0, signal_only = 0, waypoint = 0, station = 0,
+        depot = 0, airport = 0, bridge = 0, tunnel = 0, cargo_news = 0,
+        in_grace = in_grace, detected = detected,
+        // Set of station_ids already fired cargo-loss news for this pass
+        // — prevents a multi-tile station firing duplicate news entries.
+        cargo_news_for = {},
+        // Stage 2.3b — train handling + trapped-tile log (array of
+        // { tile, vid } recorded on ERR_VEHICLE_IN_THE_WAY refusals,
+        // consumed by _SweepTrappedTrains).
+        trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
+        trains_deferred = 0, trapped_tiles = [],
+        // Stage 2.3c — ship + plane handling. foreign_docks /
+        // foreign_airports are { station_id -> a tile } recorded by the
+        // per-tile sweep for the ship / plane post-passes.
+        ships_sold = 0, ships_evicted = 0, ships_deferred = 0,
+        planes_sold = 0, planes_routed = 0, planes_deferred = 0,
+        foreign_docks = {}, foreign_airports = {},
+        // Stage 2.3c-fix (#153) — RVs sold from a foreign road depot
+        // (depot pre-pass; the depot is being demolished so its occupant
+        // is sold rather than recalled).
+        rvs_sold = 0,
+        // Stage 2.3c-fix (#D) — unified recall catch-all. recalled =
+        // owner vehicles (any type) found on a foreign tile and sent home
+        // to their own depot (kept, not sold); recall_failed = those with
+        // no reachable own depot (left as vanilla); depots_built = road
+        // depots planted near a stranded RV so it could be recalled
+        // (round 4).
+        recalled = 0, recall_failed = 0, depots_built = 0,
+    };
+}
+
 // ====================================================================
 // Top-level entry point. Hooked from lifecycle.nut ProcessMonthEnd
 // AFTER ApplyM2Transitions / DetectAndRecordCaptures / ApplyBoundary
@@ -80,115 +119,53 @@ function MainGS::ProcessForeignInfraSweep() {
         this.last_sweep_order.append(cid);
 
         if (this.InGracePeriod(cid)) {
-            this.last_sweep_stats[cid] <- {
-                attempted = 0, cleared = 0, refused = 0,
-                refunded_total = 0, rail = 0, signal_only = 0,
-                waypoint = 0, station = 0, depot = 0, airport = 0,
-                bridge = 0, tunnel = 0, cargo_news = 0,
-                in_grace = true, detected = 0,
-                // Stage 2.3b — train handling counters.
-                trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
-                trains_deferred = 0, trapped_tiles = [],
-                // Stage 2.3c — ship + plane handling counters.
-                ships_sold = 0, ships_evicted = 0, ships_deferred = 0,
-                planes_sold = 0, planes_routed = 0, planes_deferred = 0,
-                foreign_docks = {}, foreign_airports = {},
-            };
+            this.last_sweep_stats[cid] <- this._NewSweepStats(true, 0);
             GSLog.Info("[sweep]   company " + cid + ": in grace — SKIP.");
             continue;
         }
 
         local tiles = this._SweepDetectForeignTiles(cid);
-        if (tiles.len() == 0) {
-            // Empty stats row so scenarios can rely on the entry
-            // existing for every non-grace visited company.
-            this.last_sweep_stats[cid] <- {
-                attempted = 0, cleared = 0, refused = 0,
-                refunded_total = 0, rail = 0, signal_only = 0,
-                waypoint = 0, station = 0, depot = 0, airport = 0,
-                bridge = 0, tunnel = 0, cargo_news = 0,
-                in_grace = false, detected = 0,
-                cargo_news_for = {},
-                // Stage 2.3b — train handling counters.
-                trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
-                trains_deferred = 0, trapped_tiles = [],
-                // Stage 2.3c — ship + plane handling counters.
-                ships_sold = 0, ships_evicted = 0, ships_deferred = 0,
-                planes_sold = 0, planes_routed = 0, planes_deferred = 0,
-                foreign_docks = {}, foreign_airports = {},
-            };
-            GSLog.Info("[sweep]   company " + cid + ": no foreign tiles.");
-            continue;
-        }
-        any_company_swept = true;
-
-        // Deterministic per-company iteration order: ascending tile
-        // index. Squirrel arrays sort numerically with the default
-        // comparator.
-        tiles.sort();
-
-        local stats = {
-            attempted = 0, cleared = 0, refused = 0, refunded_total = 0,
-            rail = 0, signal_only = 0, waypoint = 0, station = 0,
-            depot = 0, airport = 0, bridge = 0, tunnel = 0,
-            cargo_news = 0, in_grace = false,
-            detected = tiles.len(),
-            // Set of station_ids we've already fired cargo-loss news
-            // for this pass — prevents a 3-tile station firing three
-            // duplicate news entries (one per tile).
-            cargo_news_for = {},
-            // Stage 2.3b — train handling counters + trapped-tile log.
-            // trapped_tiles is an array of { tile, vid } entries
-            // recorded by _SweepRail / _SweepBridge / _SweepTunnel when
-            // a demolish refuses with ERR_VEHICLE_IN_THE_WAY; consumed
-            // by _SweepTrappedTrains after the per-tile loop.
-            trains_sold = 0, trains_crashed = 0, trains_evicted = 0,
-            trains_deferred = 0, trapped_tiles = [],
-            // Stage 2.3c — ship + plane handling.
-            //   ships_sold     : ships sold from foreign ship depots.
-            //   ships_evicted  : ships at foreign docks routed to a
-            //                    transient depot and force-sold.
-            //   ships_deferred : ships that could not be evicted this pass.
-            //   planes_sold    : planes sold from foreign hangars.
-            //   planes_routed  : planes on foreign airport tiles issued
-            //                    SendVehicleToDepot (fly home, not sold).
-            //   planes_deferred: planes that could not be routed this pass.
-            //   foreign_docks    : { station_id -> a dock tile } recorded
-            //                      by _SweepStation for the ship post-pass.
-            //   foreign_airports : { station_id -> an airport tile } recorded
-            //                      by _SweepAirport on a vehicle-blocked
-            //                      RemoveAirport, for the plane post-pass.
-            ships_sold = 0, ships_evicted = 0, ships_deferred = 0,
-            planes_sold = 0, planes_routed = 0, planes_deferred = 0,
-            foreign_docks = {}, foreign_airports = {},
-        };
+        // Always create the stats row (scenarios rely on the entry
+        // existing for every non-grace visited company).
+        local stats = this._NewSweepStats(false, tiles.len());
         this.last_sweep_stats[cid] <- stats;
 
-        GSLog.Info("[sweep]   company " + cid + ": " + tiles.len() +
-                   " foreign tile(s) detected — sweeping.");
-
-        foreach (t in tiles) {
-            // Defensive re-check: an earlier sweep this pass may have
-            // taken the tile (whole-bridge clear, whole-airport clear).
-            // After clearing, GetOwner usually flips to OWNER_NONE.
-            if (GSTile.GetOwner(t) != cid) continue;
-            this._SweepTile(t, cid, stats);
+        if (tiles.len() > 0) {
+            any_company_swept = true;
+            // Deterministic per-company iteration: ascending tile index.
+            tiles.sort();
+            GSLog.Info("[sweep]   company " + cid + ": " + tiles.len() +
+                       " foreign tile(s) detected — sweeping.");
+            foreach (t in tiles) {
+                // Defensive re-check: an earlier sweep this pass may have
+                // taken the tile (whole-bridge / whole-airport clear).
+                if (GSTile.GetOwner(t) != cid) continue;
+                this._SweepTile(t, cid, stats);
+            }
+            // Stage 2.3b — sacrificial-crash pass for trains the per-tile
+            // sweep recorded as ERR_VEHICLE_IN_THE_WAY blockers.
+            this._SweepTrappedTrains(cid, stats);
+            // Stage 2.3c — ship + plane post-passes. These CONSUME the
+            // foreign_docks / foreign_airports maps the per-tile sweep
+            // recorded above, so they are correctly gated on tiles>0.
+            this._SweepTrappedShips(cid, stats);
+            this._SweepPlanesOnAirport(cid, stats);
+        } else {
+            GSLog.Info("[sweep]   company " + cid + ": no foreign infra tiles.");
         }
 
-        // Stage 2.3b — sacrificial-crash pass for trains the per-tile
-        // sweep recorded as ERR_VEHICLE_IN_THE_WAY blockers (rail tiles
-        // + bridge/tunnel heads). De-dups by vid and applies the §S2-5
-        // step-3/4 mechanism. Defined in sweep_trains.nut.
-        this._SweepTrappedTrains(cid, stats);
+        // Stage 2.3c-fix (#D) — unified recall catch-all. Runs for EVERY
+        // non-grace company, even with zero foreign infra tiles: ANY of
+        // the owner's vehicles standing in another company's territory is
+        // sent home to its own depot and KEPT (no sale). Catches whatever
+        // the infra-demolition passes above miss — a train transiting
+        // foreign rail, a ship on foreign-claimed water, an RV on a
+        // co-optable road, an over-flying plane. Keys on the vehicle's own
+        // location vs ownership_matrix, so it is not gated on tiles>0.
+        this._SweepRecallForeignVehicles(cid, stats);
 
-        // Stage 2.3c — ship + plane post-passes. Ships parked at foreign
-        // docks get a transient depot + send + sell (sweep_ships.nut);
-        // planes still occupying foreign airport tiles after the
-        // RemoveAirport attempt get SendVehicleToDepot to fly home
-        // (sweep_planes.nut). Both consume the foreign_docks /
-        // foreign_airports maps the per-tile sweep recorded above.
-        this._SweepTrappedShips(cid, stats);
-        this._SweepPlanesOnAirport(cid, stats);
+        if (tiles.len() == 0 && stats.recalled == 0 &&
+            stats.recall_failed == 0) continue;   // nothing happened; skip summary
 
         GSLog.Info("[sweep]   company " + cid + ": done. " +
                    "attempted=" + stats.attempted +
@@ -211,7 +188,11 @@ function MainGS::ProcessForeignInfraSweep() {
                    " ships_sold=" + stats.ships_sold +
                    " ships_evicted=" + stats.ships_evicted +
                    " planes_sold=" + stats.planes_sold +
-                   " planes_routed=" + stats.planes_routed + ")");
+                   " planes_routed=" + stats.planes_routed +
+                   " rvs_sold=" + stats.rvs_sold +
+                   " recalled=" + stats.recalled +
+                   " recall_failed=" + stats.recall_failed +
+                   " depots_built=" + stats.depots_built + ")");
     }
 
     if (!any_company_swept) {
@@ -269,15 +250,98 @@ function MainGS::_SweepDetectForeignTiles(owner) {
 // water tiles are excluded by design — they're co-optable per §S2-5.
 function MainGS::_SweepIsCandidate(tile) {
     if (!GSMap.IsValidTile(tile)) return false;
+    // Stage 2.3c-fix (#155) — buoys are SHARED navigation aids owned by
+    // OWNER_NONE (engine waypoint_cmd.cpp: wp->owner = OWNER_NONE; the
+    // RemoveBuoy ownership check is skipped for OWNER_NONE), so any
+    // company may remove any buoy. Treat them as co-optable like roads
+    // and open water — never swept. This also fixes the canal-vs-sea
+    // inconsistency: a buoy on owned canal used to be swept (and took
+    // the canal with it) while a buoy on OWNER_NONE sea was not. Must
+    // come BEFORE the IsStationTile check, since a buoy is a station
+    // tile (STATION_BUOY) and would otherwise match.
+    if (GSMarine.IsBuoyTile(tile))          return false;
     if (GSRail.IsRailTile(tile))            return true;
-    if (GSTile.IsStationTile(tile))         return true;
+    if (GSTile.IsStationTile(tile))         return true;   // incl. road stops
     if (GSRail.IsRailDepotTile(tile))       return true;
-    if (GSRoad.IsRoadDepotTile(tile))       return true;
+    // Road depot — IsRoadDepotTile is sensitive to the CURRENT road type
+    // (round-3 fix), so sync the current type to the tile's own type
+    // first; otherwise a road depot of a non-current type is invisible to
+    // the sweep and its parked vehicles are never sold. Gate on the cheap
+    // road-presence check so non-road tiles skip the type scan.
+    if (GSTile.HasTransportType(tile, GSTile.TRANSPORT_ROAD)) {
+        this._SweepSyncRoadType(tile);
+        if (GSRoad.IsRoadDepotTile(tile))   return true;
+    }
     if (GSMarine.IsWaterDepotTile(tile))    return true;
     if (GSAirport.IsAirportTile(tile))      return true;
-    if (GSBridge.IsBridgeTile(tile))        return true;
-    if (GSTunnel.IsTunnelTile(tile))        return true;
+    // Stage 2.3c-fix (#A) — bridges/tunnels are in-scope ONLY when they
+    // carry RAIL. Road bridges/tunnels and aqueducts (canal/water
+    // bridges) are co-optable like plain road and water, so they must
+    // persist — never swept. GSTile.HasTransportType distinguishes them.
+    if (GSBridge.IsBridgeTile(tile)) {
+        return GSTile.HasTransportType(tile, GSTile.TRANSPORT_RAIL);
+    }
+    if (GSTunnel.IsTunnelTile(tile)) {
+        return GSTile.HasTransportType(tile, GSTile.TRANSPORT_RAIL);
+    }
     return false;
+}
+
+// Stage 2.3c-fix (#D) — unified recall catch-all (design call 2026-06-23:
+// "all vehicles in foreign territory attempt to go to depot", recall +
+// KEEP). For every one of `owner`'s vehicles standing on a tile inside
+// another company's M2 territory, issue SendVehicleToDepot so it drives /
+// sails / flies home to its own depot and survives — no sale, no refund.
+//
+// Fire-and-forget: the order is issued and the vehicle leaves over
+// subsequent ticks; we do NOT poll/sleep. Skips:
+//   - vehicles stopped in a depot (safe, or already sold by a depot
+//     pre-pass this same pass);
+//   - vehicles whose current order is ALREADY a goto-depot — re-issuing
+//     SendVehicleToDepot TOGGLES it off, so a vehicle still en route
+//     through foreign territory next month must not be re-recalled.
+//
+// This is additive to the per-type infra passes (depot occupants, dock
+// ships, airport planes, rail-blocking trains) which still sell / forfeit
+// / recall the vehicles tied to infra being demolished. Vehicles those
+// passes already removed are invalid here and skipped.
+function MainGS::_SweepRecallForeignVehicles(owner, stats) {
+    if (this.ownership_matrix == null || this.ownership_matrix.len() == 0) return;
+    local vlist = GSVehicleList();
+    foreach (vid, _ in vlist) {
+        if (!GSVehicle.IsValidVehicle(vid)) continue;
+        if (GSVehicle.GetOwner(vid) != owner) continue;
+        if (GSVehicle.IsStoppedInDepot(vid)) continue;
+        // Already heading to a depot (recalled earlier, or player-routed)
+        // — leave it; re-issuing would toggle the depot order off.
+        if (GSOrder.IsGotoDepotOrder(vid, GSOrder.ORDER_CURRENT)) continue;
+        local loc = GSVehicle.GetLocation(vid);
+        if (!(loc in this.ownership_matrix)) continue;       // neutral / own
+        if (this.ownership_matrix[loc] == owner) continue;   // own territory
+        local ok;
+        {
+            local cm = GSCompanyMode(owner);
+            ok = GSVehicle.SendVehicleToDepot(vid);
+        }
+        if (ok) {
+            stats.recalled += 1;
+            if (Config.verbose_logging) {
+                GSLog.Info("[sweep/recall]   vid=" + vid + " (vtype " +
+                           GSVehicle.GetVehicleType(vid) + ") recalled from " +
+                           "foreign territory to its own depot (kept).");
+            }
+        } else if (GSVehicle.GetVehicleType(vid) == GSVehicle.VT_ROAD &&
+                   this._SweepBuildRoadDepotForRV(vid, owner, stats)) {
+            // Round 4 — the company has no reachable road depot for this
+            // bus/truck; build one next to it and recall into that.
+            stats.recalled += 1;
+        } else {
+            stats.recall_failed += 1;
+            GSLog.Info("[sweep/recall]   vid=" + vid +
+                       " SendVehicleToDepot REFUSED err=" + GSError.GetLastError() +
+                       " — no reachable own depot; left as vanilla.");
+        }
+    }
 }
 
 
@@ -299,6 +363,17 @@ function MainGS::_SweepIsCandidate(tile) {
 
 function MainGS::_SweepTile(tile, owner, stats) {
     stats.attempted += 1;
+
+    // Round-3 fix — sync the current road type to this tile's own road
+    // type up front, so the road-type-sensitive GSRoad calls below
+    // (IsRoadDepotTile in the dispatch; IsRoadStationTile +
+    // RemoveRoadStation inside _SweepStation) operate on the right type.
+    // Without this the live sweep used a stale current type and treated a
+    // drive-through stop as a non-road station (DemolishTile destroyed the
+    // road) and a road depot as out-of-scope (its bus was never sold).
+    if (GSTile.HasTransportType(tile, GSTile.TRANSPORT_ROAD)) {
+        this._SweepSyncRoadType(tile);
+    }
 
     // Airport: use RemoveAirport for the WHOLE airport in one call,
     // not per-tile DemolishTile. Cleaner refund + one news item.
@@ -521,11 +596,125 @@ function MainGS::_SweepStation(tile, owner, stats) {
         }
     }
 
-    local ok = this._SweepDemolish(tile, owner, stats, "station");
+    // Stage 2.3c-fix (#152) — road stations (bus + truck, drive-through
+    // and bay) are removed with GSRoad.RemoveRoadStation, which clears
+    // ONLY the stop overlay and KEEPS the underlying road. Generic
+    // DemolishTile would take the road too, severing the route — bad on
+    // a drive-through stop where the road carries through-traffic. Rail
+    // stations and docks still go through DemolishTile.
+    local ok;
+    if (GSRoad.IsRoadStationTile(tile)) {
+        ok = this._SweepRemoveRoadStation(tile, owner, stats);
+    } else {
+        ok = this._SweepDemolish(tile, owner, stats, "station");
+    }
     if (ok && lost > 0 && !(station_id in stats.cargo_news_for)) {
         this._SweepFireCargoLossNews(owner, station_id, lost, lost_cargo_id);
         stats.cargo_news += 1;
         stats.cargo_news_for[station_id] <- true;
+    }
+    return ok;
+}
+
+// Stage 2.3c-fix (#152) — remove a road stop (RemoveRoadStation) while
+// preserving the road beneath it. Mirrors _SweepDemolish's owner-mode
+// cost capture + cleared/refused stats + refund, but uses the
+// road-stop-specific primitive so a drive-through stop's carriageway
+// survives for safe routing. No trapped-vehicle recording here: an RV
+// physically on the stop is handled by the unified recall catch-all
+// (_SweepRecallForeignVehicles) once the stop is gone and it sits on
+// plain (foreign-territory) road.
+// The road type carried by `tile` (first match), or -1. HasRoadType takes
+// the type as a parameter so it is NOT sensitive to the current road type
+// (unlike IsRoadStationTile / IsRoadDepotTile). Used to rebuild a
+// carriageway (#B) and to sync the current road type (below).
+function MainGS::_SweepRoadTypeOf(tile) {
+    for (local rt = 0; rt < 64; rt++) {
+        if (GSRoad.IsRoadTypeAvailable(rt) && GSRoad.HasRoadType(tile, rt)) {
+            return rt;
+        }
+    }
+    return -1;
+}
+
+// Stage 2.3c-fix (round 3, 2026-06-23) — GSRoad.IsRoadStationTile /
+// IsRoadDepotTile / RemoveRoadStation / RemoveRoadDepot are SENSITIVE TO
+// THE CURRENT ROAD TYPE (engine: they test
+// GetPresentRoadTypes(tile).Test(GetCurrentRoadType())). The live monthly
+// sweep never sets a road type, so for a stop/depot whose road type is
+// not the stale "current" one these all returned false — drive-through
+// stops fell through to DemolishTile (road destroyed) and road depots
+// were never detected (bus never sold). The unit tests passed only
+// because they SetCurrentRoadType before asserting.
+//
+// Sync the current road type to one the tile actually carries before any
+// such call. Returns true if the tile carries road (and it is now
+// current). No-op-safe on non-road tiles.
+function MainGS::_SweepSyncRoadType(tile) {
+    local rt = this._SweepRoadTypeOf(tile);
+    if (rt == -1) return false;
+    GSRoad.SetCurrentRoadType(rt);
+    return true;
+}
+
+function MainGS::_SweepRemoveRoadStation(tile, owner, stats) {
+    // Stage 2.3c-fix (#B) — record the road type + the road-connected
+    // neighbours BEFORE removal, so if RemoveRoadStation drops the
+    // carriageway (it keeps it for a drive-through, but we guarantee it
+    // regardless) we can REPLACE the road and re-link those neighbours.
+    local rt = this._SweepRoadTypeOf(tile);
+    local neighbours = [];
+    local mx = GSMap.GetMapSizeX();
+    foreach (d in [1, -1, mx, -mx]) {
+        local n = tile + d;
+        if (GSMap.IsValidTile(n) && GSRoad.IsRoadTile(n) &&
+            GSRoad.AreRoadTilesConnected(tile, n)) {
+            neighbours.append(n);
+        }
+    }
+
+    local ok;
+    local cost;
+    {
+        local cm  = GSCompanyMode(owner);
+        local acc = GSAccounting();
+        ok = GSRoad.RemoveRoadStation(tile);
+        cost = acc.GetCosts();
+    }
+    if (ok) {
+        stats.cleared += 1;
+        this._SweepApplyRefund(tile, owner, cost, stats);
+        // #B — preserve OR replace the road beneath the stop. Normally
+        // RemoveRoadStation keeps it; if it didn't, rebuild it to the
+        // recorded type + neighbours and refund the rebuild cost (net
+        // zero for the owner — their road is preserved, not charged).
+        if (rt != -1 && !GSRoad.IsRoadTile(tile) && neighbours.len() > 0) {
+            local cm  = GSCompanyMode(owner);
+            local acc = GSAccounting();
+            GSRoad.SetCurrentRoadType(rt);
+            foreach (n in neighbours) GSRoad.BuildRoad(n, tile);
+            local rebuild_cost = acc.GetCosts();
+            local abs_rb = (rebuild_cost < 0) ? -rebuild_cost : rebuild_cost;
+            if (abs_rb > 0) {
+                GSCompany.ChangeBankBalance(owner, abs_rb,
+                    GSCompany.EXPENSES_CONSTRUCTION, tile);
+                stats.refunded_total += abs_rb;
+            }
+            GSLog.Info("[sweep]     road-station (" +
+                       GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) +
+                       ") road REPLACED after stop removal (kept connectivity).");
+        }
+        if (Config.verbose_logging) {
+            GSLog.Info("[sweep]     road-station (" +
+                       GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) +
+                       ") CLEARED (stop only; road preserved) — refund applied.");
+        }
+    } else {
+        stats.refused += 1;
+        GSLog.Info("[sweep]     road-station (" +
+                   GSMap.GetTileX(tile) + "," + GSMap.GetTileY(tile) +
+                   ") REFUSED — err=" + GSError.GetLastError() + " '" +
+                   GSError.GetLastErrorString() + "'");
     }
     return ok;
 }
@@ -541,6 +730,13 @@ function MainGS::_SweepDepot(tile, owner, stats, kind) {
         // Stage 2.3c Phase 1 — evacuate ships parked in a foreign ship
         // depot (SellVehicle + full refund) BEFORE the demolish.
         this._SweepShipsInDepot(tile, owner, stats);
+    } else if (kind == "road") {
+        // Stage 2.3c-fix (#153) — evacuate road vehicles parked in a
+        // foreign road depot (SellVehicle + full refund) BEFORE the
+        // demolish, the same way rail + ship depots are cleared. Without
+        // this the occupied-depot DemolishTile is refused and the bus /
+        // truck survives inside enemy territory.
+        this._SweepRoadVehiclesInDepot(tile, owner, stats);
     }
     return this._SweepDemolish(tile, owner, stats, kind + "_depot");
 }
@@ -635,11 +831,16 @@ function MainGS::_SweepAirport(tile, owner, stats) {
 }
 
 function MainGS::_SweepBridge(tile, owner, stats) {
+    // Stage 2.3c-fix (#A) — only rail bridges are swept; road bridges and
+    // aqueducts persist (co-optable). Defence in depth: _SweepIsCandidate
+    // already excludes them, so this is belt-and-braces.
+    if (!GSTile.HasTransportType(tile, GSTile.TRANSPORT_RAIL)) return false;
     stats.bridge += 1;
     return this._SweepDemolish(tile, owner, stats, "bridge");
 }
 
 function MainGS::_SweepTunnel(tile, owner, stats) {
+    if (!GSTile.HasTransportType(tile, GSTile.TRANSPORT_RAIL)) return false;
     stats.tunnel += 1;
     return this._SweepDemolish(tile, owner, stats, "tunnel");
 }

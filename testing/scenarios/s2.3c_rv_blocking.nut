@@ -1,5 +1,6 @@
 /*
- * s2.3c_rv_blocking.nut — Stage 2.3c Phase 6 (RV loophole).
+ * s2.3c_rv_blocking.nut — Stage 2.3c-fix (#153, supersedes the Phase-6
+ * RV loophole).
  * @long
  * @requires-grf
  * @requires-company:2
@@ -7,19 +8,15 @@
  * @seed:17
  * @map:6
  *
- * Source: design/stage2.3c_tasks.md Phase 6.
+ * Source: backlog #153 (playtest 2026-06-23). SUPERSEDES the original
+ * "RV in a foreign depot blocks demolition, left untouched" loophole.
  *
- * Asserts the documented RV loophole (§S2-5 "road-vehicle handling —
- * no sweep treatment"):
- *   1. RV parked in a foreign road depot blocks demolition — the sweep
- *      refuses the depot tile (ERR_VEHICLE_IN_THE_WAY), the RV is left
- *      untouched (no GS-side eviction; roads/RVs are out of scope).
- *   2. Move the RV (here: sell it directly), and the next sweep pass
- *      clears the now-empty depot.
- *
- * This encodes the accepted loophole: there is NO sacrificial /
- * send-to-depot eviction for RVs — they simply block the tile until the
- * player moves them.
+ * New behaviour — the road-depot pre-pass (_SweepRoadVehiclesInDepot,
+ * mirror of the rail/ship depot pre-passes):
+ *   1. RV parked in a foreign road depot is SOLD (SellVehicle + full
+ *      refund) BEFORE the demolish, so the depot is no longer blocked.
+ *   2. rvs_sold counter >= 1; refund applied.
+ *   3. The now-empty depot tile is cleared in the SAME pass.
  */
 require("modgs.nut");
 require("builder.nut");
@@ -89,47 +86,56 @@ function RunTests(t) {
 		"RV built in depot: err=" + GSError.GetLastError());
 	if (!GSVehicle.IsValidVehicle(rv)) return;
 
+	t.Case("rv_parked_pre_sweep");
+	t.AssertTrue(GSVehicle.IsStoppedInDepot(rv), "RV stopped in depot pre-sweep");
+
 	// Stamp the road depot tile foreign.
 	SweepMarkTileForeign(gs, depot_tile, B);
 
-	// --- pass 1: depot blocked by RV -------------------------------------
+	// Reproduce the LIVE condition: the monthly sweep runs WITHOUT setting
+	// a road type, so GSRoad.IsRoadDepotTile (which tests the CURRENT road
+	// type) returned false and the depot was never recognised — its bus
+	// never sold. Force a wrong current road type so the test fails if the
+	// sweep's internal road-type sync regresses. Restore after.
+	local wrong_rt = -1;
+	for (local rt = 0; rt < 64; rt++) {
+		if (rt != road_type && GSRoad.IsRoadTypeAvailable(rt)) { wrong_rt = rt; break; }
+	}
+	if (wrong_rt == -1) {
+		for (local rt = 63; rt >= 0; rt--) {
+			if (!GSRoad.IsRoadTypeAvailable(rt)) { wrong_rt = rt; break; }
+		}
+	}
+	if (wrong_rt != -1) GSRoad.SetCurrentRoadType(wrong_rt);
+	t.Case("repro_condition_active");
+	t.AssertTrue(!GSRoad.IsRoadDepotTile(depot_tile),
+		"under the wrong current road type, IsRoadDepotTile mis-reads the " +
+		"depot (this is what the live sweep faced)");
+
+	// --- single pass: pre-pass sells the RV, then the depot clears -------
 	gs.ProcessForeignInfraSweep();
 
-	t.Case("pass1_depot_not_cleared");
-	t.AssertTrue(GSRoad.IsRoadDepotTile(depot_tile),
-		"road depot still present after pass 1 (RV blocks demolition)");
+	GSRoad.SetCurrentRoadType(road_type);   // restore for the asserts below
 
-	t.Case("pass1_rv_untouched");
-	t.AssertTrue(GSVehicle.IsValidVehicle(rv),
-		"RV still valid after pass 1 (no GS-side eviction for RVs)");
+	t.Case("rv_sold");
+	t.AssertTrue(!GSVehicle.IsValidVehicle(rv),
+		"RV sold by the road-depot pre-pass (no longer valid)");
 
-	t.Case("pass1_refused_recorded");
+	t.Case("rvs_sold_counter");
 	t.AssertTrue(A in gs.last_sweep_stats &&
-		gs.last_sweep_stats[A].refused >= 1,
-		"sweep recorded >= 1 refusal for the blocked depot (got=" +
-		(A in gs.last_sweep_stats ? gs.last_sweep_stats[A].refused : "missing") +
+		gs.last_sweep_stats[A].rvs_sold >= 1,
+		"rvs_sold >= 1 (got=" +
+		(A in gs.last_sweep_stats ? gs.last_sweep_stats[A].rvs_sold : "missing") +
 		")");
 
-	// No ship/plane-style eviction counters should have moved for the RV.
-	t.Case("pass1_no_rv_eviction_counters");
-	t.AssertTrue(A in gs.last_sweep_stats &&
-		gs.last_sweep_stats[A].trains_evicted == 0 &&
-		gs.last_sweep_stats[A].ships_evicted == 0,
-		"no eviction machinery engaged for the RV");
-
-	// --- player moves the RV (here: sell it) -----------------------------
-	{
-		local cm = GSCompanyMode(A);
-		GSVehicle.SellVehicle(rv);
-	}
-	GSController.Sleep(10);
-	t.Case("rv_removed");
-	t.AssertTrue(!GSVehicle.IsValidVehicle(rv), "RV removed before pass 2");
-
-	// --- pass 2: depot now clears ----------------------------------------
-	gs.ProcessForeignInfraSweep();
-
-	t.Case("pass2_depot_cleared");
+	t.Case("depot_cleared_same_pass");
 	t.AssertTrue(!GSRoad.IsRoadDepotTile(depot_tile),
-		"road depot cleared on pass 2 once the RV is gone");
+		"road depot cleared in the same pass once the RV is sold");
+
+	t.Case("refund_positive");
+	t.AssertTrue(A in gs.last_sweep_stats &&
+		gs.last_sweep_stats[A].refunded_total > 0,
+		"refunded_total > 0 (got=" +
+		(A in gs.last_sweep_stats ? gs.last_sweep_stats[A].refunded_total : "missing") +
+		")");
 }

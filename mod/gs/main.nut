@@ -562,6 +562,7 @@ require("sweep.nut");
 require("sweep_trains.nut");
 require("sweep_ships.nut");
 require("sweep_planes.nut");
+require("sweep_rv.nut");
 require("lifecycle.nut");
 
 

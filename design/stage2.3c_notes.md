@@ -6,6 +6,211 @@ non-train vehicle classes from concept §S2-5.
 
 ---
 
+## Follow-up session — 2026-06-23 (playtest fixes #152–#155 + refactor)
+
+Playtest surfaced four sweep defects; all fixed GS-only, 16 scenarios
+green on the VM (4 new/updated + 12 regression).
+
+- **#152 drive-through stop took the road.** `_SweepStation` used generic
+  `DemolishTile`, clearing the stop AND the carriageway. Now any road
+  station tile (`GSRoad.IsRoadStationTile`) is removed via
+  `GSRoad.RemoveRoadStation` (`_SweepRemoveRoadStation`) — stop only, road
+  survives for routing. Rail stations + docks still use `DemolishTile`.
+  Test: `s2.3c_drivethrough_keep_road`.
+- **#155 buoy swept inconsistently.** Buoys are `OWNER_NONE` shared nav
+  aids (engine `waypoint_cmd.cpp`: `wp->owner = OWNER_NONE`; `RemoveBuoy`
+  skips the ownership check for `OWNER_NONE`, so ANY company can remove
+  ANY buoy). Per the 2026-06-23 design call ("can one player demolish
+  another's buoy? yes → skip"), `_SweepIsCandidate` now excludes
+  `GSMarine.IsBuoyTile` BEFORE the `IsStationTile` match. Fixes the
+  canal-yes / sea-no inconsistency (a buoy on owned canal was swept and
+  took the canal; a sea buoy was not) and never touches the waterway.
+  Test: `s2.3c_buoy_skipped`.
+- **#153 RV in a foreign road depot wasn't sold.** `_SweepDepot` only
+  evacuated rail + ship depots. New `mod/gs/sweep_rv.nut`
+  `_SweepRoadVehiclesInDepot` (mirror of the ship/train depot pre-pass:
+  `SellVehicle` + full refund) hooked from `_SweepDepot` kind=="road",
+  so the depot is no longer blocked. Supersedes the old "RV loophole"
+  test. Test: `s2.3c_rv_blocking` (rewritten).
+- **#154 RV on a foreign road wasn't handled.** New
+  `_SweepTrappedRoadVehicles` post-pass (in `sweep_rv.nut`, called from
+  `ProcessForeignInfraSweep` after the ship/plane post-passes): scans the
+  owner's RVs, any standing on a tile inside another company's territory
+  is `SendVehicleToDepot`'d to its own depot and force-sold + refunded
+  (design call 2026-06-23: heavier "deny the vehicle", not the
+  plane-style recall-and-keep). Counters `rvs_sold / rvs_evicted /
+  rvs_deferred`.
+
+  **End-to-end test — egress cracked + a production bug found.** Driving
+  an RV out of a depot in the headless harness initially failed (the RV
+  revved on the depot tile, never advancing — no prior repo test drives
+  an RV). Three things were each silently required, found by isolating
+  with an orderless probe:
+    1. **Explicitly connect the depot to its front road** —
+       `GSRoad.BuildRoad(depot_front, depot_tile)`. `BuildRoadDepot`'s
+       auto-connect does NOT take in the scripted context, so the depot
+       sat isolated and the RV could not even reach its own front tile.
+    2. **Stop must match the engine class** — the first buildable RV is a
+       TRUCK ("Balogh Armoured Truck"); a truck cannot service a BUS stop,
+       so the order had no valid route → no egress. Build the stop from
+       `GSRoad.GetRoadVehicleTypeForCargo(GSEngine.GetCargoType(engine))`.
+    3. **Depot on a THROUGH (mid-row) tile** so the RV can turn out.
+  With those, `s2.3c_rv_transit` now drives the RV onto a foreign road and
+  asserts the full eviction (routed to depot + sold).
+
+  Cracking it exposed a **real #154 production bug**: the RV post-pass was
+  inside the `tiles.len() > 0` branch of `ProcessForeignInfraSweep`, so a
+  company whose ONLY enemy-territory presence is RVs on co-optable roads
+  (zero foreign infra tiles) was skipped entirely — its RVs never evicted.
+  Fixed by running `_SweepTrappedRoadVehicles` for EVERY non-grace company
+  (the scan keys on the RV's own location vs `ownership_matrix`, unlike the
+  dock/airport-gated ship/plane passes). The soak would have caught this
+  only intermittently; the deterministic test caught it immediately.
+
+- **Refactor — `_NewSweepStats(in_grace, detected)` factory.** The
+  per-company telemetry dict was triplicated across the three init sites
+  in `ProcessForeignInfraSweep` (grace-skip / no-foreign / live); adding
+  the `rvs_*` counters meant editing all three. Extracted to one factory
+  — single source for the counter set, `sweep.nut` 751 → 713 lines, ~110
+  lines of duplication removed.
+
+Backlog: #152, #153, #154, #155 closed.
+
+---
+
+## Follow-up session 2 — 2026-06-23 (playtest round 2: #A–#D)
+
+Second playtest pass; four more findings, all sweep-domain. Full s2.3a/b/c
+suite (40+ scenarios) green on the VM after the changes.
+
+- **#A (160) road bridge / aqueduct demolished — must persist.**
+  `_SweepBridge`/`_SweepTunnel` + `_SweepIsCandidate` demolished any
+  bridge/tunnel. Now in-scope ONLY when carrying RAIL
+  (`GSTile.HasTransportType(tile, TRANSPORT_RAIL)`); road bridges/tunnels
+  and aqueducts (canal/water bridges) are co-optable like plain road/water
+  and persist. Test `s2.3c_road_bridge_persists`; rail-bridge/tunnel
+  sweeps still green.
+- **#B (161) drive-through stop must preserve/replace the road.** #152
+  already keeps the road (`RemoveRoadStation`, test green) — the report was
+  likely a pre-#152 build. Added a defensive belt-and-braces in
+  `_SweepRemoveRoadStation`: record the road type + connected neighbours
+  before removal, and if the carriageway is somehow dropped, rebuild it to
+  the same type, re-link the neighbours, and refund the rebuild (net-zero).
+- **#C (162) bus in a depot not sold.** Covered by #153
+  (`_SweepRoadVehiclesInDepot` sells RVs in a foreign road depot before the
+  demolish; test green) — most likely a pre-#153 build, or the depot was
+  not in foreign territory. Left to verify on the next build; the depot
+  pre-pass is the "keep per-type" infra-demolition path (occupant sold +
+  refunded since the depot itself is destroyed).
+- **#D (163) send ALL foreign-territory vehicles to depot.** Design call
+  2026-06-23: **recall + KEEP** (no sale), **keep the per-type infra
+  passes + add a unified catch-all**. New
+  `sweep.nut::_SweepRecallForeignVehicles` runs for every non-grace
+  company: any owner vehicle (any type) standing on a tile in another
+  company's M2 territory gets `SendVehicleToDepot` and survives — fire-and-
+  forget, no poll/sleep, no sale. Guards: skips depot-stopped vehicles
+  (handled by the depot pre-passes) and vehicles whose current order is
+  already goto-depot (re-issuing `SendVehicleToDepot` TOGGLES it off, so a
+  vehicle still en route through foreign territory next month must not be
+  re-recalled).
+
+  This **superseded the #154 RV sell post-pass**: an RV merely driving on a
+  co-optable road is now recalled + kept, not sold. `_SweepTrappedRoadVehicles`
+  / `_SweepRoadVehiclePollSellAll` removed from `sweep_rv.nut` (which now
+  holds only the #153 depot pre-pass). Stats: `rvs_evicted`/`rvs_deferred`
+  → `recalled`/`recall_failed` (`rvs_sold` kept for the depot pre-pass).
+  `s2.3c_rv_transit` rewritten to assert recall + keep (RV survives, current
+  order is goto-depot).
+
+  The catch-all is type-agnostic (scans `GSVehicleList`), so it covers
+  trains transiting foreign rail, ships on foreign-claimed water, and
+  over-flying planes — not just RVs. Per-type infra passes (depot occupants
+  sold/forfeit, dock ships, airport planes) are unchanged. NOTE the
+  resulting asymmetry by design: a vehicle ON infra being demolished is
+  sold/forfeit per its per-type pass; a vehicle merely PRESENT in foreign
+  territory is recalled + kept.
+
+Backlog: #160, #161, #163 closed; #162 left open pending build verification.
+
+---
+
+## Follow-up session 3 — 2026-06-23 (round-3: the road-type-sensitivity bug)
+
+Playtest reported #B (drive-through stop's road still destroyed) and #C
+(bus in a foreign road depot still not sold) STILL broken — despite the
+round-2 fixes and green tests. (#A water bridge + #D ship recall confirmed
+working.) Root cause found by reading the engine API source:
+
+**`GSRoad.IsRoadStationTile`, `IsRoadDepotTile`, `RemoveRoadStation`,
+`RemoveRoadDepot` are SENSITIVE TO THE CURRENT ROAD TYPE** — they test
+`GetPresentRoadTypes(tile).Test(GetCurrentRoadType())`. The live monthly
+sweep never calls `SetCurrentRoadType`, so for a stop/depot whose road
+type is not the stale "current" one:
+  - a drive-through stop → `IsRoadStationTile` false → `_SweepStation`
+    fell through to `DemolishTile` → **road destroyed** (#B);
+  - a road depot → `IsRoadDepotTile` false in `_SweepIsCandidate` +
+    dispatch → never detected → `_SweepRoadVehiclesInDepot` never ran →
+    **bus never sold** (#C).
+
+**Why the round-2 tests passed anyway:** they called `SetCurrentRoadType`
+to the build type just before asserting, so the current type happened to
+match — the exact thing the live sweep does NOT do. The tests validated a
+condition that never occurs in the game.
+
+Fix: `_SweepSyncRoadType(tile)` sets the current road type to one the tile
+actually carries (via `_SweepRoadTypeOf`, which uses the parameterised —
+current-agnostic — `HasRoadType`). Called:
+  - in `_SweepIsCandidate` before the road-depot check (gated on the cheap
+    `HasTransportType(TRANSPORT_ROAD)` so non-road tiles skip the scan), so
+    road depots of any type are detected;
+  - at the top of `_SweepTile` for road-carrying tiles, so the dispatch's
+    `IsRoadDepotTile` and `_SweepStation`'s `IsRoadStationTile` +
+    `RemoveRoadStation` all operate on the right type.
+
+**Test fidelity fix (important):** `s2.3c_drivethrough_keep_road` and
+`s2.3c_rv_blocking` now force a WRONG current road type before the sweep
+(a different available type, else an unavailable one), assert the
+mis-read is active (`repro_condition_active`), run the sweep, then restore
+the type for the road-type-sensitive outcome asserts. The tests now fail
+if the internal sync regresses — they genuinely reproduce the live
+condition. Full s2.3 sweep suite green.
+
+Lesson: any GSRoad `IsRoad*Tile` / `RemoveRoad*` call in non-interactive
+code must `SetCurrentRoadType` first; and road-infra tests must run the
+sweep under a deliberately mismatched current road type.
+
+Backlog: #161 re-fixed (real root cause), #162 closed.
+
+---
+
+## Follow-up session 4 — 2026-06-23 (round-4: rescue depot for stranded RVs)
+
+Round-3 fixes confirmed working in-game. New playtest finding: some buses
+could not find a depot when recalled (the `recall_failed` case — the
+company owned no reachable road depot).
+
+Fix: `sweep_rv.nut::_SweepBuildRoadDepotForRV` — when the unified recall
+catch-all's `SendVehicleToDepot` fails for a VT_ROAD vehicle, build a
+PERMANENT road depot next to it and recall into that (recall + keep; the
+bus lives there). `_SweepFindRoadDepotSite` searches rings out to 6 tiles
+for an empty buildable tile adjacent to a reachable road of the RV's type,
+preferring a depot tile on NON-foreign ground (so neither the depot nor
+the parked RV is swept next month). Build cost is refunded.
+
+Two gotchas, both found by the test:
+  - **Front must not be the RV's own tile.** A bus sitting on its depot's
+    entrance cannot maneuver in — `SendVehicleToDepot` returns err 517
+    (`ERR_VEHICLE_CANNOT_SEND_TO_DEPOT`). The site finder skips
+    `c == near_tile`, using an adjacent road tile as the front.
+  - **Explicit depot<->front link** (`BuildRoad(front, depot_tile)`) and
+    `SetCurrentRoadType(road_type)` first — same lessons as rounds 1 + 3.
+
+New counter `depots_built`. Test `s2.3c_rv_depot_build` drives an RV onto
+a road, demolishes its only depot to strand it, sweeps, and asserts a
+rescue depot is built + the RV recalled and kept. Full sweep suite green.
+
+---
+
 ## Session log — 2026-06-22 (whole stage)
 
 Single session took 2.3c from "2.3b green, 2.3c not started" to "all
