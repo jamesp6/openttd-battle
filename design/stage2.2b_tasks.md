@@ -248,7 +248,7 @@ industry-window cosmetics.
 - Re-opening any 2.2 phase.
 - Stage 2.3 sweep work — separate stage.
 - AI work — 2.4+.
-- Stage 3 polish — Outpost size tiers, multi-mode targeting, AI
+- Stage 4 polish — Outpost size tiers, multi-mode targeting, AI
   write-back signs, fog of war.
 - #121 DryTheMap terraform pass — default deferred; can be
   dragged in per Locked decisions if implementation session

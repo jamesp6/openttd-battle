@@ -593,6 +593,56 @@ and look in `code/openttd-battle/`. Edits there will **not** propagate
 back — make changes on this Mac. (If you want bidirectional sync,
 ask — `unison` or `mutagen` would be the right tools.)
 
+### Per-stage release area
+
+The full-source mirror above feeds the Windmill build pipeline, so it
+must stay complete. SEPARATELY, the release area holds **clean,
+mod-files-only builds per sub-stage** that testers / distribution pull
+without wading through the source tree:
+
+```
+/mnt/user/documents/code/openttd-battle-releases/
+  stage-1.10-finished/  stage-1.11/  stage-1.12/  stage-1.13/   ← blessed
+  stage-2.3b/  stage-2.3c/                                      ← cuts
+```
+
+**Folder naming is `stage-<label>` (hyphen).** Established convention;
+all consumers rely on it. Two publishers write here:
+
+1. **Blessed-release publisher** — `~/scripts/sync-openttd-battle-stage1.13`
+   (and similar). Run from a release worktree; writes the artifacts PLUS
+   provenance (`SHA256SUMS`, `RELEASE-NOTES.md`, `git-ref.txt`) for a
+   deliberate, finished version. This is the BaNaNaS-shape cut.
+
+2. **Live auto-publish (added 2026-06-22)** — the main
+   `~/scripts/sync-openttd-battle` ("Per-stage release area" block).
+   Every sync refreshes the CURRENT in-progress sub-stage's folder so a
+   testable build is always one grab away:
+   - **Current sub-stage = the repo-root `STAGE` file** (e.g. `2.3c`).
+     Sync publishes player-facing artifacts (`*.grf`, `*_gs.tar`,
+     `*_ai.tar`; spike GS + dev fixtures excluded) to
+     `releases/stage-<STAGE>/` + a `README.txt`.
+   - **NO `--delete`** — coexists with any blessed provenance files in
+     the same folder without wiping them.
+   - **Freeze a finished sub-stage = bump the `STAGE` file** (`2.3c` →
+     `2.4`). The old folder is no longer touched by the live publisher;
+     a blessed cut can then enrich it.
+   - **Going-forward only** — sub-stages finished before 2026-06-22 are
+     not backfilled (future job from git tags `stage-1.x-prototype` /
+     `v1.12` / `v1.13`).
+   - **Rename-proof** — artifact glob keys on suffix, so the Stage 2→3
+     Warworks→Quartermaster rename needs no edit here.
+   - Disable per-run with `RELEASE_SKIP=1`; override base with
+     `RELEASE_BASE=...`.
+
+**Windows consumers** (`scripts/windows/`): `deploy-latest.ps1 -Stage N`
+auto-finds + deploys the highest `stage-N.*` release (everyday "test the
+current stage"; `.bat` wrappers "Deploy latest Stage 1/2/3");
+`deploy-stage1.ps1 -Release stage-1.13` pulls a SPECIFIC pinned release;
+`deploy-stage2.ps1` pulls loose from the dev mirror. The shared module
+`_warworks-common.ps1` exposes `$WarworksShareReleases` for the release
+area.
+
 ---
 
 ## 13. Modding frameworks: power tiers and the add-on / fork verdict
@@ -767,7 +817,13 @@ Use disaster code as a structural template, not a literal one.
 - **Save decisions to the design doc.** Locked design decisions
   land in `design/concept.md` under §11 (Locked design parameters)
   or the appropriate stage section. Open questions stay at the
-  bottom of that file.
+  bottom of that file. **EXCEPTION — AI subsystem:** QuartermasterAI
+  strategy-layer decisions and GS-data-exposure questions live in
+  `design/ai_concept.md` (split out 2026-06-24), NOT in `concept.md`.
+  `concept.md` §6 + §14 carry only short stub pointers. Concept
+  sessions resolving AI decisions write to `ai_concept.md`; the
+  base-AI choice / two-layer architecture / sign-channel mechanism
+  stay in `concept.md` §6.
 - **Session types — keep the streams separate.** Three kinds of
   session exist for this project:
   - **Concept session** — divergent brainstorming. Locks design

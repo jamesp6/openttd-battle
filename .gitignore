@@ -7,7 +7,9 @@ docs/source/*
 /out
 /vcpkg_installed
 /mod/build/
-/mod/newgrf/.nmlcache/
+# nmlc build cache — match at ANY depth (artillery_train/.nmlcache/
+# etc), not just the top-level newgrf dir. Regenerable from sprites.
+.nmlcache/
 /mod/newgrf/sprites/__pycache__/
 /.claude/
 /.refs/

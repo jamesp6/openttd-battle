@@ -212,7 +212,7 @@ Rewrote the seven Stage 2.2 scenarios into the following split:
   enemy ground; the sweep is the active enforcement on top.
 - **AI fork prep** — Stage 2.4.
 - **Targeting mode UI / sign-channel** — Stage 2.5+.
-- **Outpost size tiers, multi-mode targeting** — Stage 3 polish.
+- **Outpost size tiers, multi-mode targeting** — Stage 4 polish.
 
 2.3 (sweep) and 2.4 (AI prep) are independent and can run in
 parallel.

@@ -293,7 +293,7 @@ After full suite green:
 - If a concept-blocker was surfaced under Phase 4, do not close
   this stage — wait on the concept session.
 - Otherwise, mark 2.0C complete in `design/stage2_plan.md`. The
-  AI thread (2.4 → 2.5 → 2.6 → 2.7a → 2.7b → 2.7c → 2.7d → 2.7e)
+  AI thread (Stage 3: 3.0 → 3.1 → 3.2 → 3.3 → 3.4 → 3.5 → 3.6 → 3.7)
   and the territory/sweep thread (2.1 → 2.2 → 2.3a/b/c) can both
   resume cleanly.
 

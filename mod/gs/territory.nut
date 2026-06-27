@@ -969,6 +969,29 @@ function MainGS::FindBoundaryFenceType() {
     return -1;
 }
 
+// Stage 2.4 — resolve the on-water perimeter flag object
+// (border_flag_water, name "Border Flag (Water)"). Name-match only,
+// mirroring FindBoundaryFenceType; distinct from the land "Border Flag"
+// so the two never collide. Returns the GSObjectType id or -1.
+function MainGS::FindWaterFlagType() {
+    local types = GSObjectTypeList();
+    local names = [];
+    foreach (type_id, _ in types) {
+        local nm = GSObjectType.GetName(type_id);
+        names.append(type_id + ":'" + nm + "'");
+        if (nm == "Border Flag (Water)") {
+            GSLog.Info("[boundary] Resolved water border flag object type id " +
+                       type_id + " (name match: 'Border Flag (Water)').");
+            return type_id;
+        }
+    }
+    // Diagnostic: dump every object name we DID see, so a missing-object
+    // (stale GRF) vs name-mismatch can be told apart from the log.
+    GSLog.Warning("[boundary] 'Border Flag (Water)' not in object list (" +
+                  types.Count() + " types): " + _Join(names, ", "));
+    return -1;
+}
+
 // Stage 1.8 — tiles that already carry player infrastructure must
 // NOT have a perimeter fence dropped on them: rails / roads / stations
 // / depots are functional, and an Outpost or other industry tile is
@@ -1001,6 +1024,43 @@ function MainGS::HasPlayerInfra(tile) {
 // Caller is responsible for any GSCompanyMode scoping it wants
 // applied — see ApplyBoundary for the canonical usage.
 function MainGS::PlaceBoundaryMarker(tile) {
+    // Stage 2.4 (C2, 2026-06-25) — water frontier markers are a
+    // company-coloured on-water flag OBJECT (border_flag_water), not a
+    // buoy. Buoys rendered neutral grey (no 2CC livery) and carried a
+    // large waypoint nametag — the playtest complaint. The flag object
+    // is placed only on water frontier CORNERS (ComputeBoundaryByOwner
+    // emits corners only), so straight runs stay open and the solid
+    // object never walls a ship lane shut. Like the land flag it is
+    // removed by GSTile.DemolishTile, so it needs no special water case
+    // in RemoveBoundaryMarker / IsValidBoundaryMarker.
+    if (GSTile.IsWaterTile(tile)) {
+        if (this.water_flag_type == -1) {
+            if (Config.verbose_logging) {
+                GSLog.Warning("[border] water marker @" + tile +
+                              " skipped — water_flag_type unresolved (GRF " +
+                              "object 'Border Flag (Water)' not found).");
+            }
+            return 0;
+        }
+        // Never overwrite existing player water infra.
+        if (GSMarine.IsDockTile(tile) ||
+            GSMarine.IsLockTile(tile) ||
+            GSMarine.IsWaterDepotTile(tile)) {
+            return 0;
+        }
+        if (GSObjectType.BuildObject(this.water_flag_type,
+                                     Config.border_fence_view, tile)) {
+            if (Config.verbose_logging) {
+                GSLog.Info("[border] water flag placed @" + tile);
+            }
+            return 1;   // object sentinel — same as land; DemolishTile removes it
+        }
+        if (Config.verbose_logging) {
+            GSLog.Warning("[border] water flag BuildObject FAILED @" + tile +
+                          " — " + GSError.GetLastErrorString());
+        }
+        return -1;
+    }
     if (this.boundary_use_objects) {
         if (this.HasPlayerInfra(tile)) return 0;
         if (GSObjectType.BuildObject(this.boundary_fence_type,
@@ -1022,6 +1082,9 @@ function MainGS::PlaceBoundaryMarker(tile) {
 // when the perimeter recompute notices the gap). In legacy sign mode
 // we ask GSSign directly — the engine can lose signs to user actions.
 function MainGS::IsValidBoundaryMarker(tile, marker) {
+    // Stage 2.4 — land AND water markers are objects in object mode
+    // (border_flag / border_flag_water), so the object-mode handle test
+    // covers both; sign mode asks GSSign directly.
     if (this.boundary_use_objects) return marker > 0;
     return GSSign.IsValidSign(marker);
 }
@@ -1032,6 +1095,9 @@ function MainGS::IsValidBoundaryMarker(tile, marker) {
 // the caller has already entered the appropriate GSCompanyMode for
 // ownership.
 function MainGS::RemoveBoundaryMarker(tile, marker) {
+    // Stage 2.4 — both land (border_flag) and water (border_flag_water)
+    // markers are objects, removed by DemolishTile under the owner's
+    // CompanyMode. No water-specific case needed.
     if (this.boundary_use_objects) {
         local ok = GSTile.DemolishTile(tile);
         if (!ok && Config.verbose_logging) {
@@ -1043,6 +1109,52 @@ function MainGS::RemoveBoundaryMarker(tile, marker) {
     } else {
         if (GSSign.IsValidSign(marker)) return GSSign.RemoveSign(marker);
         return false;
+    }
+}
+
+// Stage 2.4 (C1) — reconcile land markers against player construction.
+//
+// The border_flag object ships OBJ_FLAG_ANYTHING_REMOVE (engine
+// Autoremove), so a player laying rail / road / a station on a marker
+// tile auto-clears the flag without a manual bulldoze; legacy signs
+// float above infra and never block at all. Either way the build is
+// non-blocking — but the engine's auto-clear leaves our boundary_signs
+// tracking stale, and a floating sign over fresh infra reads wrong.
+//
+// No build-intent event exists (§S2-9), so we cannot clear reactively
+// on the player's build attempt. Instead we reconcile after the fact on
+// the monthly territory pass: any tracked marker tile that now carries
+// player infra has its marker removed (if still present) and its
+// tracking dropped. The next ComputeBoundaryByOwner re-places a marker
+// only if the tile is still frontier AND infra-free (PlaceBoundaryMarker
+// already skips infra tiles with the 0 "skipped" code).
+//
+// Water flag objects are not player infra (HasPlayerInfra checks
+// rail/road/station/industry, not objects), so they are not cleared by
+// this pass. If a player builds a dock/lock over a water flag, the tile
+// becomes a station and IS reconciled — correct, the flag is gone.
+function MainGS::ReconcileMarkersOverInfra() {
+    if (this.boundary_signs == null) return;
+    local to_clear = [];
+    foreach (t, _ in this.boundary_signs) {
+        if (this.HasPlayerInfra(t)) to_clear.append(t);
+    }
+    foreach (t in to_clear) {
+        local m = this.boundary_signs[t];
+        local owner = (t in this.boundary_signs_owner)
+                          ? this.boundary_signs_owner[t]
+                          : this.human_company;
+        {
+            local cm = GSCompanyMode(owner);
+            this.RemoveBoundaryMarker(t, m);
+        }
+        delete this.boundary_signs[t];
+        if (t in this.boundary_signs_owner) delete this.boundary_signs_owner[t];
+        if (t in this.pending_removal)      delete this.pending_removal[t];
+    }
+    if (Config.verbose_logging && to_clear.len() > 0) {
+        GSLog.Info("[border] reconciled " + to_clear.len() +
+                   " marker(s) off tiles that gained player infra");
     }
 }
 
@@ -1093,25 +1205,61 @@ function MainGS::ComputeBoundaryByOwner(ownership) {
     local map_y = GSMap.GetMapSizeY();
     local out = {};
     local n_offsets = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    // Stage 2.4 diagnostics — surface why water markers do / don't appear.
+    local dbg_water_owned  = 0;   // owned tiles the engine still calls water
+    local dbg_water_corner = 0;   // of those, frontier convex corners (marked)
+    local dbg_water_edge   = 0;   // frontier straight edges (deliberately open)
     foreach (t, owner in ownership) {
         local x = GSMap.GetTileX(t);
         local y = GSMap.GetTileY(t);
-        local is_boundary = false;
+        // Track which AXES carry a non-owned neighbour, so water frontier
+        // corners can be told from straight edges (Stage 2.4 sparse-water
+        // marking). x_diff = a non-owned tile to W/E; y_diff = to N/S.
+        local x_diff = false;
+        local y_diff = false;
         foreach (off in n_offsets) {
             local nx = x + off[0];
             local ny = y + off[1];
+            local diff;
             if (nx < 0 || ny < 0 || nx >= map_x || ny >= map_y) {
-                is_boundary = true;
-                break;
+                diff = true;                        // off-map = foreign
+            } else {
+                local nt = GSMap.GetTileIndex(nx, ny);
+                local n_owner = (nt in ownership) ? ownership[nt] : -1;
+                diff = (n_owner != owner);
             }
-            local nt = GSMap.GetTileIndex(nx, ny);
-            local n_owner = (nt in ownership) ? ownership[nt] : -1;
-            if (n_owner != owner) {
-                is_boundary = true;
-                break;
+            if (diff) {
+                if (off[0] != 0) x_diff = true;     // west / east
+                else             y_diff = true;     // north / south
             }
         }
-        if (is_boundary) out[t] <- owner;
+        local is_water = GSTile.IsWaterTile(t);
+        if (is_water) dbg_water_owned++;
+
+        if (!(x_diff || y_diff)) continue;          // interior tile
+
+        // Stage 2.4 (2026-06-25) — water frontier markers are SPARSE.
+        // A solid on-water flag object blocks ship movement, so a full
+        // water perimeter would wall the owner in. Mark only convex
+        // CORNERS (a non-owned neighbour on BOTH axes); straight water
+        // runs and 1-wide channels (one axis only) are left open. Land
+        // frontier keeps every tile — the land flag is build-through and
+        // never obstructs. (Once a corner flag is placed the tile becomes
+        // an object, so IsWaterTile flips false and this filter no longer
+        // applies — fine, ApplyBoundaryByOwner skips already-marked tiles.)
+        if (is_water) {
+            if (!(x_diff && y_diff)) { dbg_water_edge++; continue; }
+            dbg_water_corner++;
+        }
+
+        out[t] <- owner;
+    }
+    if (Config.verbose_logging) {
+        GSLog.Info("[border] ComputeBoundaryByOwner: " + out.len() +
+                   " boundary tile(s); water owned=" + dbg_water_owned +
+                   " corners marked=" + dbg_water_corner +
+                   " straight edges left open=" + dbg_water_edge +
+                   "; water_flag_type=" + this.water_flag_type);
     }
     return out;
 }

@@ -31,6 +31,58 @@ if (!param[0]) {
     /* placeholder parameter — keeps the GRF self-sufficient */
 }
 
+/* Cargo table — declare the cargo labels we reference by name below.
+ *   WOOD — vanilla; kept as the fallback refit on wagons.
+ *   SHEL — custom; defined immediately below as the Heavy Artillery
+ *          Shells cargo (concept.artillerytrain.md §4). */
+cargotable {
+    WOOD,
+    SHEL
+}
+
+/* =========================================================================
+ * CARGO: Heavy Artillery Shells (SHEL)
+ *
+ * Bitnum 29 — vanilla temperate uses 0-11, warworks took 30 (TRPS) and
+ * 31 (MATE), so 12-29 are free.  Slot id 14 within this GRF.
+ *
+ * Placeholder props.  Tune once gameplay locks (concept §4 + §10).
+ * Icon re-uses SPR_CARGO_GOODS (4302) until a custom shell icon is
+ * drawn.  Payment curve copied from warworks MATE — feels right for
+ * a heavy, slow, high-value cargo.
+ * ========================================================================= */
+
+item (FEAT_CARGOS, cargo_shells, 14) {
+    property {
+        number:                     29;
+        type_name:                  string(STR_CARGO_NAME_SHEL);
+        unit_name:                  string(STR_CARGO_UNIT_SHEL);
+        type_abbreviation:          string(STR_CARGO_ABBR_SHEL);
+        units_of_cargo:             string(STR_CARGO_UNITS_SHEL);
+        items_of_cargo:             string(STR_CARGO_ITEMS_SHEL);
+
+        sprite:                     4302;        /* SPR_CARGO_GOODS — placeholder icon */
+        weight:                     0;           /* ~weightless: laden speed ~= empty (playtest) */
+
+        station_list_colour:        64;          /* steel grey */
+        cargo_payment_list_colour:  64;
+
+        is_freight:                 1;
+        cargo_classes:              bitmask(CC_PIECE_GOODS);
+        cargo_label:                "SHEL";
+
+        town_growth_effect:         TOWNGROWTH_NONE;
+        town_growth_multiplier:     0.0;
+
+        /* Payment curve — same shape as warworks MATE. */
+        single_penalty_length:      255;
+        penalty_lowerbound:         28;
+        price_factor:               117;
+
+        capacity_multiplier:        1.0;
+    }
+}
+
 /* -------------------------------------------------------------------------
  * Sprite templates (copied verbatim from 2ccts src/templates.pnml, GPL v2)
  * ------------------------------------------------------------------------- */
@@ -46,15 +98,68 @@ template tmpl_loco(x, y) {
     [x+209, y, 29, 25,  -4, -13]
 }
 
+/* Reversed Big Boy — direction slots rotated by 4 so the engine faces
+ * backward relative to consist motion.  Used for the rear gun-body
+ * engine (pos 4) so the two BBs bracket the tender symmetrically. */
+template tmpl_loco_flipped(x, y) {
+    [x+120, y,  8, 36,  -3, -20]
+    [x+129, y, 29, 25, -13, -18]
+    [x+160, y, 48, 16, -16, -12]
+    [x+209, y, 29, 25,  -4, -13]
+    [x    , y,  8, 36,  -3, -15]
+    [x+9  , y, 30, 26, -22, -14]
+    [x+40 , y, 48, 16, -33, -12]
+    [x+89 , y, 30, 26, -14, -18]
+}
+
+/* GBL covered wagon (Finnish Trainset, GPL v2). 300x80 png, 8 dirs in
+ * top 40px row. Cell coords + render offsets lifted verbatim from
+ * Finnish-Trainset-Fix src/template.pnml template11 (ANIM flag dropped). */
 template tmpl_wagon(x, y) {
-    [x    , y,  8, 24,  -3, -12]
-    [x+9  , y, 22, 20, -14, -12]
-    [x+32 , y, 32, 16, -16, -12]
-    [x+65 , y, 22, 20,  -6, -12]
-    [x+88 , y,  8, 24,  -3, -12]
-    [x+97 , y, 22, 20, -14, -12]
-    [x+120, y, 32, 16, -16, -12]
-    [x+153, y, 22, 20,  -6, -12]
+    [x+0  , y, 20, 40,  -9, -28]
+    [x+20 , y, 40, 40, -27, -29]
+    [x+60 , y, 50, 40, -29, -31]
+    [x+110, y, 40, 40, -19, -27]
+    [x+150, y, 20, 40,  -9, -24]
+    [x+170, y, 40, 40, -19, -27]
+    [x+210, y, 50, 40, -21, -31]
+    [x+260, y, 40, 40, -11, -29]
+}
+
+/* -------------------------------------------------------------------------
+ * Iron Horse sprite templates (verbatim from generated iron-horse.nml,
+ * GPL v2).  `y` = source-png row.  8 directions; asymmetric uses both
+ * sprite groups (x60-168 + x180-288), symmetric reuses the x180-288
+ * group for both halves.  Used by Pegasus loco + the Iron Horse
+ * cosmetic wagons (torpedo / brake van / carbon hopper).
+ * ------------------------------------------------------------------------- */
+template ih_asym_8_8(y) {
+    [60, y, 8, 29, -3, -16] [73, y, 26, 24, -16, -15] [104, y, 33, 16, -16, -12] [143, y, 26, 24, -4, -15]
+    [180, y, 8, 29, -3, -16] [193, y, 26, 24, -16, -15] [224, y, 33, 16, -16, -12] [263, y, 26, 24, -4, -15]
+}
+template ih_asym_4_8(y) {
+    [60, y, 8, 29, -3, -24] [73, y, 26, 24, -8, -19] [104, y, 33, 16, 0, -12] [143, y, 26, 24, 4, -15]
+    [180, y, 8, 29, -3, -16] [193, y, 26, 24, -16, -15] [224, y, 33, 16, -16, -12] [263, y, 26, 24, -4, -19]
+}
+template ih_asym_3_8(y) {
+    [60, y, 8, 29, -3, -26] [73, y, 26, 24, -6, -20] [104, y, 33, 16, 4, -12] [143, y, 26, 24, 6, -15]
+    [180, y, 8, 29, -3, -16] [193, y, 26, 24, -16, -15] [224, y, 33, 16, -16, -12] [263, y, 26, 24, -4, -20]
+}
+template ih_asym_5_8(y) {
+    [60, y, 8, 29, -3, -22] [73, y, 26, 24, -10, -18] [104, y, 33, 16, -4, -12] [143, y, 26, 24, 2, -15]
+    [180, y, 8, 29, -3, -16] [193, y, 26, 24, -16, -15] [224, y, 33, 16, -16, -12] [263, y, 26, 24, -4, -18]
+}
+template ih_sym_4_8(y) {
+    [180, y, 8, 29, -3, -24] [193, y, 26, 24, -8, -19] [224, y, 33, 16, 0, -12] [263, y, 26, 24, 4, -15]
+    [180, y, 8, 29, -3, -16] [193, y, 26, 24, -16, -15] [224, y, 33, 16, -16, -12] [263, y, 26, 24, -4, -19]
+}
+template ih_sym_6_8(y) {
+    [180, y, 8, 29, -3, -20] [193, y, 26, 24, -12, -17] [224, y, 33, 16, -8, -12] [263, y, 26, 24, 0, -15]
+    [180, y, 8, 29, -3, -16] [193, y, 26, 24, -16, -15] [224, y, 33, 16, -16, -12] [263, y, 26, 24, -4, -17]
+}
+template ih_sym_8_8(y) {
+    [180, y, 8, 29, -3, -16] [193, y, 26, 24, -16, -15] [224, y, 33, 16, -16, -12] [263, y, 26, 24, -4, -15]
+    [180, y, 8, 29, -3, -16] [193, y, 26, 24, -16, -15] [224, y, 33, 16, -16, -12] [263, y, 26, 24, -4, -15]
 }
 
 /* -------------------------------------------------------------------------
@@ -67,59 +172,289 @@ template tmpl_wagon(x, y) {
 spriteset(ss_loco_engine1, "sprites/big_boy_loco.png") { tmpl_loco(1,   1) }
 spriteset(ss_loco_engine2, "sprites/big_boy_loco.png") { tmpl_loco(1,  64) }
 spriteset(ss_loco_tender,  "sprites/big_boy_loco.png") { tmpl_loco(1, 128) }
+spriteset(ss_loco_engine1_rev, "sprites/big_boy_loco.png") { tmpl_loco_flipped(1,  1) }
+spriteset(ss_loco_engine2_rev, "sprites/big_boy_loco.png") { tmpl_loco_flipped(1, 64) }
 
-/* Purchase-menu thumbnail — small bitmap from the same sheet's parts area */
-spriteset(ss_loco_purchase, "sprites/big_boy_loco.png") {
-    [1, 192, 87, 12, -25, -8]
+/* Numbered Big Boy tender — shell-count numeral above the tender,
+ * picked by cargo_count (shells in the tender part). 41 composites. */
+template tmpl_numbered_tender() {
+    [1, 0, 8, 54, -3, -33] [10, 0, 30, 54, -22, -32] [41, 0, 48, 54, -33, -30] [90, 0, 30, 54, -14, -36] [121, 0, 8, 54, -3, -38] [130, 0, 29, 54, -13, -36] [161, 0, 48, 54, -16, -30] [210, 0, 29, 54, -4, -31]
+}
+spriteset(ss_tnum_00, "sprites/numbered_tender_00.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_01, "sprites/numbered_tender_01.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_02, "sprites/numbered_tender_02.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_03, "sprites/numbered_tender_03.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_04, "sprites/numbered_tender_04.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_05, "sprites/numbered_tender_05.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_06, "sprites/numbered_tender_06.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_07, "sprites/numbered_tender_07.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_08, "sprites/numbered_tender_08.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_09, "sprites/numbered_tender_09.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_10, "sprites/numbered_tender_10.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_11, "sprites/numbered_tender_11.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_12, "sprites/numbered_tender_12.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_13, "sprites/numbered_tender_13.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_14, "sprites/numbered_tender_14.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_15, "sprites/numbered_tender_15.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_16, "sprites/numbered_tender_16.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_17, "sprites/numbered_tender_17.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_18, "sprites/numbered_tender_18.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_19, "sprites/numbered_tender_19.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_20, "sprites/numbered_tender_20.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_21, "sprites/numbered_tender_21.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_22, "sprites/numbered_tender_22.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_23, "sprites/numbered_tender_23.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_24, "sprites/numbered_tender_24.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_25, "sprites/numbered_tender_25.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_26, "sprites/numbered_tender_26.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_27, "sprites/numbered_tender_27.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_28, "sprites/numbered_tender_28.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_29, "sprites/numbered_tender_29.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_30, "sprites/numbered_tender_30.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_31, "sprites/numbered_tender_31.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_32, "sprites/numbered_tender_32.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_33, "sprites/numbered_tender_33.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_34, "sprites/numbered_tender_34.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_35, "sprites/numbered_tender_35.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_36, "sprites/numbered_tender_36.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_37, "sprites/numbered_tender_37.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_38, "sprites/numbered_tender_38.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_39, "sprites/numbered_tender_39.png") { tmpl_numbered_tender() }
+spriteset(ss_tnum_40, "sprites/numbered_tender_40.png") { tmpl_numbered_tender() }
+switch(FEAT_TRAINS, SELF, sw_tender_by_cargo, cargo_count) {
+    0: ss_tnum_00;
+    1: ss_tnum_01;
+    2: ss_tnum_02;
+    3: ss_tnum_03;
+    4: ss_tnum_04;
+    5: ss_tnum_05;
+    6: ss_tnum_06;
+    7: ss_tnum_07;
+    8: ss_tnum_08;
+    9: ss_tnum_09;
+    10: ss_tnum_10;
+    11: ss_tnum_11;
+    12: ss_tnum_12;
+    13: ss_tnum_13;
+    14: ss_tnum_14;
+    15: ss_tnum_15;
+    16: ss_tnum_16;
+    17: ss_tnum_17;
+    18: ss_tnum_18;
+    19: ss_tnum_19;
+    20: ss_tnum_20;
+    21: ss_tnum_21;
+    22: ss_tnum_22;
+    23: ss_tnum_23;
+    24: ss_tnum_24;
+    25: ss_tnum_25;
+    26: ss_tnum_26;
+    27: ss_tnum_27;
+    28: ss_tnum_28;
+    29: ss_tnum_29;
+    30: ss_tnum_30;
+    31: ss_tnum_31;
+    32: ss_tnum_32;
+    33: ss_tnum_33;
+    34: ss_tnum_34;
+    35: ss_tnum_35;
+    36: ss_tnum_36;
+    37: ss_tnum_37;
+    38: ss_tnum_38;
+    39: ss_tnum_39;
+    40: ss_tnum_40;
+       ss_tnum_40;
+}
+
+/* Pegasus towing loco — Iron Horse 2-8-2 (LNER P1/P2), STOCK_STANDARD
+ * livery (mv_1), engine body row y=40 in pegasus.png.  This livery
+ * carries company-colour (2cc) pixels — FREIGHT_BLACK (y=70) was all
+ * black with no CC, hence no vibrant colour.  Steam, powered; permanent
+ * tug at head of the artillery consist. */
+spriteset(ss_pegasus_engine, "sprites/pegasus.png") { ih_asym_8_8(40) }
+
+/* Purchase-menu thumbnail.  Source is loco_purchase.png — a derivative
+ * of the 2cc Big Boy purchase strip with the American flag + trailing
+ * smoke detail painted over with chroma blue.  Generated by the inline
+ * Python in _build_numerals.py's sibling script (see commit history).
+ * Stays GPL v2; derivative-work attribution covered by the Big Boy
+ * entry in mod/newgrf/LICENSES.md. */
+spriteset(ss_loco_purchase, "sprites/loco_purchase.png") {
+    [0, 0, 87, 12, -25, -8]
 }
 
 /* -------------------------------------------------------------------------
- * Wagon spritesets — Gen2 flat wagon with crates, livery 1, 3 load states.
- * Sheet layout: 3 liveries (x=1, 179, 357), 3 load states (y=1, 32, 64).
- * We use livery 1 only.
+ * Wagon spritesets — concept §4 + §5 (revised 2026-06-17).
+ *
+ *   Cosmetic boxcar:
+ *     - GBL covered wagon, Finnish Trainset (sprites/shell_boxcar.png)
+ *     - single sprite, no cargo capacity, no state.
+ *     - Used 14× behind the numbered wagon.  Pure decoration.
+ *
+ *   Numbered wagon:
+ *     - 1× per consist.  Capacity 40 shells, load_amount = 1.
+ *     - 41 pre-composited PNGs (sprites/numbered_wagon_00.png ..
+ *       numbered_wagon_40.png) — each sheet contains the boxcar
+ *       cells with the corresponding numeral painted above (in CC
+ *       palette band so PALETTE_CC_FIRST recolours to the train
+ *       owner's company colour at render time).
+ *     - Switch on cargo_count picks the right sprite each tick.
  * ------------------------------------------------------------------------- */
 
-spriteset(ss_wagon_load_low,  "sprites/shell_wagon.png") { tmpl_wagon(1,  1) }
-spriteset(ss_wagon_load_med,  "sprites/shell_wagon.png") { tmpl_wagon(1, 32) }
-spriteset(ss_wagon_load_high, "sprites/shell_wagon.png") { tmpl_wagon(1, 64) }
+spriteset(ss_cosmetic_boxcar, "sprites/shell_boxcar.png") { tmpl_wagon(0, 0) }
 
-spritegroup sg_wagon_load {
-    loading: [ss_wagon_load_low, ss_wagon_load_med, ss_wagon_load_high];
-    loaded:  [ss_wagon_load_low, ss_wagon_load_med, ss_wagon_load_high];
+/* Numbered-wagon composite: 300x58 sheet. GBL body at y=18..58, numeral
+ * billboard at y=0..18. Cell x/widths match tmpl_wagon (GBL); height 58
+ * full-sheet; yoffset = GBL native yoff minus 18 (body shifted down 18px
+ * in png, sprite top extends 18px above for the numeral). */
+template tmpl_numbered_wagon(x, y) {
+    [x+0  , y, 20, 58,  -9, -46]
+    [x+20 , y, 40, 58, -27, -47]
+    [x+60 , y, 50, 58, -29, -49]
+    [x+110, y, 40, 58, -19, -45]
+    [x+150, y, 20, 58,  -9, -42]
+    [x+170, y, 40, 58, -19, -45]
+    [x+210, y, 50, 58, -21, -49]
+    [x+260, y, 40, 58, -11, -47]
+}
+
+spriteset(ss_num_00, "sprites/numbered_wagon_00.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_01, "sprites/numbered_wagon_01.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_02, "sprites/numbered_wagon_02.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_03, "sprites/numbered_wagon_03.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_04, "sprites/numbered_wagon_04.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_05, "sprites/numbered_wagon_05.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_06, "sprites/numbered_wagon_06.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_07, "sprites/numbered_wagon_07.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_08, "sprites/numbered_wagon_08.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_09, "sprites/numbered_wagon_09.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_10, "sprites/numbered_wagon_10.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_11, "sprites/numbered_wagon_11.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_12, "sprites/numbered_wagon_12.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_13, "sprites/numbered_wagon_13.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_14, "sprites/numbered_wagon_14.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_15, "sprites/numbered_wagon_15.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_16, "sprites/numbered_wagon_16.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_17, "sprites/numbered_wagon_17.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_18, "sprites/numbered_wagon_18.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_19, "sprites/numbered_wagon_19.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_20, "sprites/numbered_wagon_20.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_21, "sprites/numbered_wagon_21.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_22, "sprites/numbered_wagon_22.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_23, "sprites/numbered_wagon_23.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_24, "sprites/numbered_wagon_24.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_25, "sprites/numbered_wagon_25.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_26, "sprites/numbered_wagon_26.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_27, "sprites/numbered_wagon_27.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_28, "sprites/numbered_wagon_28.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_29, "sprites/numbered_wagon_29.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_30, "sprites/numbered_wagon_30.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_31, "sprites/numbered_wagon_31.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_32, "sprites/numbered_wagon_32.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_33, "sprites/numbered_wagon_33.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_34, "sprites/numbered_wagon_34.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_35, "sprites/numbered_wagon_35.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_36, "sprites/numbered_wagon_36.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_37, "sprites/numbered_wagon_37.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_38, "sprites/numbered_wagon_38.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_39, "sprites/numbered_wagon_39.png") { tmpl_numbered_wagon(0, 0) }
+spriteset(ss_num_40, "sprites/numbered_wagon_40.png") { tmpl_numbered_wagon(0, 0) }
+
+/* Concept §5 — numbered wagon picks sprite by cargo_count (1:1 with
+ * shells per §4 LOCKED).  cargo_count is clamped to 0..40 by capacity. */
+switch (FEAT_TRAINS, SELF, sw_numbered_wagon_pick, cargo_count) {
+     0: ss_num_00;  1: ss_num_01;  2: ss_num_02;  3: ss_num_03;
+     4: ss_num_04;  5: ss_num_05;  6: ss_num_06;  7: ss_num_07;
+     8: ss_num_08;  9: ss_num_09; 10: ss_num_10; 11: ss_num_11;
+    12: ss_num_12; 13: ss_num_13; 14: ss_num_14; 15: ss_num_15;
+    16: ss_num_16; 17: ss_num_17; 18: ss_num_18; 19: ss_num_19;
+    20: ss_num_20; 21: ss_num_21; 22: ss_num_22; 23: ss_num_23;
+    24: ss_num_24; 25: ss_num_25; 26: ss_num_26; 27: ss_num_27;
+    28: ss_num_28; 29: ss_num_29; 30: ss_num_30; 31: ss_num_31;
+    32: ss_num_32; 33: ss_num_33; 34: ss_num_34; 35: ss_num_35;
+    36: ss_num_36; 37: ss_num_37; 38: ss_num_38; 39: ss_num_39;
+    40: ss_num_40;
+        ss_num_40;
 }
 
 /* -------------------------------------------------------------------------
- * Wagon item — 1 sprite, 5/8 of a tile long (4/8 each side ~= 0.5 tile).
- * Tuned so 11 wagons + Big Boy ≈ 7 tiles total.
+ * Wagon items — two variants per concept §4 (revised 2026-06-17).
+ *   item_artillery_wagon_numbered : 1× per consist.  Capacity 40,
+ *                                   load_amount = 1.  Sprite switches
+ *                                   on cargo_count → numeral 0..40.
+ *   item_artillery_wagon_cosmetic : 14× per consist.  Capacity 0.
+ *                                   Pure decoration — donor boxcar
+ *                                   only, no state, no cargo flow.
+ * Both are 4/8 length each.
  * ------------------------------------------------------------------------- */
 
-item(FEAT_TRAINS, item_artillery_wagon) {
+item(FEAT_TRAINS, item_artillery_wagon_numbered) {
     property {
-        name:                 string(STR_WAGON_NAME);
-        climates_available:   ALL_CLIMATES;
+        name:                 string(STR_WAGON_NAME_NUMBERED);
+        /* Hidden from the purchase menu like the cosmetic wagon —
+         * the magazine only ever appears as part of the artillery
+         * consist via the articulation callback.  Buying a spare
+         * would break concept §4's "one magazine, capacity 40". */
+        climates_available:   NO_CLIMATE;
         introduction_date:    date(1900,1,1);
         model_life:           VEHICLE_NEVER_EXPIRES;
         vehicle_life:         40;
-        loading_speed:        1;                /* one shell per tick — concept §4 */
-        cost_factor:          0;                /* free; built only via articulation cb */
+        loading_speed:        1;                /* load_amount per cycle */
+        cost_factor:          0;
         running_cost_factor:  0;
         speed:                120 km/h;
         weight:               20 ton;
-        cargo_capacity:       3;                /* concept §4: 3 shells per wagon */
-        misc_flags:           bitmask(TRAIN_FLAG_AUTOREFIT);
-        refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_EXPRESS);
+        cargo_capacity:       40;               /* concept §4: 40 shells, 1:1 with numeral */
+        misc_flags:           bitmask(TRAIN_FLAG_AUTOREFIT, TRAIN_FLAG_2CC);
+        refittable_cargo_classes: bitmask(CC_PIECE_GOODS);
+        non_refittable_cargo_classes: bitmask();
+        cargo_allow_refit:    [SHEL, WOOD];
+        default_cargo_type:   SHEL;
+        track_type:           RAIL;
+        engine_class:         ENGINE_CLASS_STEAM;
+        running_cost_base:    RUNNING_COST_STEAM;
+        sprite_id:            SPRITE_ID_NEW_TRAIN;
+        dual_headed:          0;
+        length:               6;
+        ai_special_flag:      AI_FLAG_CARGO;
+    }
+    graphics {
+        default:  sw_numbered_wagon_pick;
+        purchase: ss_num_40;
+    }
+}
+
+item(FEAT_TRAINS, item_artillery_wagon_cosmetic) {
+    property {
+        name:                 string(STR_WAGON_NAME_COSMETIC);
+        /* Hidden from the purchase menu.  Empty climates bitmask = engine
+         * never appears in the buy-vehicle dialog, BUT the articulation
+         * callback in sw_loco_articulated explicitly references this
+         * item_id so the consist still builds it as a chained part. */
+        climates_available:   NO_CLIMATE;
+        introduction_date:    date(1900,1,1);
+        model_life:           VEHICLE_NEVER_EXPIRES;
+        vehicle_life:         40;
+        loading_speed:        1;
+        cost_factor:          0;
+        running_cost_factor:  0;
+        speed:                120 km/h;
+        weight:               20 ton;
+        cargo_capacity:       0;                /* cosmetic only */
+        misc_flags:           bitmask(TRAIN_FLAG_2CC);
+        refittable_cargo_classes: bitmask();
         non_refittable_cargo_classes: bitmask();
         track_type:           RAIL;
         engine_class:         ENGINE_CLASS_STEAM;
         running_cost_base:    RUNNING_COST_STEAM;
         sprite_id:            SPRITE_ID_NEW_TRAIN;
         dual_headed:          0;
-        length:               4;                /* 4/8 = half tile */
+        length:               6;
         ai_special_flag:      AI_FLAG_CARGO;
     }
     graphics {
-        default: sg_wagon_load;
-        purchase: ss_wagon_load_high;
+        default:  ss_cosmetic_boxcar;
+        purchase: ss_cosmetic_boxcar;
     }
 }
 
@@ -136,40 +471,342 @@ item(FEAT_TRAINS, item_artillery_wagon) {
  *   Length: 8 + 2 + 7 + 11 × 4 = 61/8 = 7.625 tiles
  * ------------------------------------------------------------------------- */
 
-/* loco drive-wheel animation — alternate engine1/engine2 every other tick */
-switch(FEAT_TRAINS, SELF, sw_loco_anim, motion_counter % 2) {
+/* Drive-wheel animation — alternate engine1/engine2 every other tick.
+ * Used for the FRONT engine (position 0). */
+switch(FEAT_TRAINS, SELF, sw_loco_anim_fwd, motion_counter % 2) {
     0: ss_loco_engine1;
        ss_loco_engine2;
 }
-
-/* per-part sprite selection by position in chain */
-switch(FEAT_TRAINS, SELF, sw_loco_position, position_in_vehid_chain % 3) {
-    0: sw_loco_anim;
-    2: ss_loco_tender;
-       /* default for position 1 (middle) — empty wagon-load spritegroup */
-       sg_wagon_load;
+switch(FEAT_TRAINS, SELF, sw_loco_anim_rev, motion_counter % 2) {
+    0: ss_loco_engine1_rev;
+       ss_loco_engine2_rev;
 }
 
-/* per-part length */
-switch(FEAT_TRAINS, SELF, sw_loco_length, position_in_vehid_chain % 3) {
-    0: 8;
-    2: 7;
-       2;
+/* =========================================================================
+ * FIRING ANIMATION — explosion above the front Big Boy (pos 2) while the
+ * train unloads shells at a Forward Bunker.
+ *
+ * Built-in visual_effect smoke is gated off when the train is stopped
+ * (vehicle.cpp ShowVisualEffect early-returns on Stopped / cur_speed<2),
+ * so firing is a SPRITE SWAP instead.  PARENT var 0x10 = the lead
+ * (Pegasus) load_unload_ticks while OT_LOADING: counts down N→1 each
+ * shell-unload cycle, resets on transfer.  We map the last 8 ticks
+ * (var10 8→1) to explosion frames 0→7, so one blast plays per shell,
+ * peaking at the transfer.  Outside loading var10 = wait_counter (≈0
+ * while moving) → normal engine sprite. */
+template tmpl_fire() {
+    [1, 0, 8, 76, -3, -55] [10, 0, 30, 76, -22, -54] [41, 0, 48, 76, -33, -52] [90, 0, 30, 76, -14, -58]
+    [121, 0, 8, 76, -3, -60] [130, 0, 29, 76, -13, -58] [161, 0, 48, 76, -16, -52] [210, 0, 29, 76, -4, -53]
+}
+spriteset(ss_fire_0, "sprites/fire_eng_0.png") { tmpl_fire() }
+spriteset(ss_fire_1, "sprites/fire_eng_1.png") { tmpl_fire() }
+spriteset(ss_fire_2, "sprites/fire_eng_2.png") { tmpl_fire() }
+spriteset(ss_fire_3, "sprites/fire_eng_3.png") { tmpl_fire() }
+spriteset(ss_fire_4, "sprites/fire_eng_4.png") { tmpl_fire() }
+spriteset(ss_fire_5, "sprites/fire_eng_5.png") { tmpl_fire() }
+spriteset(ss_fire_6, "sprites/fire_eng_6.png") { tmpl_fire() }
+spriteset(ss_fire_7, "sprites/fire_eng_7.png") { tmpl_fire() }
+
+switch(FEAT_TRAINS, PARENT, sw_bb_gun, var[0x10, 0, 0xFF]) {
+    8: ss_fire_0;
+    7: ss_fire_1;
+    6: ss_fire_2;
+    5: ss_fire_3;
+    4: ss_fire_4;
+    3: ss_fire_5;
+    2: ss_fire_6;
+    1: ss_fire_7;
+       sw_loco_anim_fwd;   /* not firing → normal BB engine */
 }
 
-/* steam puffs from the front engine only */
-switch(FEAT_TRAINS, SELF, sw_loco_visual, position_in_vehid_chain % 3) {
+/* Per-part sprite selection by articulated-part index:
+ *   0 = Pegasus tug    2 = BB engine (forward)
+ *   3 = BB tender      4 = BB engine (reversed — faces back, symmetric gun) */
+switch(FEAT_TRAINS, SELF, sw_loco_position, position_in_articulated_veh) {
+    0: ss_pegasus_engine;   /* Pegasus tug */
+    2: sw_bb_gun;           /* BB engine, forward — fires when unloading */
+    3: sw_tender_by_cargo; /* BB tender — shows shell count */
+    4: sw_loco_anim_rev;    /* BB engine, reversed */
+       ss_pegasus_engine;   /* fallback */
+}
+
+/* Per-part length. */
+switch(FEAT_TRAINS, SELF, sw_loco_length, position_in_articulated_veh) {
+    0: 8;   /* Pegasus engine */
+    2: 8;   /* BB engine */
+    3: 7;   /* BB tender */
+    4: 8;   /* BB engine */
+       8;
+}
+
+/* Steam ONLY from the Pegasus tug (pos 0).  Big Boy gun body + tender
+ * + wagons are unpowered carriages — no exhaust. */
+switch(FEAT_TRAINS, SELF, sw_loco_visual, position_in_articulated_veh) {
     0: return visual_effect_and_powered(VISUAL_EFFECT_STEAM, -3, DISABLE_WAGON_POWER);
        return visual_effect_and_powered(VISUAL_EFFECT_DISABLE, 0, DISABLE_WAGON_POWER);
 }
 
-/* articulation: parts 1 & 2 = continue the loco (middle+tender);
- * parts 3..13 = 11 shell wagons; then stop. */
+/* Cargo capacity per part — all 40 shells ride in the Big Boy tender
+ * (pos 3); every other part holds 0. */
+switch(FEAT_TRAINS, SELF, sw_loco_cargocap, position_in_articulated_veh) {
+    3: return 40;
+       return 0;
+}
+
+/* Articulation chain (revised 2026-06-24):
+ *   implicit pos 0 = Pegasus tug (lead item)
+ *   1 → GBL spacer wagon
+ *   2 → Big Boy engine (gun body)
+ *   3 → Big Boy tender (cap 40)
+ *   4 → Big Boy engine (gun body)
+ *   5..17 → 13 cosmetic GBL wagons (trimmed from 14 → target ~7.0 tiles)
+ * All parts permanent — player cannot detach. */
 switch(FEAT_TRAINS, SELF, sw_loco_articulated, extra_callback_info1) {
-    1: return item_artillery_loco;        /* middle of loco */
-    2: return item_artillery_loco;        /* tender of loco */
-    3..13: return item_artillery_wagon;   /* 11 shell wagons */
+    1: return item_artillery_wagon_cosmetic;       /* spacer wagon */
+    2: return item_artillery_loco;                 /* BB engine (gun) */
+    3: return item_artillery_loco;                 /* BB tender (cap 40) */
+    4: return item_artillery_loco;                 /* BB engine (gun) */
+    5..17: return item_artillery_wagon_cosmetic;   /* 13 decorative GBL wagons */
     return CB_RESULT_NO_MORE_ARTICULATED_PARTS;
+}
+
+/* =========================================================================
+ * FORWARD BUNKER (Firing Position) — 5×5 footprint (revised 2026-06-25).
+ *
+ * Layout: four 2×2 CONCRETE pads in the corners, each with a 2×-size
+ * radar dish centred on it.  The 9 interior tiles form a '+' cross of
+ * NORMAL terrain (centre row + centre column) — the only buildable
+ * ground, where the player lays the station.  Catchment radius 4 from
+ * a station in the cross reaches the four outermost corner tiles.
+ *
+ *   col→  0    1    2    3    4
+ *   row0  R    C    .    C    R
+ *   row1  C    C    .    C    C
+ *   row2  .    .    .    .    .      ( '.' = exposed normal terrain )
+ *   row3  C    C    .    C    C
+ *   row4  R    C    .    C    R
+ *
+ * Only the four corner-most tiles (R at 0,0 / 4,0 / 0,4 / 4,4) accept
+ * SHEL at 2/8.  4 × 2/8 = 8/8 → a station must cover ALL FOUR corners
+ * to accept shells — concrete pads block building anywhere but the
+ * cross, forcing central placement.  The other 12 pad tiles (C) are
+ * concrete-only, accept 0.
+ *
+ * Sprites:  fp_radar_big.png  = auz_radar.png scaled 2× (128×86).
+ *           fp_concrete.png    = 64×32 grey iso concrete tile.
+ * ========================================================================= */
+
+/* Normal (unscaled) radar dishes, split left/right halves — same as the
+ * warworks decorative objects.  No concrete; plain cleared ground.
+ * Graphics polish (centred 2× radars on concrete pads) deferred to a
+ * backlog item. */
+spriteset(ss_fp_radar_left,  "../sprites/auz_radar_left.png")  { [0, 0, 29, 34, -14, -24] }
+spriteset(ss_fp_radar_right, "../sprites/auz_radar_right.png") { [0, 0, 30, 33,  -2, -24] }
+
+/* Blank pad tile — cleared ground, no building.  Industry tile = the
+ * player cannot build on it (unbuildable), which is the whole point. */
+spritelayout sl_fp_blank {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+}
+
+spritelayout sl_fp_radar_left {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: ss_fp_radar_left;  xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 24; }
+}
+spritelayout sl_fp_radar_right {
+    ground   { sprite: GROUNDSPRITE_CLEARED; }
+    building { sprite: ss_fp_radar_right; xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 24; }
+}
+
+/* Random L/R radar per corner. */
+random_switch (FEAT_INDUSTRYTILES, SELF, sw_fp_corner_pick) {
+    1: sl_fp_radar_left;
+    1: sl_fp_radar_right;
+}
+
+/* Blank pad tile (12) — cleared ground, accepts 0, unbuildable. */
+item (FEAT_INDUSTRYTILES, fp_tile_blank) {
+    property { substitute: 0x00; accepted_cargos: []; }
+    graphics { default: sl_fp_blank; }
+}
+/* Corner-most tile (4) — radar + accepts SHEL 2/8.  4 × 2/8 = 8/8. */
+item (FEAT_INDUSTRYTILES, fp_tile_radar) {
+    property { substitute: 0x00; accepted_cargos: [[SHEL, 2]]; }
+    graphics { default: sw_fp_corner_pick; }
+}
+
+/* 5×5 footprint.  16 pad tiles (unbuildable); the 9 '+' tiles omitted =
+ * normal buildable terrain.  R = radar+accept (outermost corners),
+ * B = blank unbuildable pad. */
+tilelayout fp_layout {
+    0, 0: fp_tile_radar;  1, 0: fp_tile_blank;   3, 0: fp_tile_blank;   4, 0: fp_tile_radar;
+    0, 1: fp_tile_blank;  1, 1: fp_tile_blank;   3, 1: fp_tile_blank;   4, 1: fp_tile_blank;
+    0, 3: fp_tile_blank;  1, 3: fp_tile_blank;   3, 3: fp_tile_blank;   4, 3: fp_tile_blank;
+    0, 4: fp_tile_radar;  1, 4: fp_tile_blank;   3, 4: fp_tile_blank;   4, 4: fp_tile_radar;
+}
+
+/* Location check — concept §10.4 Constraint B: enforce minimum spacing
+ * between Forward Bunkers so a single station catchment can never
+ * overlap two bunkers (which would make GS shot-source attribution
+ * ambiguous).  industry_distance(<id>) returns Manhattan distance to
+ * the nearest industry of that type; < 15 → fund rejected. */
+switch (FEAT_INDUSTRIES, SELF, sw_fp_location_check,
+        industry_distance(forward_bunker)) {
+    0..14: return CB_RESULT_LOCATION_DISALLOW;
+           return CB_RESULT_LOCATION_ALLOW;
+}
+
+/* =========================================================================
+ * SHELL FOUNDRY — minimum-viable industry (concept §4 "Shell Foundry").
+ *
+ * Visual donor: FIRS Pyrite Smelter (GPL v2).  Sheet bundled at
+ * sprites/shell_factory.png — 9 component sprites at known offsets.
+ * Sprite coords + per-tile xy offsets are lifted verbatim from
+ * FIRS src/industries/pyrite_smelter.py; layout 1 (3 wide × 5 tall)
+ * is replicated below.
+ *
+ * Production: NO input cargos in this stub.  Periodic produce_256_ticks
+ * callback emits a large STEL stockpile every cycle as a placeholder
+ * for the eventual shell output.  Concept §4's "Munitions Works
+ * Supplies in → shells out" chain is deferred.
+ * ========================================================================= */
+
+/* Component spritesets — coords match FIRS pyrite_smelter.py exactly. */
+spriteset(ss_sf_roaster_1,    "sprites/shell_factory.png") { [ 80, 10, 64, 122, -31,  -90] }
+spriteset(ss_sf_roaster_2,    "sprites/shell_factory.png") { [150, 10, 64, 122, -31,  -90] }
+spriteset(ss_sf_chimney,      "sprites/shell_factory.png") { [220, 10, 64, 130, -31, -110] }
+spriteset(ss_sf_acid_plant_1, "sprites/shell_factory.png") { [290, 10, 64, 122, -31,  -90] }
+spriteset(ss_sf_acid_plant_2, "sprites/shell_factory.png") { [360, 10, 64, 122, -31,  -90] }
+spriteset(ss_sf_metal_1,      "sprites/shell_factory.png") { [430, 10, 64, 122, -31,  -90] }
+spriteset(ss_sf_metal_2,      "sprites/shell_factory.png") { [500, 10, 64, 122, -31,  -90] }
+spriteset(ss_sf_greeble,      "sprites/shell_factory.png") { [570, 10, 64, 122, -31,  -90] }
+spriteset(ss_sf_office,       "sprites/shell_factory.png") { [640, 10, 64, 122, -31,  -90] }
+
+/* One spritelayout per component.  Each drops the named building
+ * sprite on cleared ground.  zextent generous so chimney + tall
+ * structures aren't z-clipped by neighbours. */
+spritelayout sl_sf_roaster_1    { ground { sprite: GROUNDSPRITE_CLEARED; } building { sprite: ss_sf_roaster_1;    xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 50; } }
+spritelayout sl_sf_roaster_2    { ground { sprite: GROUNDSPRITE_CLEARED; } building { sprite: ss_sf_roaster_2;    xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 50; } }
+spritelayout sl_sf_chimney      { ground { sprite: GROUNDSPRITE_CLEARED; } building { sprite: ss_sf_chimney;      xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 50; } }
+spritelayout sl_sf_acid_plant_1 { ground { sprite: GROUNDSPRITE_CLEARED; } building { sprite: ss_sf_acid_plant_1; xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 50; } }
+spritelayout sl_sf_acid_plant_2 { ground { sprite: GROUNDSPRITE_CLEARED; } building { sprite: ss_sf_acid_plant_2; xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 50; } }
+spritelayout sl_sf_metal_1      { ground { sprite: GROUNDSPRITE_CLEARED; } building { sprite: ss_sf_metal_1;      xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 50; } }
+spritelayout sl_sf_metal_2      { ground { sprite: GROUNDSPRITE_CLEARED; } building { sprite: ss_sf_metal_2;      xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 50; } }
+spritelayout sl_sf_greeble      { ground { sprite: GROUNDSPRITE_CLEARED; } building { sprite: ss_sf_greeble;      xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 50; } }
+spritelayout sl_sf_office       { ground { sprite: GROUNDSPRITE_CLEARED; } building { sprite: ss_sf_office;       xoffset: 0; yoffset: 0; zoffset: 0; xextent: 16; yextent: 16; zextent: 50; } }
+
+/* Empty-slot spritelayout — bare ground, used where FIRS layout has no
+ * building (one slot in layout 1). */
+spritelayout sl_sf_empty {
+    ground { sprite: GROUNDSPRITE_CLEARED; }
+}
+
+/* One industry tile type per visual.  No cargo acceptance — the Shell
+ * Foundry is purely a producer. */
+item (FEAT_INDUSTRYTILES, sft_roaster_1)    { property { substitute: 0x00; accepted_cargos: []; } graphics { default: sl_sf_roaster_1;    } }
+item (FEAT_INDUSTRYTILES, sft_roaster_2)    { property { substitute: 0x00; accepted_cargos: []; } graphics { default: sl_sf_roaster_2;    } }
+item (FEAT_INDUSTRYTILES, sft_chimney)      { property { substitute: 0x00; accepted_cargos: []; } graphics { default: sl_sf_chimney;      } }
+item (FEAT_INDUSTRYTILES, sft_acid_plant_1) { property { substitute: 0x00; accepted_cargos: []; } graphics { default: sl_sf_acid_plant_1; } }
+item (FEAT_INDUSTRYTILES, sft_acid_plant_2) { property { substitute: 0x00; accepted_cargos: []; } graphics { default: sl_sf_acid_plant_2; } }
+item (FEAT_INDUSTRYTILES, sft_metal_1)      { property { substitute: 0x00; accepted_cargos: []; } graphics { default: sl_sf_metal_1;      } }
+item (FEAT_INDUSTRYTILES, sft_metal_2)      { property { substitute: 0x00; accepted_cargos: []; } graphics { default: sl_sf_metal_2;      } }
+item (FEAT_INDUSTRYTILES, sft_greeble)      { property { substitute: 0x00; accepted_cargos: []; } graphics { default: sl_sf_greeble;      } }
+item (FEAT_INDUSTRYTILES, sft_office)       { property { substitute: 0x00; accepted_cargos: []; } graphics { default: sl_sf_office;       } }
+item (FEAT_INDUSTRYTILES, sft_empty)        { property { substitute: 0x00; accepted_cargos: []; } graphics { default: sl_sf_empty;        } }
+
+/* FIRS pyrite_smelter_industry_layout_1, replicated verbatim. */
+tilelayout shell_foundry_layout {
+    0, 0: sft_metal_1;
+    1, 0: sft_chimney;
+    2, 0: sft_office;
+    0, 1: sft_roaster_2;
+    1, 1: sft_metal_1;
+    2, 1: sft_greeble;
+    0, 2: sft_metal_1;
+    1, 2: sft_metal_1;
+    2, 2: sft_metal_2;
+    0, 3: sft_roaster_2;
+    1, 3: sft_roaster_1;
+    2, 3: sft_empty;
+    0, 4: sft_roaster_1;
+    1, 4: sft_acid_plant_2;
+    2, 4: sft_acid_plant_1;
+}
+
+/* Periodic production — every 256 ticks ≈ 1 in-game month at default
+ * speed.  Emit a large STEL stockpile as the shell placeholder. */
+produce (sf_produce_block,
+    [],                             /* no inputs consumed */
+    [SHEL: 250;],                   /* 250 shells per cycle */
+    0
+)
+
+switch (FEAT_INDUSTRIES, SELF, sw_sf_produce_periodic, 1) {
+    sf_produce_block;
+}
+
+item (FEAT_INDUSTRIES, shell_foundry) {
+    property {
+        substitute:           INDUSTRYTYPE_TEMPERATE_FACTORY;
+        name:                 string(STR_IND_SHELL_FOUNDRY);
+        nearby_station_name:  string(STR_STATION_SHELL_FOUNDRY);
+
+        cargo_types: [
+            produce_cargo("SHEL", 0),       /* baseline 0 — actual production is in the cb */
+        ];
+
+        layouts: [shell_foundry_layout];
+
+        life_type:            IND_LIFE_TYPE_PROCESSING;
+
+        prob_in_game:         1;
+        prob_map_gen:         0;
+        /* Token cost — same caveat as Forward Bunker: byte multiplier
+         * can't reach £50 (min nonzero ≈ £2,929).  Using 0 (free)
+         * until a GS-side fee mechanism lands. */
+        fund_cost_multiplier: 1;   /* lowest non-zero -> ~£2,929 at game start */
+
+        map_colour:           194;
+        conflicting_ind_types: [];
+    }
+    graphics {
+        produce_256_ticks: sw_sf_produce_periodic;
+    }
+}
+
+item (FEAT_INDUSTRIES, forward_bunker) {
+    property {
+        substitute:           INDUSTRYTYPE_TEMPERATE_FACTORY;
+        name:                 string(STR_IND_FORWARD_BUNKER);
+        nearby_station_name:  string(STR_STATION_FORWARD_BUNKER);
+
+        cargo_types: [
+            accept_cargo("SHEL"),
+        ];
+
+        layouts: [fp_layout];
+
+        life_type:            IND_LIFE_TYPE_PROCESSING;
+
+        /* Player-fundable only; never spawned by world-gen. */
+        prob_in_game:         1;
+        prob_map_gen:         0;
+        /* Concept asks for a token £50 cost.  fund_cost_multiplier is
+         * a byte and the engine formula
+         *     cost = price[BuildIndustry] * multiplier / 256
+         * with price[BuildIndustry] ≈ £750,000 at game start.  The
+         * smallest non-zero value (1) yields ~£2,929 — way over £50.
+         * multiplier=0 makes it FREE, the closest we can get to
+         * "token" without GS top-up.  Cosmetic flat fee can later be
+         * charged via GS ChangeBankBalance. */
+        fund_cost_multiplier: 1;   /* lowest non-zero -> ~£2,929 at game start */
+
+        map_colour:           194;
+        conflicting_ind_types: [];
+    }
+    graphics {
+        location_check: sw_fp_location_check;
+    }
 }
 
 item(FEAT_TRAINS, item_artillery_loco) {
@@ -183,11 +820,31 @@ item(FEAT_TRAINS, item_artillery_loco) {
         cost_factor:          200;
         running_cost_factor:  100;
         speed:                100 km/h;
-        power:                6290 hp;
-        weight:               603 ton;
-        tractive_effort_coefficient: 0.30;
-        cargo_capacity:       0;
-        misc_flags:           bitmask();
+        /* 2026-06-25: power + TE tripled (accel was too slow).  Start
+         * acceleration is TE-limited, so TE_coeff 0.005 → 0.015 and
+         * power 6290 → 18870.  Weight kept at 1800 so slope resistance
+         * stays high — but the higher TE softens the slope-stall; recheck
+         * uphill behaviour and re-drop TE if it climbs too easily. */
+        power:                18870 hp;
+        weight:                1800 ton;
+        /* Concept §3: prefer straight, level rail.
+         *   - tractive_effort_coefficient very low → slope physics stall
+         *     the consist on any meaningful gradient
+         *   - curve_speed_mod strongly negative → low speed in curves;
+         *     -100 chosen as a compromise (single knob, can't tune
+         *     45° and 90° independently)
+         *   - TRAIN_FLAG_TILT raises the curve-speed floor on the
+         *     tightest curves — used here to LIFT 90° corners back up
+         *     from "frustrating crawl" while keeping the overall curve
+         *     penalty active for 45° bends. */
+        tractive_effort_coefficient: 0.015;
+        curve_speed_mod:      -100;
+        cargo_capacity:       40;               /* base max; per-part via sw_loco_cargocap (tender holds it) */
+        refittable_cargo_classes:     bitmask();
+        non_refittable_cargo_classes: bitmask();
+        cargo_allow_refit:    [SHEL];
+        default_cargo_type:   SHEL;
+        misc_flags:           bitmask(TRAIN_FLAG_TILT, TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
         track_type:           RAIL;
         engine_class:         ENGINE_CLASS_STEAM;
         running_cost_base:    RUNNING_COST_STEAM;
@@ -201,6 +858,254 @@ item(FEAT_TRAINS, item_artillery_loco) {
         length:               sw_loco_length;
         articulated_part:     sw_loco_articulated;
         visual_effect_and_powered: sw_loco_visual;
+        cargo_capacity:       sw_loco_cargocap;
         purchase:             ss_loco_purchase;
     }
 }
+/* =========================================================================
+ * STREAM B — Iron Horse Sliding Wall Vans for review (all generations).
+ * Types 1-3 x gens 4B/4C/5B/5C/5D = 15 numbered buyable wagons.
+ * No intro/end dates. Body row y=10. 2cc company colour. GPL v2.
+ * ========================================================================= */
+spriteset(ss_sw_t1_4b, "sprites/ih/sliding_wall_car_type_1_pony_gen_4B.png") { ih_sym_6_8(10) }
+item(FEAT_TRAINS, ihx_sw_t1_4b) { property {
+    name: string(STR_IHX_SW_T1_4B); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 30 ton; cargo_capacity: 42;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 6; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t1_4b; purchase: ss_sw_t1_4b; } }
+spriteset(ss_sw_t1_4c, "sprites/ih/sliding_wall_car_type_1_pony_gen_4C.png") { ih_sym_8_8(10) }
+item(FEAT_TRAINS, ihx_sw_t1_4c) { property {
+    name: string(STR_IHX_SW_T1_4C); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 40 ton; cargo_capacity: 56;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 8; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t1_4c; purchase: ss_sw_t1_4c; } }
+spriteset(ss_sw_t1_5b, "sprites/ih/sliding_wall_car_type_1_pony_gen_5B.png") { ih_sym_6_8(10) }
+item(FEAT_TRAINS, ihx_sw_t1_5b) { property {
+    name: string(STR_IHX_SW_T1_5B); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 30 ton; cargo_capacity: 42;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 6; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t1_5b; purchase: ss_sw_t1_5b; } }
+spriteset(ss_sw_t1_5c, "sprites/ih/sliding_wall_car_type_1_pony_gen_5C.png") { ih_sym_8_8(10) }
+item(FEAT_TRAINS, ihx_sw_t1_5c) { property {
+    name: string(STR_IHX_SW_T1_5C); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 40 ton; cargo_capacity: 56;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 8; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t1_5c; purchase: ss_sw_t1_5c; } }
+spriteset(ss_sw_t1_5d, "sprites/ih/sliding_wall_car_type_1_pony_gen_5D.png") { ih_asym_5_8(10) }
+item(FEAT_TRAINS, ihx_sw_t1_5d) { property {
+    name: string(STR_IHX_SW_T1_5D); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 25 ton; cargo_capacity: 35;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 5; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t1_5d; purchase: ss_sw_t1_5d; } }
+spriteset(ss_sw_t2_4b, "sprites/ih/sliding_wall_car_type_2_pony_gen_4B.png") { ih_sym_6_8(10) }
+item(FEAT_TRAINS, ihx_sw_t2_4b) { property {
+    name: string(STR_IHX_SW_T2_4B); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 30 ton; cargo_capacity: 42;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 6; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t2_4b; purchase: ss_sw_t2_4b; } }
+spriteset(ss_sw_t2_4c, "sprites/ih/sliding_wall_car_type_2_pony_gen_4C.png") { ih_sym_8_8(10) }
+item(FEAT_TRAINS, ihx_sw_t2_4c) { property {
+    name: string(STR_IHX_SW_T2_4C); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 40 ton; cargo_capacity: 56;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 8; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t2_4c; purchase: ss_sw_t2_4c; } }
+spriteset(ss_sw_t2_5b, "sprites/ih/sliding_wall_car_type_2_pony_gen_5B.png") { ih_sym_6_8(10) }
+item(FEAT_TRAINS, ihx_sw_t2_5b) { property {
+    name: string(STR_IHX_SW_T2_5B); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 30 ton; cargo_capacity: 42;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 6; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t2_5b; purchase: ss_sw_t2_5b; } }
+spriteset(ss_sw_t2_5c, "sprites/ih/sliding_wall_car_type_2_pony_gen_5C.png") { ih_sym_8_8(10) }
+item(FEAT_TRAINS, ihx_sw_t2_5c) { property {
+    name: string(STR_IHX_SW_T2_5C); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 40 ton; cargo_capacity: 56;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 8; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t2_5c; purchase: ss_sw_t2_5c; } }
+spriteset(ss_sw_t2_5d, "sprites/ih/sliding_wall_car_type_2_pony_gen_5D.png") { ih_asym_5_8(10) }
+item(FEAT_TRAINS, ihx_sw_t2_5d) { property {
+    name: string(STR_IHX_SW_T2_5D); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 25 ton; cargo_capacity: 35;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 5; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t2_5d; purchase: ss_sw_t2_5d; } }
+spriteset(ss_sw_t3_4b, "sprites/ih/sliding_wall_car_type_3_pony_gen_4B.png") { ih_sym_6_8(10) }
+item(FEAT_TRAINS, ihx_sw_t3_4b) { property {
+    name: string(STR_IHX_SW_T3_4B); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 30 ton; cargo_capacity: 42;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 6; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t3_4b; purchase: ss_sw_t3_4b; } }
+spriteset(ss_sw_t3_4c, "sprites/ih/sliding_wall_car_type_3_pony_gen_4C.png") { ih_sym_8_8(10) }
+item(FEAT_TRAINS, ihx_sw_t3_4c) { property {
+    name: string(STR_IHX_SW_T3_4C); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 40 ton; cargo_capacity: 56;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 8; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t3_4c; purchase: ss_sw_t3_4c; } }
+spriteset(ss_sw_t3_5b, "sprites/ih/sliding_wall_car_type_3_pony_gen_5B.png") { ih_sym_6_8(10) }
+item(FEAT_TRAINS, ihx_sw_t3_5b) { property {
+    name: string(STR_IHX_SW_T3_5B); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 30 ton; cargo_capacity: 42;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 6; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t3_5b; purchase: ss_sw_t3_5b; } }
+spriteset(ss_sw_t3_5c, "sprites/ih/sliding_wall_car_type_3_pony_gen_5C.png") { ih_sym_8_8(10) }
+item(FEAT_TRAINS, ihx_sw_t3_5c) { property {
+    name: string(STR_IHX_SW_T3_5C); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 40 ton; cargo_capacity: 56;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 8; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t3_5c; purchase: ss_sw_t3_5c; } }
+spriteset(ss_sw_t3_5d, "sprites/ih/sliding_wall_car_type_3_pony_gen_5D.png") { ih_asym_5_8(10) }
+item(FEAT_TRAINS, ihx_sw_t3_5d) { property {
+    name: string(STR_IHX_SW_T3_5D); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 25 ton; cargo_capacity: 35;
+    refittable_cargo_classes: bitmask(CC_PIECE_GOODS, CC_COVERED, CC_BULK, CC_LIQUID);
+    non_refittable_cargo_classes: bitmask();
+    default_cargo_type: DEFAULT_CARGO_FIRST_REFITTABLE;
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 5; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_sw_t3_5d; purchase: ss_sw_t3_5d; } }
+
+/* Spacer / idler car — exposed as a standalone buyable so it can be
+ * inspected on its own.  Currently the same GBL covered wagon used as
+ * the consist spacer (pos 1).  Swap the spriteset if a distinct idler
+ * sprite is chosen later. */
+item(FEAT_TRAINS, ihx_spacer) { property {
+    name: string(STR_IHX_SPACER); climates_available: ALL_CLIMATES;
+    introduction_date: date(1,1,1); model_life: VEHICLE_NEVER_EXPIRES;
+    vehicle_life: 80; retire_early: -50; loading_speed: 5;
+    cost_factor: 8; running_cost_factor: 2; speed: 120 km/h; power: 0 hp;
+    weight: 30 ton; cargo_capacity: 0;
+    refittable_cargo_classes: bitmask(); non_refittable_cargo_classes: bitmask();
+    misc_flags: bitmask(TRAIN_FLAG_2CC, TRAIN_FLAG_AUTOREFIT);
+    track_type: RAIL; engine_class: ENGINE_CLASS_DIESEL;
+    running_cost_base: RUNNING_COST_STEAM; sprite_id: SPRITE_ID_NEW_TRAIN;
+    dual_headed: 0; length: 6; ai_special_flag: AI_FLAG_CARGO;
+} graphics { default: ss_cosmetic_boxcar; purchase: ss_cosmetic_boxcar; } }

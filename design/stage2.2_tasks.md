@@ -221,4 +221,4 @@ Pick at implementation time based on UI clarity. Default A.
 - Foreign-infrastructure sweep — 2.3.
 - AI work — 2.4+.
 - Targeting mode UI / sign-channel — 2.5+.
-- Outpost size tiers, multi-mode targeting — Stage 3 polish.
+- Outpost size tiers, multi-mode targeting — Stage 4 polish.

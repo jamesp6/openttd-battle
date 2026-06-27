@@ -291,6 +291,9 @@ function MainGS::ProcessMonthEnd() {
     // colour via ApplyBoundaryByOwner.
     local boundary_owners = this.ComputeBoundaryByOwner(this.ownership_matrix);
     this.ApplyBoundaryByOwner(boundary_owners);
+    // Stage 2.4 (C1) — clear any marker the player has since built over.
+    // No build-intent event exists (§S2-9); reconcile after the fact.
+    this.ReconcileMarkersOverInfra();
 
     // Stage 1.6 Phase 6 — HQ-in-enemy-territory loss check. Runs here,
     // AFTER the territory recompute, so it reads fresh borders. Stub at

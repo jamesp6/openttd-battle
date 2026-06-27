@@ -8,9 +8,11 @@ versa.
 
 | Script (double-click)        | Underlying PowerShell | Source | Use when |
 |---|---|---|---|
-| `Deploy Stage 1 release.bat` | `deploy-stage1.ps1` | `\\192.168.178.101\documents\code\openttd-battle-releases\stage-1.11\` | Smoke-testing what would be uploaded to BaNaNaS. Pulls the released `.tar` + `.grf`. Stage-2 combat code is excluded. |
+| `Deploy latest Stage 1.bat` / `2` / `3` | `deploy-latest.ps1 -Stage N` | highest `\\…\openttd-battle-releases\stage-N.*\` | **Grab-and-test the latest build of a major stage.** Auto-finds the highest sub-stage folder (e.g. `stage-2.3c`) and deploys its `.grf` + `_gs.tar` (+ `_ai.tar` if present). For the in-progress major stage this is the current build (refreshed every ~5 min by the Mac sync). |
+| `Deploy Stage 1 release.bat` | `deploy-stage1.ps1` | `\\192.168.178.101\documents\code\openttd-battle-releases\stage-1.13\` | Smoke-testing a SPECIFIC pinned BaNaNaS release. Pulls the released `.tar` + `.grf`. Stage-2 combat code is excluded. |
 | `Deploy Stage 2 dev.bat`     | `deploy-stage2.ps1` | `\\192.168.178.101\documents\code\openttd-battle\mod\` | Iterating on Stage-2.x combat work on the active dev branch. Mirrors loose `.nut` so Mac edits propagate via the launchd sync. |
 | `Deploy Spike.bat`           | `deploy-spike.ps1`  | `\\192.168.178.101\documents\code\openttd-battle\testing\spike_gs\` + `testing\scenarios\_runner\idle-ai\` | Running the Stage-2.1 demolition-probe spike. Does **not** auto-load — pick "Warworks Spike (2.1)" from the in-game GS dialog. |
+| `Deploy Artillery.bat`       | `deploy-artillery.ps1` | `\\192.168.178.101\documents\code\openttd-battle\mod\newgrf\artillery_train\artillery_train.grf` | Iterating on the rail-mounted artillery (Gustav) dev GRF. **Independent of Stage 1/2** — does not touch `warworks.grf` / GS / AI. Can run alongside any of the three Warworks profiles. Pick "Warworks Artillery Train (dev)" in the NewGRF list. |
 
 **Why .bat wrappers?** Windows double-click on a `.ps1` opens it in
 Notepad (security default). The `.bat` files call PowerShell with
@@ -45,8 +47,8 @@ Or via the `.bat` wrappers from cmd / Explorer:
 between historical release dirs:
 
 ```powershell
-.\deploy-stage1.ps1 -Release stage-1.11   # default
-.\deploy-stage1.ps1 -Release stage-1.12   # whenever the next ships
+.\deploy-stage1.ps1 -Release stage-1.13   # default
+.\deploy-stage1.ps1 -Release stage-1.13   # whenever the next ships
 ```
 
 And `-Tar` to drop the release tarball into `game\` as-is instead
@@ -62,7 +64,7 @@ code inside:
 Or from cmd:
 
 ```bat
-"Deploy Stage 1 release.bat" -Release stage-1.12
+"Deploy Stage 1 release.bat" -Release stage-1.13
 "Deploy Stage 1 release.bat" -Tar
 ```
 
@@ -72,6 +74,25 @@ directly into `game\`. Bananas-installed tars take a different code
 path through the Content Downloader, so the upload still works as
 hosted — but you can't reproduce that path purely with a `.tar` in
 `game\`.
+
+## Latest-stage auto-pick (`deploy-latest.ps1`)
+
+`deploy-latest.ps1 -Stage <N>` browses the release area, parses every
+`stage-N.<minor>[<letter>]` folder name, version-sorts (numeric minor,
+then letter: `2.3b` < `2.3c`, `1.2` < `1.10`), and deploys the highest.
+Trailing words like `stage-1.10-finished` are tolerated. If no
+`stage-N.*` folder exists (e.g. Stage 3 before it ships) it errors
+clearly. Accepts the same `-Tar` / `-NoLaunch` / `-Capture` flags.
+
+```bat
+"Deploy latest Stage 2.bat"            REM newest stage-2.* (current build)
+"Deploy latest Stage 1.bat" -Tar       REM newest stage-1.*, BaNaNaS-shape tar
+"Deploy latest Stage 2.bat" -NoLaunch  REM deploy only
+```
+
+Use this for everyday "test the current stage" — it tracks the
+in-progress sub-stage automatically. Use `Deploy Stage 1 release.bat
+-Release <name>` only when you need a SPECIFIC pinned version.
 
 ## Stage-1 release directory layout
 

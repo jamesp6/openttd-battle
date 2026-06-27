@@ -101,27 +101,43 @@ and lets the GS observe rather than mutate.
     strictly "inside" is tunable, not airtight. **GS backstop:**
     GS verifies the firing station actually overlaps the FP
     industry before allowing fires. See §11.
-- **Firing == slow unload at the Firing Position.** `loading_speed`
-  on the artillery train is set very low for this cargo (e.g. one
-  shell per N ticks). On arrival at a Firing Position, the engine
-  begins draining shells from the train into the station stockpile,
-  one at a time, over real game time. Each unloaded shell is one
-  shot.
-- **Rate of fire is per-vehicle `loading_speed` (LOCKED).** NewGRF
-  vehicle property, set to 1 (or low) on the artillery train.
-  Per-vehicle is the intended knob — no station-side speed control
-  exists. Tuning value for balance.
+- **Firing == slow unload at the Firing Position.** Engine drains
+  cargo from train into FP industry per `loading_speed` cycle.
+  Cycle cadence engine-fixed. Each cargo decrement → muzzle flash
+  (NewGRF) + GS damage (CargoMonitor delta).
+- **Rate of fire & capacity — source-verified (LOCKED, revised
+  2026-06-17).**
+  - **Drain is parallel per articulated part** (verified
+    `economy.cpp:1655, 1664, 1293-1296`). Each part with
+    `cargo_cap > 0` transfers up to its own `load_amount` per
+    cycle. Forces single-capacity-wagon design to control rate.
+  - **Single-source path (B locked).** ONE numbered wagon (the
+    first wagon, capacity 40 shells, `load_amount` = 1). All
+    other wagons cosmetic: `cargo_cap = 0`, donor boxcar sprite.
+  - **Cargo:shell ratio = 1:1.** Direct `cargo_count` → numeral
+    mapping on the numbered wagon. Removes ambiguity.
+  - **Load cycle = 40 ticks for trains** (`economy.cpp:1845`,
+    `gradual_loading_wait_time[VEH_TRAIN]=40`). ≈ 2.5–3s wall
+    clock at default game speed.
+  - **Result: 1 shell per ~3s.** Beats ≥2s floor.
+  - **Capacity = 40 shells.** Total firing window =
+    40 × ~3s ≈ **120s per reload**.
+  - **Sync automatic.** Train held until cargo=0. First cycle
+    = first shot. Last cycle = last shot. Depart per order list.
+    No GS↔GRF handshake.
+  - **Visual = numeric counter (LOCKED).** Numbered wagon shows
+    plain numeral (0..40) overlaid on donor boxcar sprite. See §5.
 - **DEPENDENCY / RISK: `gradual_loading` game setting.**
-  `loading_speed` only paces transfer when the `gradual_loading`
-  setting is ON (default). If a player turns it OFF, the train
-  dumps all shells in one tick — slow-fire pacing, animation, and
-  the vulnerability window all break. The NewGRF cannot force the
-  setting. Mitigation candidates: (a) GS reads the setting and
-  warns/refuses to run the artillery ruleset; (b) GS becomes the
-  real rate-limiter — meter shots from the CargoMonitor delta on
-  the GS's own clock, independent of load pacing. See open
-  questions. Robust path is (b); `loading_speed` then only drives
-  the *visual* drain, not the authoritative fire rate.
+  `loading_speed` only paces transfer when `gradual_loading` is
+  ON (default). OFF → train dumps all cargo in 1 tick → all
+  damage applied at once → instant nuke + broken animation +
+  zero vulnerability window. NewGRF cannot force the setting.
+  **Mitigation (LOCKED, path b): GS rate cap.** GS maintains
+  per-Forward-Bunker last-fire timestamp. CargoMonitor delta
+  delivers N shells → queue them, apply 1 per 2s real time
+  regardless. `loading_speed` drives visual + GRF animation only.
+  GS clock is authoritative for damage. Belt and braces — visual
+  breaks under `gradual_loading=off` but mechanic stays bounded.
 - **GS detects shots via `ScriptCargoMonitor`, not vehicle cargo
   reads (LOCKED).** GS polls delivery-delta of shells into the
   Forward Bunker industry each GS loop. Delta = shells consumed
@@ -132,28 +148,45 @@ and lets the GS observe rather than mutate.
   circle centred on the firing train's tile, NOT the Firing
   Position industry tile. Requires GS to locate the specific
   gustav (see §10.4).
-- **Consist & capacity (LOCKED, revised 2026-06-14).** Donor steam
-  loco (1 unit, **2cc TrainsInNML UP 4000 'Big Boy'** — unmodified,
-  GPL v2, bundled at
-  `mod/newgrf/artillery_train/sprites/big_boy_loco.png`) + **11
-  donor 0.5-unit wagons** (2cc TrainsInNML Gen2 Flat Wagon w/
-  crates load — bundled at
-  `mod/newgrf/artillery_train/sprites/shell_wagon.png`). **Target
-  total length ≈ 7 tiles** (1 + 11×0.5 = 6.5 tiles nominal; tune
-  with the engine's articulated `length` callback so the whole
-  consist hits ~7 tiles regardless of whether Big Boy + tender
-  render as one or two parts). **No custom gun
-  segments.** The "gun" is conceptual + behavioural only — no
-  permanent gun geometry on the consist. Firing visualised by
-  effect-vehicle muzzle flash/smoke spawned at the loco tile during
-  unload (§6). **3 shells per 0.5-unit wagon.** Total capacity =
-  3 × wagon count; at 11 wagons = **33 shells**. Wagon count and
-  shells-per-wagon are the capacity tuning knobs. Shells carried
-  as the engine's cargo; rear wagon parts hold capacity, loco
-  holds 0.
-- **Shells shown 1:1 (LOCKED).** Each wagon part renders its own
-  `cargo_count` → sprite states 0/1/2/3 shells. Depletes live
-  during firing (slow unload, §4 above), so shells visibly vanish
+- **Consist & capacity (LOCKED, revised 2026-06-17).** Articulated
+  chain, 25 parts, ~14 tiles total:
+  - Pos 0 — front engine.  2cc TrainsInNML UP 4000 Big Boy,
+    unmodified.  Length 8/8.  Drives forward, steam puffs.
+  - Pos 1 — tender.  Big Boy tender row.  Length 7/8.
+  - Pos 2 — rear engine.  Big Boy engine sprites, flipped via
+    `tmpl_loco_flipped` template (direction slots rotated by 4) so
+    the cab faces backwards relative to consist motion.  Length 8/8.
+    Also steam puffs.
+  - Pos 3 — **numbered shell magazine** (1×).  Capacity 40 shells,
+    `load_amount = 1` per cycle.  Sprite picks from 41 pre-composited
+    PNGs via switch on `cargo_count`.  Visible numeral 0..40 floats
+    above the boxcar body in the train owner's company colour
+    (PALETTE_CC_FIRST recolour on CC-band pixels in the numeral).
+    Length 4/8.  See §5.
+  - Pos 4..24 — **cosmetic boxcars** (21×).  2cc TrainsInNML Gen2
+    Boxcar Type 1 Armoured donor.  `cargo_cap = 0` — pure decoration.
+    Length 4/8 each.
+  - Both wagon items hidden from the purchase menu
+    (`climates_available: NO_CLIMATE`); they only appear via the
+    loco's articulation callback.  This preserves "one magazine,
+    capacity 40" — players cannot tack on spares.
+  - Total length: 8 + 7 + 8 + 22×4 = 111/8 = **13.875 tiles**.
+  - Total capacity: 40 shells (from the single numbered wagon).
+  - Bundled assets:
+    - `sprites/big_boy_loco.png` — loco, unmodified.
+    - `sprites/loco_purchase.png` — derivative purchase thumbnail
+      with American flag + trailing detail painted out (GPL v2).
+    - `sprites/shell_boxcar.png` — cosmetic + numbered wagon donor.
+    - `sprites/numbered_wagon_NN.png` × 41 — pre-composited boxcar
+      + numeral.
+    - `sprites/numeral_NN.png` × 41 — source numerals (build input).
+  - Concept §4's earlier "11 flat wagons w/ crates, 33 shells total"
+    plan is superseded.
+- **Shells shown 1:1 (LOCKED, revised 2026-06-17).** The single
+  numbered wagon renders its own `cargo_count` 0..40 as a floating
+  numeral overlay (concept §5).  Cosmetic wagons have no state.
+  Depletes live during firing (slow unload, §4 above), so shells
+  visibly vanish
   shot by shot.
 - **Reload loop.** Drive empty back to a Supply Outpost; engine
   loads to capacity; return to a Firing Position.
@@ -163,32 +196,71 @@ states — full (outbound, dangerous) and empty (returning,
 vulnerable). Intermediate "3 of 5 fired" states are visible *while
 parked at the Firing Position*, because cargo is draining live there.
 
-## 5. Visible ammo state on the vehicle (LOCKED in shape)
+## 5. Visible ammo state on the vehicle (LOCKED, revised 2026-06-17)
 
-NewGRF can read cargo amount on the vehicle and pick sprites
-accordingly. Combined with the slow-unload firing model in §4:
+Single capacity wagon (the first wagon) displays remaining shell
+count as **plain numeral 0..40** painted on side. Other wagons
+purely decorative (donor boxcar sprites, no state).
 
-- **Per-shell sprite swap.** NewGRF defines distinct sprites for
-  N, N-1, N-2, … 0 shells. Player sees the train visibly deplete
-  while parked at a Firing Position.
-- **No mid-track visible firing.** The train cannot fire while
-  moving; it must be parked at a Firing Position. Visual state
-  while in transit is "however much you had when you left the
-  last station."
+- **Mechanism (LOCKED, billboard overlay).** NML spritelayout on
+  the numbered wagon = 2 layers:
+  - Layer 1: donor boxcar sprite (always shown, single state,
+    no modification).
+  - Layer 2: floating numeral overlay, picked by switch on the
+    wagon's `cargo_count` (1:1 with shells per §4). 41 distinct
+    numeral PNGs (0..40). Big, blocky, legible — not beautiful.
+- **Billboard style.** Single xoffset/yoffset positions numeral
+  above the wagon top. Same sprite seen from every viewing
+  angle — no per-angle painting. Numeral is a visual readout,
+  not boxcar livery.
+- **Company-colour recolour (LOCKED).** Numeral PNGs painted in
+  CC palette band (indices 198-205). Spritelayout sets
+  `recolour_mode: RECOLOUR_REMAP, palette: PALETTE_CC_FIRST +
+  owner_colour`. Same pattern as Outpost tower roof
+  (`outpost.nml:78-87`). Engine recolours per train owner at
+  render time. Friendly = blue (or whatever); enemy =
+  contrasting CC. Reads at a glance who is loaded.
+- **Direction visibility (LOCKED).** Always shown, all 8 angles.
+  No directional gating. Billboard reads the same from every
+  viewpoint.
+- **Sprite count: 41 numeral PNGs.** Plus 8 muzzle-flash
+  sprites for the gun (§6). All other parts donor-sourced.
+- **Live depletion while firing.** `cargo_count` drops 1 per
+  load cycle (~3s) → numeral ticks down 40 → 39 → 38 → ... → 0.
+- **Zoom limitation (open).** Legibility at 2×/4× zoom-out not
+  verified. Numeral big + blocky should survive better than
+  side-painted text. Accepted polish-pass item.
 
-## 6. Firing animation (LOCKED, mandatory)
+## 6. Firing animation (LOCKED, revised 2026-06-17)
 
-The gun must visibly fire. Mechanism: the same "create effect
-vehicle" NewGRF callback that steam locomotives use to puff smoke.
+Original plan was "create effect vehicle" via CBID_VEHICLE_SPAWN_
+VISUAL_EFFECT (steam-puff path). **Killed by source check:**
+`vehicle.cpp:2843-2848` ShowVisualEffect early-returns when train
+enters a station to stop. Movement-coupled spawn path is
+unavailable while parked unloading. No effect-vehicle spawn from
+the train while firing.
 
-- **Trigger condition.** Vehicle is stationary at a Firing
-  Position AND currently unloading shell cargo (i.e. mid-fire).
-- **Effect spawned.** Muzzle flash + smoke effect vehicle at the
-  barrel tip, per shot. Possibly multiple effect entities for
-  recoil dust, ejected casing, etc.
-- **GS role in animation: none.** Animation is purely
-  engine-side, triggered by engine state the NewGRF can observe.
-  The GS and the NewGRF stay decoupled.
+**Locked path: sprite swap on vehicle variable 0x10
+(`load_unload_ticks`).** Verified `newgrf_engine.cpp:776-789` —
+when `current_order == OT_LOADING`, var 0x10 exposes
+`load_unload_ticks` live to NewGRF. Counter runs 40→0→reset.
+
+- **Trigger.** GRF spritelayout switch reads var 0x10. When
+  `var10 == 39` (just-reset post-transfer tick) → render "muzzle
+  flash + recoil" sprite. Else → render normal sprite.
+- **Result.** 1-tick flash per 40-tick cycle = ~1 flash per ~3s.
+  Perfect sync with shell decrement (same counter drives both).
+- **Cost.** +1 sprite state on the gun-bearing engine part × 8
+  angles = 8 extra sprites.
+- **GS role: none.** Pure engine-state-driven sprite swap. GS
+  and NewGRF stay decoupled.
+
+**Optional future enhancement (not locked):** industry-side
+animation on the Forward Bunker via
+`IndustryAnimationTrigger::CargoReceived` to add smoke plume
+particles offset to gun barrel position. Industry animation
+path is NOT movement-gated and can spawn effect vehicles. Defer
+until base path proven in-game.
 
 ## 7. GS responsibilities (LOCKED at the interface level)
 
@@ -367,11 +439,35 @@ pre-implementation design pass, not playtest tuning.
   `ScriptCargoMonitor` instance cap and per-industry keying.
   Verify against `script_vehicle.hpp` / `script_cargomonitor.hpp`
   before locking the firing mechanism.
-- **`gradual_loading` dependency (blocking).** Decide whether fire
-  rate is authoritative from `loading_speed` (breaks if player
-  disables `gradual_loading`) or from a GS-side clock metering
-  CargoMonitor deltas (robust). Leaning GS-side authoritative,
-  `loading_speed` visual-only. Confirm GS can read the setting.
+- **`gradual_loading` dependency (RESOLVED 2026-06-16).** GS
+  rate-cap path locked (§4). GS clock authoritative, 1 shell / 2s
+  cap on damage application. `loading_speed=10` drives visual
+  only. Visual breaks under `gradual_loading=off` but mechanic
+  bounded. Confirm GS can read the setting (for optional warning).
+- **Fire-rate verification.**
+  1. **Drain order across articulated parts (RESOLVED 2026-06-17).**
+     PARALLEL, per-part, simultaneous. `economy.cpp:1655` iterates
+     consist; `GetLoadAmount(v)` reads each part's own engine spec
+     (`economy.cpp:1664, 1293-1296`). Every part with cargo
+     capacity transfers up to its own `load_amount` per cycle.
+     Implication: 11 wagons × load_amount=10 = 110 cargo/cycle =
+     too fast. Forced choice (see §4 config sub-options A/B/C).
+     Current §4 capacity model needs review.
+  2. **Firing animation trigger (RESOLVED 2026-06-17).** Vehicle
+     visual-effect path (CBID_VEHICLE_SPAWN_VISUAL_EFFECT) is
+     movement-coupled and does NOT fire while parked at station
+     (`vehicle.cpp:2843-2848`). Replaced by sprite-swap on
+     vehicle var 0x10 (`load_unload_ticks`), verified
+     `newgrf_engine.cpp:776-789`. See §6.
+  3. **Game tick wall-clock at default speed (blocking).** Was
+     74ms in classic TTD; modern OpenTTD may differ. Affects
+     "~3s/shot" claim. Check `timer_game_tick.h`.
+- **Capacity distribution choice (blocking, was §4 sub-options).**
+  Parallel drain forces: (A) distributed 11:1 — all wagons drop
+  sprite step in lockstep every N shots; (B) single-source —
+  one capacity wagon, others cosmetic; (C) single-source fine —
+  one wagon with 34 sprite states, true 1:1 visual. User leans
+  B. Pick before §4 capacity lock.
 - **Exploitation ruleset (blocking).** §10.5 vectors (station
   spread, multi-vehicle relay, catchment abuse, wandering origin)
   each need an explicit closed rule. Required design pass before
@@ -473,17 +569,51 @@ counter-play, balance), graphics last.
 The deferred graphics pass is tracked in the backlog. See the
 `artillery-train graphics polish` entry filed 2026-06-14.
 
-### 12.4 If/when graphics work resumes — open options
+### 12.4 Locked sprite budget — numeric counter (revised 2026-06-17, built)
+
+Single numbered wagon shows shell count 0..40 as plain numeral
+floating above the boxcar body.  All 8 directions show the
+numeral (§5 LOCKED: "Always shown, all 8 angles").  Implementation
+is pre-composite (boxcar + numeral baked into one PNG per state)
+because nml vehicles don't layer at sprite time — see §5
+"Mechanism" note.
+
+| Item | Bespoke PNGs | Encoded sprites | Notes |
+|---|---|---|---|
+| Loco (Big Boy donor) | 0 | 0 | 2cc TrainsInNML UP 4000 Big Boy, unmodified.  `sprites/big_boy_loco.png`. |
+| Loco purchase thumbnail | 1 | 1 | `sprites/loco_purchase.png`.  Derivative of donor's purchase strip with American flag + trailing detail painted out. |
+| Cosmetic boxcar | 0 | 8 | 2cc TrainsInNML Gen2 Boxcar Type 1 Armoured donor, unmodified.  `sprites/shell_boxcar.png`.  Used 21× per consist. |
+| Numeral source digits | 41 | — | `sprites/numeral_NN.png` (16×14, CC palette band).  Build input only; not referenced from nml. |
+| **Numbered wagon composites** | **41** | **328** | `sprites/numbered_wagon_NN.png` (176×42 each).  Boxcar cells + numeral billboard at top.  Each PNG = 1 spriteset of 8 direction cells. |
+| Muzzle flash sprite (§6) | 0 | 0 | Deferred; not yet built. |
+| **Total bespoke shipped** | **42** | **329** | Big Boy + Boxcar donors (0 bespoke) account for the rest. |
+
+Build pipeline: `sprites/_build_numerals.py` produces the 41 source
+digits; `sprites/_build_numbered_wagons.py` composites each onto
+the boxcar cells.  Both scripts are idempotent and palette-correct
+(they lift the donor's DOS palette so the result indexes cleanly
+under nmlc).
+
+Pre-composite is the chosen path because nml `FEAT_TRAINS` items
+don't expose a runtime layering primitive analogous to industry
+`spritelayout`.  The §5 LOCKED line "NML spritelayout on the
+numbered wagon = 2 layers" reads idiomatically — what shipped is
+two pre-composited layers per state, not two runtime-layered
+sprites.  Functionally identical from the player's view.
+
+### 12.5 If/when further graphics work resumes — open options
 
 These remain available but are not locked. Decide at polish time:
 
 1. **Custom gun segments** (original §12.2 plan, Schwerer Gustav
    mesh, ~24 sprites).
-2. **Repainted Toyland battery wagon with shell-count states**
-   (4 states × 8 angles = 32 sprites).
-3. **Big Boy palette swap to military grey** (8 sprites, minimal).
-4. **Effect-vehicle polish only** (muzzle flash + smoke +
-   recoil dust — no vehicle sprite changes at all).
+2. **Big Boy palette swap to military grey** (8 sprites, minimal).
+3. **Effect-vehicle polish for industry-side smoke** (Forward
+   Bunker cargo-received animation, §6 optional enhancement).
+4. **Donor boxcar selection.** Pick which BaNaNaS train set
+   provides the boxcar base sprite. Candidates: NARS2 (same set
+   as Big Boy, era-matched), 2cc TrainsInNML, UKRS2. Licence
+   check first.
 
 Donor licence audit (GPL / CC, no NC) is a prerequisite for any
 of the above. Sources surveyed previously:

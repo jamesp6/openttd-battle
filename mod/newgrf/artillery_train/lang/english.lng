@@ -6,4 +6,33 @@ STR_GRF_DESC            :Standalone development GRF for the rail-mounted artille
 STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
 
 STR_LOCO_NAME           :Artillery Train (Gustav)
-STR_WAGON_NAME          :Shell Wagon
+STR_WAGON_NAME_NUMBERED :Shell Magazine (numbered)
+STR_WAGON_NAME_COSMETIC :Shell Magazine
+
+STR_IND_FORWARD_BUNKER  :Forward Bunker
+STR_STATION_FORWARD_BUNKER :Forward Bunker
+
+STR_IND_SHELL_FOUNDRY   :Shell Foundry
+STR_STATION_SHELL_FOUNDRY :Shell Foundry
+
+STR_CARGO_NAME_SHEL     :Heavy Artillery Shells
+STR_CARGO_UNIT_SHEL     :Shell
+STR_CARGO_ABBR_SHEL     :SH
+STR_CARGO_UNITS_SHEL    :{COMMA}{NBSP}shell{P "" s}
+STR_CARGO_ITEMS_SHEL    :{COMMA}{NBSP}shell{P "" s}
+STR_IHX_SW_T1_4B        :Sliding Wall T1-4B
+STR_IHX_SW_T1_4C        :Sliding Wall T1-4C
+STR_IHX_SW_T1_5B        :Sliding Wall T1-5B
+STR_IHX_SW_T1_5C        :Sliding Wall T1-5C
+STR_IHX_SW_T1_5D        :Sliding Wall T1-5D
+STR_IHX_SW_T2_4B        :Sliding Wall T2-4B
+STR_IHX_SW_T2_4C        :Sliding Wall T2-4C
+STR_IHX_SW_T2_5B        :Sliding Wall T2-5B
+STR_IHX_SW_T2_5C        :Sliding Wall T2-5C
+STR_IHX_SW_T2_5D        :Sliding Wall T2-5D
+STR_IHX_SW_T3_4B        :Sliding Wall T3-4B
+STR_IHX_SW_T3_4C        :Sliding Wall T3-4C
+STR_IHX_SW_T3_5B        :Sliding Wall T3-5B
+STR_IHX_SW_T3_5C        :Sliding Wall T3-5C
+STR_IHX_SW_T3_5D        :Sliding Wall T3-5D
+STR_IHX_SPACER          :Spacer Car

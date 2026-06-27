@@ -293,6 +293,6 @@ cells deemed "playable" per qualitative review.
 - AI implementation — 2.4+.
 - Foreign-infrastructure sweep — 2.3.
 - Win condition wiring — 2.2.
-- Targeting mode UI — Stage 3 polish.
-- Outpost size tiers — Stage 3 polish.
+- Targeting mode UI — Stage 4 polish.
+- Outpost size tiers — Stage 4 polish.
 - Sign channel — 2.5.

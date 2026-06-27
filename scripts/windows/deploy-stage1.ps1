@@ -15,12 +15,12 @@
 #     SHA256SUMS, RELEASE-NOTES.md, git-ref.txt   (informational)
 #
 # Usage:
-#   .\deploy-stage1.ps1                    # default release (stage-1.11),
+#   .\deploy-stage1.ps1                    # default release (stage-1.13),
 #                                          # loose-extract (Bananas tar is
 #                                          # mirrored as a loose dir so the
 #                                          # GS scanner picks it up under
 #                                          # game\warworks-gs\)
-#   .\deploy-stage1.ps1 -Release stage-1.12
+#   .\deploy-stage1.ps1 -Release stage-1.13
 #   .\deploy-stage1.ps1 -Tar               # drop the .tar in place as-is
 #                                          # instead of extracting. This is
 #                                          # how Bananas hosts it. Use to
@@ -30,7 +30,7 @@
 #   .\deploy-stage1.ps1 -Capture           # launch with -d script=4
 
 param(
-    [string]$Release = "stage-1.11",
+    [string]$Release = "stage-1.13",
     [switch]$Tar,
     [switch]$NoLaunch,
     [switch]$Capture

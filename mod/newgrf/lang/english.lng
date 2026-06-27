@@ -1,8 +1,8 @@
 ##grflangid 0x01
 ##plural 0
 
-STR_GRF_NAME            :Warworks (V1.10)
-STR_GRF_DESC            :Warworks (V1.10) — single-player opening: mandatory HQ placement gate, HQ-sustained first Outpost (within 10 tiles), first-time briefing on HQ build, raw producers removed from the fund dialog, starting balance £1M cash with loans disabled.{}Munitions Works = vanilla inputs → Materiel; Barracks = Materiel + Civilians → Troops; HQ Construction Site marks a pending HQ relocation.{}Civilians = relabelled Passengers.{}Artillery Train (formerly bundled here as "Gustav") moved to standalone development GRF mod/newgrf/artillery_train/.
+STR_GRF_NAME            :Warworks — Stage 2.4 (WIP)
+STR_GRF_DESC            :Warworks — Stage 2.4 (WIP). Territory-conquest battle mod. The version number shown for this GRF is an auto-stamped build that always matches the Game Script; if it looks old after a deploy, OpenTTD is loading a stale cached copy.{}Munitions Works = vanilla inputs → Materiel (defends territory); Barracks = Materiel + Civilians → Troops (fuels attacks); HQ Construction Site marks a pending HQ relocation.{}Civilians = relabelled Passengers.{}Borders show as company-coloured flags — build through your own; water frontiers get sparse corner flags.
 STR_GRF_URL             :https://github.com/jamespassfield/openttd-battle
 
 STR_IND_OUTPOST         :Outpost
@@ -23,6 +23,7 @@ STR_OBJ_AUZ_FENCE            :Auz Fence (cycle view: 0 NW 1 N 2 NE 3 W 4 E 5 SW 
 # Stage 1.8 — Border flag (GS-placed perimeter marker)
 STR_OBJCLASS_BORDER_FLAG     :Territory border
 STR_OBJ_BORDER_FLAG          :Border Flag
+STR_OBJ_BORDER_FLAG_WATER    :Border Flag (Water)
 
 # Stage 1.9 — Auz cut-out decorative objects (placeable for testing)
 STR_OBJCLASS_AUZ_DECO        :Auz decoratives
@@ -92,4 +93,5 @@ STR_CARGO_ITEMS_TRPS    :{COMMA}{NBSP}{P "troop" "troops"} ready for deployment
 
 STR_OUTPOST_MORE_TEXT_ACTIVE   :{BLACK}Materiel stored: {COMMA} ({COMMA}%){}Troops ready for deployment: {COMMA}{}{}Outpost radius of influence:{}    Outpost is active: TRUE{SKIP}{SKIP}{}    Defensive component: {COMMA} / {COMMA} tiles{}    Offensive component: {COMMA} tiles{}    Altitude bonus: +{COMMA} (level {COMMA}){}    Total: {COMMA} tiles{}{SKIP}{SKIP}
 STR_OUTPOST_MORE_TEXT_INACTIVE :{BLACK}Materiel stored: {COMMA} ({COMMA}%){}Troops ready for deployment: {COMMA}{}{}Outpost radius of influence:{}    Outpost is active: FALSE for {COMMA} {P month months}{}    Defensive component: {COMMA} / {COMMA} tiles{}    Offensive component: {COMMA} tiles{}    Altitude bonus: +{COMMA} (level {COMMA}){}    Total: {COMMA} tiles{}{SKIP}{SKIP}
+
 

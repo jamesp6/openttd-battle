@@ -222,9 +222,9 @@ needs:
 ## Deferred to later stages
 
 - Per-Outpost-type targeting modes (specific / furthest / newest /
-  distributed) — Stage 3 polish per concept.
+  distributed) — Stage 4 polish per concept.
 - Foreign-infrastructure sweep (§S2-5) — Stage 2.3.
 - Win-condition wiring for multi-company — Stage 2.2.
 - AI (real combat opponent) — Stage 2.4+.
 - Sign channel — Stage 2.5.
-- Outpost size tiers — Stage 3 polish.
+- Outpost size tiers — Stage 4 polish.

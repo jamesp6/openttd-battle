@@ -431,6 +431,10 @@ class MainGS extends GSController {
     // the legacy path.
     boundary_fence_type            = -1;
     boundary_use_objects           = false;
+    // Stage 2.4 — resolved GSObjectType id for the on-water perimeter
+    // flag (border_flag_water). -1 until the GRF resolves; water
+    // frontier corners get no marker while unresolved.
+    water_flag_type                = -1;
 
     // --- Stage 1.10 — single-player opening state -------------------
     //
@@ -570,15 +574,17 @@ require("lifecycle.nut");
 
 function MainGS::Start() {
     GSLog.Info("============================================================");
-    GSLog.Info("  Outpost Game Script — Stage 1 prototype");
+    GSLog.Info("  Warworks Game Script — Stage 2.4 (WIP)");
     GSLog.Info("  Started at " + _FormatDate(GSDate.GetCurrentDate()));
     GSLog.Info("  Config: grace=" + Config.grace_months +
                " months, radius=" + Config.territory_radius +
                ", victory ratio=" + Config.victory_tile_ratio);
-    // Build stamp. Bump this string whenever a lifecycle/Save/Load
-    // patch lands so the player can confirm the running GS matches
-    // what's on the share. Format: `BUILD <YYYY-MM-DD HH:MM> <tag>`.
-    GSLog.Info("  BUILD 2026-06-14 09:00 label-nw-diagonal+bankrupt-exclusion+no-corner-towns");
+    // Build stamp — AUTO-MAINTAINED. The sync script rewrites the whole
+    GSLog.Info("  BUILD #33  2026-06-27");  // @BUILD-STAMP
+    // each time mod content changes, so the running GS always announces
+    // exactly which build it is. If this shows "#0 unstamped", the GS was
+    // built without going through ~/scripts/sync-openttd-battle.
+    GSLog.Info("  BUILD #33  2026-06-27");  // @BUILD-STAMP
     GSLog.Info("============================================================");
 
     // Effective-config dump (post-overlay). Scraped by the soak rig into
@@ -737,6 +743,14 @@ function MainGS::Tick() {
             this.boundary_use_objects = true;
             GSLog.Info("[boundary] Auz Fences pack resolved — perimeter " +
                        "switched to GSObjectType.BuildObject path.");
+        }
+    }
+    // Stage 2.4 — resolve the on-water perimeter flag object.
+    if (this.water_flag_type == -1) {
+        this.water_flag_type = this.FindWaterFlagType();
+        if (this.water_flag_type != -1) {
+            GSLog.Info("[boundary] Water border flag resolved — water " +
+                       "frontier corners get a company-coloured flag.");
         }
     }
 

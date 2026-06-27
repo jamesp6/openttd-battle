@@ -41,19 +41,75 @@ Active stages:
 
 1. Single-player territory loop (Stage 1 — shipped, single
    cargo, single Outpost size, no targeting UI).
-2. Two-player + AI, ownership flip, minimum combat (Stage 2 —
-   single cargo, single `nearest` targeting, single Outpost
-   size, M2 hold-until-claimed territory, AI strategy layer).
-   See `design/stage2_plan.md` for the 2.x sub-stage breakdown.
-3. Polish (was old Stage 5) — animations, multi-target UI,
-   Outpost size tiers, optional fog of war (parked per §11),
-   any features deferred from Stage 2.
+2. Two-player **mechanics, human-tested** (Stage 2 — single
+   cargo, single `nearest` targeting, single Outpost size, both
+   territory modes [`persist`/M2 + `decay`/M1], ownership flip,
+   minimum combat, sweep, win conditions). **AI removed from
+   this stage** — see the 2026-06-21 split below. Exit gate is
+   **human playtest validates the loop**, not soak-green. Covers
+   sub-stages 2.0–2.3 (sandbox, cross-co spike, territory+win,
+   sweep+vehicles). See `design/stage2_plan.md`.
+3. **AI (Stage 3 — NEW, split out 2026-06-21).** QMTR fork +
+   GS→AI sign channel + battle-strategy layer + utility function
+   + soak. Was sub-stages 2.4–2.8. All the AI design locked
+   2026-06-18 (§6) is banked and executes here. Exit gate is
+   soak-green (AI-vs-AI + replay). This is the riskiest,
+   heaviest block — deferred behind human testing so the AI is
+   designed against observed real play, not assumed play.
+4. Polish + feature-adds (Stage 4 — was Stage 3 / old Stage 5) —
+   animations, multi-target UI, optional fog of war (parked per
+   §11), any features deferred from Stages 2–3. **Artillery
+   train** (promoted from §13 / `concept.artillerytrain.md`) sits
+   here by default but may be pulled before Stage 3 on tester
+   appetite (no AI design dependency — decision 2026-06-24, opt D).
 
-Old §7 (Stage 3 industry chain) and §8 (Stage 4 dual cargo)
-retained below as deprecated reference for design archaeology
-only — do not implement from them.
+**MOVED 2026-06-24 (opt D): Outpost size tiers → Stage 2, before
+the AI.** Three sizes (Small 1×1 / Medium 3×3 / Large 5×5) reshape
+the AI's core decision surface (siting radius + spacing + per-size
+cap = §6 #2/#4 locks, all written Medium-only). Building the AI
+first then adding sizes would stale those locks. Moving sizes into
+human-tested Stage 2 means the AI's siting/allocator re-lock
+(needed anyway for dual cargo, §D-6) absorbs sizes too — re-lock
+AI design ONCE, after all human-tested mechanics settle. Sizes =
+Stage 2 sub-stage 2.6, before the rename boundary.
+
+**Post-Stage-2 sequence (locked 2026-06-21, amended 2026-06-24):**
+Stage 2 (mechanics, human-tested — now incl. Outpost size tiers) →
+**Quartermaster rename** (at the 2→3 boundary; §11 "Quartermaster
+rename + BaNaNaS distribution") → Stage 3 (AI) → Stage 4
+(feature-adds: artillery train [unless pulled earlier], polish).
+The rename sits between Stage 2 and Stage 3 so the AI is built
+against the renamed GS/GRF, and so it precedes any two-player
+BaNaNaS upload.
+
+**Stage 2 ↔ 3 split rationale (2026-06-21).** Human volunteers
+for gameplay testing arrived, replacing the AI's near-term role
+as the PvP-loop stand-in (§11 "AI = filler/practice only").
+Pulling the experimental AI work (your own §6 note: "we do not
+yet know whether QMTR can be steered toward territory at all")
+out of Stage 2 de-risks and shortens it, gets combat mechanics
+in front of real humans sooner, and lets the AI be designed
+after watching real play. Soak doesn't fully go dark during
+Stage 2: savegame-replay mode (CLAUDE.md §11a) runs on
+human-generated saves. No cheap "dumb AI for soak" exists —
+stock AAAHogEx won't found Outposts (not profitable), so the AI
+moves as one block.
+
+Old §7 (industry chain) and §8 (dual cargo) retained below as
+deprecated reference for design archaeology only — do not
+implement from them. (These were the pre-2026-06-04 Stages 3/4;
+the current Stage 3 = AI, Stage 4 = polish are unrelated to
+those dropped sections.)
 
 ## 4. Core mechanic: single-cargo logistics-as-combat (LOCKED 2026-06-04)
+
+> ⚠️ **SUPERSEDED 2026-06-23 — dual cargo restored.** The single-cargo
+> simplification below is REVERSED. Troops + Materiel are both
+> front-line cargoes again (user call: "Troops are DEFINITELY
+> supposed to be in the mod at this stage. Critical for combat
+> mechanics."). Authoritative spec = §11 "Dual-cargo restoration
+> (2026-06-23)". Read that, not this section, for the cargo model.
+> Section kept for history.
 
 Original "build more depots to apply more pressure" model turned the
 core decision into busy-work. Planting buildings is not fun; choosing
@@ -135,25 +191,83 @@ Entire game in miniature. Placeholder art, default Goods cargo. If the
 supply → territory → victory loop isn't fun here, no later stage saves
 it.
 
-## 6. Stage 2 — Two-player + AI
+## 6. Stage 2 — Two-player mechanics (human-tested) + Stage 3 AI
 
-### Rules
+> **STAGE SPLIT 2026-06-21.** This section originally bundled
+> two-player mechanics AND the AI into one "Stage 2." They are
+> now split: **Stage 2** = the two-player mechanics + territory
+> modes + sweep + win conditions, validated by **human
+> playtest**. **Stage 3** = everything in the "AI ..." subsections
+> below (base-AI choice, two-layer architecture, all the
+> 2026-06-18 utility/allocator/siting/gating/surrender locks, the
+> GS↔AI sign channel, soak). The AI design is fully locked and
+> banked here; it simply *executes* in Stage 3, not Stage 2. See
+> §3 "Active stages" for the split rationale. Everything under
+> "### Rules" is Stage 2; everything from "### AI requirements"
+> onward is Stage 3.
+
+### Rules (Stage 2 — mechanics)
 
 - All territory starts neutral.
 - HQ is starting point. Supplied depot extends border.
-- Tile owned by one player until that depot is depleted, then neutral
-  again.
-- Property of player A inside player B's territory: auto-destroyed (or
-  ownership transferred — to be decided in spike).
+- Tile fate when undefended follows the `undefended_tile` mode
+  (§S2-0): `persist`/M2 holds previous owner; `decay`/M1 reverts
+  to neutral.
+- Property of player A inside player B's territory: auto-destroyed
+  (the §S2-5 sweep under `persist`; self-demolish-on-reversion
+  under `decay`).
 - Game ends at 75% captured, or time limit. Most territory wins.
 
-### AI requirements
+### AI requirements (Stage 3)
 
 - Build new industries.
 - Motivated to capture territory.
 - Enable/disable vehicles to prioritise low-stockpile depots.
 
 ### AI implementation approach (LOCKED)
+
+> **DUAL-CARGO RE-LOCK — DIRECTION ONLY (K2, LOCKED 2026-06-24).**
+> The locks below were written under the single-cargo collapse
+> (everything reads `MATE`). The §11 "Dual-cargo restoration"
+> (Materiel defends + Troops project, via the Barracks chain)
+> makes three of them stale; this banner sets the *direction*,
+> detailed parameters deferred to the Stage-3 AI concept session +
+> soak (premature to fix blind before human playtest — same logic
+> as the AI→Stage-3 split).
+>
+> **Keystone = K2 (balanced dual frontier-first).** The AI
+> allocates BOTH flows — Materiel→Outpost (defend) and
+> Troops→Outpost (project) — as parallel frontier-first
+> allocations, co-ranked by the SAME projected-own-tile-gain
+> metric as the #1 utility. No hard defence-first priority.
+> Rejected: K1 (defence-first, offence from surplus — would re-add
+> the defensive override #4 explicitly bans) and K3 (offence-
+> leaning — fights territory-maximise).
+>
+> **Why K2 fits the existing locks:**
+> - Reproduces #4's "no defensive override" instead of overriding
+>   it — a drained Outpost gets MATE only if its projected tile
+>   gain warrants, not because it's threatened.
+> - Directly applies the #1 territory-maximise utility to both
+>   cargoes (rank every candidate delivery by Δ own tiles).
+> - **Mode-sensitive for free:** under `persist`/M2 defence's
+>   marginal tile-value is low (sticky holds tiles) so the AI
+>   leans offensive; under `decay`/M1 losing Materiel reverts
+>   tiles immediately so defence's tile-value rises and the AI
+>   leans defensive — no mode branch needed. Partially self-
+>   handles backlog #147 (QMTR decay tuning).
+>
+> **Stale locks needing a dual-cargo detail pass (Stage 3):**
+> - **#4 MATE allocator** → dual-cargo frontier allocator: ranks
+>   deliveries of EITHER cargo by Δ tile gain; must also price the
+>   deeper Troops chain (Materiel + Passengers → Barracks → Troops)
+>   against shallower Materiel-to-Outpost.
+> - **#5 cargo whitelist** → add `TRPS` + Passengers (`PASS`) +
+>   keep Barracks inputs; both front-line cargoes prioritised.
+> - **#6 vehicle gating** → consider BOTH cargoes' caps/demand
+>   when pausing/selling a route. (Light touch.)
+> - Unaffected (cargo-agnostic): utility #1, siting #2, spacing
+>   #3, construction-protection, events, phases, surrender.
 
 - **Base AI: AAAHogEx** (Rei Ishibashi, GPL v3, v115 of 2026-03-18 at
   fork time). Selected on four criteria: actively maintained, on the
@@ -180,6 +294,18 @@ it.
 - Battle layer must consume the same GS-exposed Outpost state that
   human players see (stockpile, radius, projected pressure) — no
   privileged peeking past what the script API exposes.
+- **AI strategy-layer decisions (the 14 locks, 2026-06-18) — moved
+  to `design/ai_concept.md` §1.** Utility function (#1
+  territory-maximise), Outpost siting (#2), spacing (#3), MATE
+  allocator (#4), cargo override (#5), vehicle gating (#6),
+  construction-site policy (#7), event taxonomy (#8), endgame
+  phases (#9 — none), loan-override (#10 — moot), surrender (#11),
+  overrun-Outpost fate (#12 — conqueror captures), paused-vehicle
+  reactivation (#13), tile-share target (#14). All LOCKED. See
+  `ai_concept.md` for the full text + rejected alternatives. The
+  base-AI choice, two-layer architecture, and sign-channel
+  mechanism stay in this section (above + below); only the
+  strategy-layer behaviour moved.
 
 Detailed seam map, strategy-layer interface sketch, required GS/C++
 API reads, and task order live in `design/stage2_ai.md`. **NOTE:** the
@@ -359,18 +485,34 @@ Both cargo flows depend on:
 - NewGRF production callback configured to drain the Troops waiting
   field to zero each month, so excess truly is wasted.
 
-## 9. Stage 3 (Polish & deferred features) — renumbered from old Stage 5
+## 9. Stage 4 (Polish & deferred features) — was Stage 3, orig. Stage 5
 
-> Renumbered 2026-06-04 from "Stage 5" to "Stage 3" after the
-> drop of old §7 (Stage 3 industry chain) and §8 (Stage 4 dual
-> cargo). Heading numbering retained as "§9" for stable section
-> anchors.
+> **Renumbered 2026-06-21 from "Stage 3" to "Stage 4"** when the
+> AI was split out of Stage 2 into a new Stage 3 (§3). Previously
+> renumbered 2026-06-04 from "Stage 5" to "Stage 3" after the drop
+> of old §7/§8. Heading numbering retained as "§9" for stable
+> section anchors. So: this is the **polish** stage = Stage 4;
+> Stage 3 = the AI (its design lives in §6 under "### AI ...").
 
 - **Multi-mode targeting UI.** Five modes (nearest/furthest/newest/
   distributed/specific) + Story Page console per §11:728-742.
   Deferred from Stage 2 v1; v1 ships single mode = `nearest`.
 - **Outpost size tiers.** Small 1×1 + Large 5×5 per §11:773-784.
-  v1 ships Medium 3×3 only.
+  **MOVED to Stage 2 (sub-stage 2.6) on 2026-06-24 (opt D)** — see
+  §3. Human-tested before the AI so the §6 siting/allocator
+  re-lock absorbs sizes once. NO LONGER a Stage 4 item.
+- **Artillery train (rail-mounted heavy artillery).** Promoted
+  2026-06-21 from the §13 parked "Schwere Gustav" idea to a
+  scheduled **Stage 4** feature. Full feasibility study + locked
+  decisions live in `design/concept.artillerytrain.md` (companion
+  doc) — a mod-only, slow, geometrically-constrained
+  stalemate-breaker that sits on top of the core territory loop.
+  Scheduled after Stage 3 (AI) per the user's roadmap call.
+  **Brings a third cargo, Shells** (2026-06-25) — its dedicated
+  ammunition, separate from Troops, via its own deeper supply
+  chain. Shells feed ONLY the artillery train, not the normal
+  Outpost pulse. See the §11 dual-cargo "Third cargo incoming"
+  note + `concept.artillerytrain.md`.
 - **Animation:** explosion rolling across landscape as border
   retreats. NewGRF animation triggers or `effectvehicle.cpp`
   precedent.
@@ -381,20 +523,25 @@ Both cargo flows depend on:
 - **AI targeting-mode write-back** (sign channel `AI_INTENT|...`)
   per §S2 deferred locks. v1 AI Outposts permanent `nearest`.
 
-Pure polish or significant research. All depend on Stage 2 being
-solid.
+Pure polish or significant research. All depend on Stages 2–3
+being solid.
 
 ## 10. Implementation order (TL;DR)
 
 1. **Stage 1** — Outpost entity + territory GS (shipped).
-2. **Stage 2** — minimum combat + AI, two-player, ownership flip,
-   M2 hold-until-claimed, single-cargo pulse mechanic. Detailed
-   2.x sub-stages in `design/stage2_plan.md`.
-3. **Stage 3** — polish (targeting UI, size tiers, animations,
-   anything deferred from Stage 2).
+2. **Stage 2** — two-player **mechanics, human-tested**: both
+   territory modes (`persist`/M2 + `decay`/M1), ownership flip,
+   single-cargo pulse, sweep, win conditions. **No AI.** Exit on
+   human playtest. Sub-stages 2.0–2.3 in `design/stage2_plan.md`.
+3. **Stage 3** — **AI** (split from Stage 2 on 2026-06-21): QMTR
+   fork, GS→AI sign channel, battle-strategy layer, utility
+   function, soak. Was sub-stages 2.4–2.8. Design locked in §6.
+4. **Stage 4** — polish (targeting UI, size tiers, animations,
+   anything deferred from Stages 2–3).
 
 Old order had S3 (industry chain) and S4 (dual cargo); both
-DROPPED 2026-06-04.
+DROPPED 2026-06-04. The current S3 (AI) / S4 (polish) are
+unrelated to those dropped sections.
 
 ## 11. Locked design parameters
 
@@ -883,6 +1030,39 @@ DROPPED 2026-06-04.
     only money. Forces conservative play; removes "borrow to push"
     as a tactic. Players who burn through starting cash must earn
     their way back via cargo revenue.
+  - **All industries no-closure (LOCKED).** Every industry in the
+    mod — Outposts, Munitions Works, Barracks, raw producers, and
+    any other custom industry — carries the NewGRF "do not close
+    down" property. The engine's random-closure logic is fully
+    suppressed. Rationale: captured industries must persist for
+    the "conqueror exploits them" rule (§11 Territory-loss
+    handling); a raw producer that randomly closes mid-match
+    creates an unrecoverable supply-chain crater no player
+    deserved. Vanilla industries reused as raw resources inherit
+    no-closure via per-industry NewGRF override at match start.
+  - **Disasters: OFF (LOCKED).** GS sets `difficulty.disasters =
+    Off` at match start via `GSGameSettings.SetValue`. No UFOs,
+    no zeppelin attacks, no coal-mine collapse, no submarines.
+    Removes RNG damage to the war economy.
+  - **Vehicle breakdowns: OFF (LOCKED).** GS sets
+    `difficulty.vehicle_breakdowns = None` at match start. Trains,
+    road vehicles, ships, aircraft never break down. Deterministic
+    logistics — no RNG service-interruption.
+  - **Inflation: OFF (LOCKED).** GS sets `economy.inflation = false`
+    at match start. Not an interesting mechanic at 30-month scale;
+    cash hoards stay nominally valuable through the match. Removes
+    one layer of late-game balance creep.
+  - **Industry production fluctuations: OFF (LOCKED).** GS sets
+    `economy.smooth_economy = false` and disables monthly random
+    production swings so raw producers output a stable rate. War
+    economy needs predictable inputs.
+  - **Climate: no restriction (LOCKED).** All four vanilla climates
+    (temperate / arctic / sub-tropical / toyland) are valid match
+    settings. Map-makers choose per scenario. Snow line / desert
+    interaction with altitude system is vanilla (no special rules).
+  - **All other engine settings: vanilla** (knobs, breakdowns,
+    disasters, inflation, climate as above; everything else
+    untouched in v1). Document any additional locks as they land.
   - **Cargo payment rates (knob):**
     - Civilian cargoes (Passengers between towns, Mail, vanilla
       goods) pay at vanilla rates.
@@ -967,8 +1147,31 @@ DROPPED 2026-06-04.
     Towns clustered in a contested middle was considered and
     rejected: cities are large and would block combat geometry, and
     contested-middle towns would compound the snowball problem
-    (whoever wins the centre wins the Passenger supply that drives
+    (whoever wins the centre wins the Civilian supply that drives
     Troops, accelerating their lead).
+  - **Town permissiveness — Permissive authority (LOCKED).** GS sets
+    `economy.town_council_tolerance = Permissive` at match start via
+    `GSGameSettings.SetValue`. Rationale: removes rating-block
+    obstacle for rail/terraform near towns; removes accidental
+    rating-crash from territory-shift mass-clearing of demolished
+    rail/road/station/depot tiles (which still happens under
+    `GSCompanyMode(victim)`). Players free to demolish what they
+    need without grovelling for local authority approval.
+  - **Town growth: vanilla** (cargo-service driven). Each player's
+    logistics drives the towns they serve. Meritocratic. GS can
+    freeze growth via `ScriptTown.SetGrowthRate(town, 0)` if
+    growth-snowball proves an issue in playtest — knob, not default.
+  - **Civilians extraction: vanilla** (any station picks up at the
+    town's spawn rate). No "town ownership" — any company that
+    builds a station within town influence extracts Civilians from
+    the shared pool. Town size is the cap. Competition expressed
+    through station placement + service quality. No GS gating.
+  - **Cash-pay town actions** (advertise small/medium/large, statue,
+    fund buildings, buy rights, bribe, road rebuild) stay
+    **enabled** in v1. Flagged knob: a rich player can pump town
+    growth via these. Revisit if playtest shows "buy the war via
+    advertising" exploits. Disable via the relevant `economy.*`
+    settings at match start if needed.
   - All non-HQ, non-Outpost map area starts neutral.
   - Players can build freely on neutral territory. Building inside
     the opponent's territory is forbidden by the territory rules.
@@ -1165,9 +1368,12 @@ DROPPED 2026-06-04.
       message. (Hard-refused, same intent as before, now post-hoc
       on the snap-back rather than at click.)
     - On valid T, GS spawns a **construction-site NewGRF object** at
-      T (looks identical to HQ, "new/old" label) and starts the
-      18-month timer. Object is a plain object, not a second real
-      HQ — vanilla HQ machinery + save format untouched.
+      T ("new/old" label) and starts the 18-month timer. Object is
+      a plain object, not a second real HQ — vanilla HQ machinery +
+      save format untouched. **Sprite: militaristic
+      construction-site / scaffolding** matching the HQ sprite-swap
+      (see Sprite override below). Same scaffolding sprite reused
+      for Outpost build-phase visuals.
     - At 18 months: GS removes the construction object and calls
       `BuildCompanyHQ(T)` — the real HQ moves to T.
   - **Why snap-back works:** `BuildCompanyHQ` lets the GS move the
@@ -1190,6 +1396,18 @@ DROPPED 2026-06-04.
     whichever site the enemy first reaches). Neutral does not end
     the game; the site persists until built or overrun.
   - No cancellation, no refund. Relocation is a real commitment.
+  - **HQ sprite override — militaristic (LOCKED).** Vanilla company
+    HQ sprite (civilian office tower) is replaced via NewGRF
+    `OBJECT_HQ` override with a militaristic building — fortress /
+    bunker / military-base aesthetic — to match the war-game
+    framing. Matching **scaffolding / construction-site sprite**
+    drives both the HQ relocation construction object AND the
+    Outpost build-phase visuals. One scaffolding sprite, two uses.
+    Pure visual swap; engine machinery, HQ tile shape, and save
+    format untouched. Source GRF TBD via backlog #136; candidates
+    Wasteland, Town Walls Objects, AuzObjects Industry Add-Ons,
+    Fridaemon's Objects (all GPL-verify before lift per
+    sprite-policy Plan A).
   - **Blocking unauthorized moves uses the same snap-back.** Any HQ
     relocation the GS has not sanctioned (no active valid window) is
     reverted by `BuildCompanyHQ(old_tile)` on the next poll. The
@@ -1541,9 +1759,242 @@ above.
 
 Locked during the 2026-06 planning session that pulled combat
 mechanics forward so the Stage 2 AI's utility function could be
-designed against a settled spec. Bundle of nine sub-locks
-(S2-1..S2-9). Every prior §11 / §4 / §8 line saying "territory
-reverts to neutral on supply loss" is superseded by S2-2.
+designed against a settled spec. Bundle of ten sub-locks
+(S2-0..S2-9). Every prior §11 / §4 / §8 line saying "territory
+reverts to neutral on supply loss" is superseded by S2-2 — and
+gated by S2-0 (default `persist` selects the new sticky rule;
+`decay` re-selects the old Stage 1.x supply-revert rule).
+
+#### S2-0. Match mode — `undefended_tile` knob (LOCKED 2026-06-19)
+
+Single bundled knob controlling the fate of any tile with zero
+claimants this month. **Exposed as a GS setting** (declared in
+`mod/gs/info.nut` via `AddSetting` + `AddLabels`) so the player
+picks it in the **Game Script configuration dialog when they
+select the GS at game start** — NOT a `config.nut` constant, NOT
+a deploy-time flag. Read once at match start via
+`GSController.GetSetting("undefended_tile")`, frozen for the
+match's lifetime. No mid-game flipping (mark start-only). The
+soak rig sets it per run via the same GS-setting mechanism.
+
+```
+undefended_tile (GS setting)  0 = persist (default) | 1 = decay
+```
+
+(Decision refined 2026-06-26: originally specced as a `config.nut`
+constant; moved to a player-facing GS setting per user direction
+— mode selection belongs in the GS settings dialog, not in the
+mod files or the Windows deploy scripts.)
+
+- **`persist`** (default) — undefended tile holds previous owner.
+  §S2-2 M2 hold-until-claimed runs. §S2-5 foreign-infra sweep
+  runs. Competitive Stage 2 ruleset. The real game.
+- **`decay`** — undefended tile reverts to neutral. The Stage 1.x
+  supply-revert rule. §S2-5 foreign-infra sweep does NOT run; in
+  its place a **self-demolish-on-reversion** sweep removes the
+  previous owner's own rail / road / station / depot on any tile
+  that flipped owned→neutral this month, under `GSCompanyMode(X)`
+  with full refund (reuses §S2-5 demolition machinery, different
+  trigger condition + always self-puppet). Sandbox / solo-practice
+  ruleset.
+
+Knob bundles two rules (territory transition + infra handling)
+because they are causally coupled — reversion drives self-
+demolish; retention creates foreign tiles to sweep. Independent
+knobbing (option B2) rejected: produces invalid combinations.
+
+**Sub-rules affected by the knob:**
+- §S2-2 territory transitions — the "owned + 0 claimants" matrix
+  row resolves per knob value.
+- §S2-5 foreign-infra sweep — runs under `persist` only. Under
+  `decay`, the self-demolish-on-reversion sweep above replaces it.
+
+**Sub-rules unchanged by the knob (run regardless):**
+- §S2-1 derived ownership + audit row.
+- §S2-3 pulse damage formula (no-ops naturally in a no-opponent
+  match; behaviour under `decay` against AI resolved P1 — see
+  lock below).
+- §S2-3a damage application via `SetProductionLevel`.
+- §S2-4 monthly sequence (steps 6 + 7 branch internally).
+- §S2-6 Chebyshev distance.
+- §S2-7 foreign-Outpost fine (F1, LOCKED 2026-06-19 — reviewed,
+  not just assumed). Event-time read of ownership matrix at
+  `ScriptEventIndustryOpen` footprint centre is mode-agnostic.
+  Fine punishes trespass-at-funding; true in both modes. Under
+  `decay`, enemy territory is more transient so the fine fires
+  LESS often — correct emergent behaviour, not patched. F2 (waive
+  under decay) rejected: rewards opportunistic grabs into
+  collapsing enemy radii. F3 (per-mode multiplier) rejected:
+  knob without evidence.
+- §S2-8 cross-co demolition feasibility findings.
+- §S2-9 engine-blocked items.
+
+**Pulse mechanic under `decay` (P1, LOCKED 2026-06-19).** §S2-3
+pulses run in BOTH modes, same formula, same `Config.pulse_*`
+constants. No `decay`-specific multiplier. Under `decay` a pulse
+naturally hits harder: drain enemy MATE → enemy radius shrinks →
+enemy's now-undefended tiles revert neutral THIS tick → enemy
+infra in lost zone self-demolishes. Cascade is a feature
+(decisive matches, sharp feedback), not a bug. If playtest shows
+too brutal, a `Config.decay_pulse_mult` (option P3) is one knob
+away — not added pre-evidence. No-opponent solo run no-ops via
+§S2-3 eligibility (no eligible targets).
+
+**AI under `decay` (A2, LOCKED 2026-06-19).** `decay` supports AI
+opponents AND multi-human, same as `persist`. QMTR runs in both
+modes — `decay` is a competitive ruleset variant, not a
+no-opponent sandbox. Rejected: A1 (decay = single-player only,
+QMTR never runs) and A3 (AI present but territory-blind). Cost:
+QMTR needs per-mode tuning awareness — see "QMTR siting +
+allocator under decay" open question (§14).
+
+Replaces the implicit Stage 1.x ↔ Stage 2.x codebase split. Single
+unified mod from here on; mode is a `config.nut` value, not a
+build artefact. Soak rig run records must declare the value used.
+
+Naming axis: the knob names the input (undefended tile); values
+describe the rule (`persist` or `decay`). Earlier candidates
+`territory_mode = "sticky" | "decay"` and `match_mode =
+"multiplayer" | "solo"` rejected — `undefended_tile = persist |
+decay` reads literally and decouples the rule from any
+assumption about player count.
+
+#### S2-0a. Decay-mode (M1) balance law (LOCKED 2026-06-21)
+
+Sets the per-Outpost passive MATE drain (the §4/§11 "placeholder
+monthly consumption" knob) as a **derived value**, not a hand-set
+constant, so M1 single-player difficulty auto-balances to the
+map's own generosity. "Decay rate" = R1 (per-Outpost MATE
+stockpile drain per month). In M1 there are no enemy pulses, so
+this passive drain is the sole stockpile pressure — the core
+difficulty dial.
+
+**Derivation — equilibrium condition.** Set total map-wide drain
+equal to a fraction of total raw production:
+
+```
+N · decayrate = C · R
+  R = total raw production reachable at match start (MATE-equiv units/month)
+  A = buildable map area (tiles)
+  B = one fed Outpost's coverage area (tiles, ≈ radius-20 footprint; const knob)
+  N = A / B   (Outposts needed to blanket the map)
+  C = difficulty fraction (knob), default 0.5
+
+⇒ decayrate = C · R · B / A      (per-Outpost, MATE units/month)
+```
+
+**Proportionalities that fall out:**
+- **∝ R** — richer map ⇒ higher per-Outpost drain. Self-balances:
+  the map's own resource generosity sets its own challenge.
+- **∝ 1/A** — bigger map ⇒ *lower* per-Outpost drain. Inverse,
+  NOT direct. Resolves the earlier "decay ∝ map size" question:
+  a bigger map already needs more Outposts (N=A/B), so each must
+  drain *less* to keep total upkeep pinned at C·R.
+- **Net:** if resource density is ~constant (R ∝ A), per-Outpost
+  drain ≈ `C·B·density` = flat per Outpost; total map drain = C·R
+  ∝ map size. Both original intuitions ("∝ resources", "total ∝
+  map") hold — delivered through R, not through a map term in the
+  per-Outpost rate. The only dropped idea was *per-Outpost* ∝
+  map size (would give map_size³ total — over-punishing).
+
+**C knob (LOCKED default 0.5, was 0.6 — revised 2026-06-24 under
+dual-cargo).** At C=1 supply just meets upkeep — survivable
+(Steel ×4 / Goods ×2 conversions yield >1:1 MATE per raw ton) but
+zero margin for offense or expansion to the 75% win. **C=0.5
+leaves a clean 50/50 split**: half of Materiel production is owed
+to defence (covering decay), half is free for aggression /
+over-stock. Tune in soak.
+
+**Dual-cargo reconciliation (amended 2026-06-24).** This law was
+first written under the single-cargo collapse (§4, since reversed
+by the §11 "Dual-cargo restoration"). Under dual-cargo it governs
+**Materiel specifically** — the *defended* stockpile. Reconciled,
+NO formula change, four clarifications:
+
+1. **`R` = gross Materiel-equivalent raw production** (Munitions
+   Works output potential). The law sets total Outpost passive
+   Materiel drain = `C · R`.
+2. **`(1 − C) · R` = the offensive Materiel headroom** — Materiel
+   NOT owed to defence, free to divert into the **Barracks**
+   (Materiel + Passengers → Troops) or to over-stock. At C=0.5
+   that is half of production. *This headroom IS the "room for
+   offence" the C<1 choice buys* — the dual-cargo offence budget
+   on the Materiel side, made explicit.
+3. **Troops also need Passengers**, a town output **not in `R`**.
+   So offensive capacity ≈ the bottleneck of (the `(1−C)·R`
+   Materiel headroom *via Barracks*) and (Passenger throughput).
+   The decay law sizes only the Materiel side; town logistics is
+   a separate parallel gate.
+4. **Enemy pulses stack on top.** In M1-vs-AI (A2) enemy pulses
+   also drain Materiel — *above* the passive decay this law
+   calibrates. S2-0a sets the **passive baseline** survival
+   pressure; combat is additional. M1 solo (no opponents) = pure
+   passive law.
+
+Re-tune C in soak to confirm the (1−C) headroom survives
+realistic Barracks draw + Passenger gating.
+
+**Wrinkle.** R is *theoretical* production. Player can't ship
+100% to Outposts (rail distance, losses, civilian economy
+competing for the same raws). Real achievable supply < R; the C
+knob absorbs the slack. Re-tune once soak shows real
+ship-through fraction.
+
+**Measurement (impl detail, resolve at build).** R = sum of
+start-of-match raw-producer output across the buildable map,
+converted to MATE-equivalent via the Munitions Works ratios
+(Raw ×1, Goods ×2, Steel ×4). A = buildable tile count. Both
+read once at match start; decayrate frozen for the match (knob
+re-read only on new match). B default = radius-20 coverage
+constant. All four (C, B, and the R/A measurement method) are
+`config.nut` knobs.
+
+**Persist (M2) mode unaffected.** This law governs M1 only. M2
+keeps its own drain model (enemy pulses dominate; passive drain
+stays the existing placeholder constant unless a later lock says
+otherwise).
+
+#### S2-0b. Decay-mode (M1) time-limit law (LOCKED 2026-06-21)
+
+Replaces the fixed 30-month match clock (§11) for M1 only. M2
+(persist) keeps the fixed 30-month competitive shape. Time scales
+with each player's share of the map to carve:
+
+```
+T = T₀ + k · (A / P)        (months)
+  A  = buildable map area (tiles)
+  P  = company count at match start (the "intended N", §11/§14;
+       team play sharing one company counts as 1, NOT headcount)
+  T₀ = economy-bootstrap floor (months; map-independent spin-up)
+  k  = months per per-player-tile (knob)
+```
+
+**Derivation.** Expansion is supply-limited (per S2-0a, supply is
+the binding constraint), so a player adds Outposts at a roughly
+constant rate, each covering fixed area B ⇒ claimed area ∝ t
+(linear, NOT radial ∝ t²). Time to carve a share ∝ that share =
+`A/P`. The earlier √A (radial, area∝t²) model is rejected: it
+assumed unconstrained perimeter feeding, which S2-0a forbids.
+
+**Calibration** to the prototype (256², 1v1 ⇒ P=2, 30 months),
+with T₀ ≈ 6:
+```
+30 = 6 + k·(65536/2)  ⇒  k ≈ 7.3e-4
+512² P=2: T = 6 + 7.3e-4·131072 ≈ 102 months
+512² P=4: T = 6 + 7.3e-4·65536  ≈ 54 months
+```
+
+**÷P keeps big maps bounded.** If maps are sized to player count
+(bigger map ⇒ more players, §11 "scale up for more players"),
+`A/P` ≈ constant ⇒ T ≈ constant. A big map chosen for few players
+*intentionally* yields a long match (more empty land to fill).
+The map-area-vs-player-count convention is the §14 open question;
+this law consumes whatever that resolves to.
+
+**Knobs (all `config.nut`):** `T₀` (bootstrap floor, default 6),
+`k` (months per per-player-tile, default 7.3e-4 from the
+calibration above). Tune in soak. T₀ kept (not pure-proportional)
+so tiny maps don't yield sub-bootstrap match lengths.
 
 #### S2-1. Outpost ownership is derived, not stored
 
@@ -1598,6 +2049,13 @@ Monthly territory recompute. The matrix overlay rules:
   reaches in. No special-case code needed.
 
 #### S2-3. Pulse damage formula
+
+> ⚠️ **AMENDED 2026-06-23 (dual cargo).** `MATE_delivered` as the
+> pulse driver is replaced by **`Troops_delivered`**; the drained
+> stockpile is the target's **Materiel**. Formula shape + cap +
+> `T_alloc` semantics are otherwise unchanged — just read "Troops"
+> for the offensive input and "Materiel" for the defended stockpile.
+> See §11 "Dual-cargo restoration (2026-06-23)" §D-3.
 
 For each pulse fired by an attacking Outpost at a single target
 Outpost:
@@ -1869,6 +2327,15 @@ cost.
    reachable own hangar.
 4. Planes in flight: no sweep action. Vanilla lost-orders /
    auto-redirect handles future arrivals at demolished airports.
+   **2.3c empirical footnote (2026-06-22, flagged in Open Questions):**
+   an airport cannot actually be removed while ANY aircraft is bound to
+   it (order destination / home base) — `RemoveAirport` refuses err=265
+   `ERR_VEHICLE_IN_THE_WAY` even for an airborne plane. So the airport
+   demolition DEFERS rather than firing mid-flight; the plane lands, the
+   hangar pre-pass (step 1) sells it and removes the binding, and the
+   next monthly pass clears the now-unbound airport. The literal
+   "demolished mid-flight" path does not occur; the outcome (airport
+   eventually gone, plane handled) is the same, one pass later.
 5. Edge case: plane sent to depot in step 3 with no reachable
    own hangar becomes vanilla "lost". No additional refund
    handling.
@@ -1999,6 +2466,13 @@ patch (out of current scope per §11 top) or a redesign.
 
 ### Stage 2 scope reduction (2026-06-04)
 
+> ⚠️ **PARTIALLY REVERSED 2026-06-23.** The dual-cargo half of this
+> cut is undone — Troops + Materiel restored (§11 "Dual-cargo
+> restoration (2026-06-23)"). The Barracks chain + TRPS cargo come
+> back; backlog #85 (remove Barracks) is voided. The *industry-chain
+> simplification* (single Munitions Works, no Food/Petrol/Weps/Ammo
+> tree) still stands unless the restoration block says otherwise.
+
 Mid-flight scope cut. Earlier roadmap envisioned five stages
 (S1 territory, S2 two-player+AI, S3 custom industry chain, S4
 dual-cargo consumption, S5 polish). After settling combat
@@ -2034,9 +2508,10 @@ Stage 3 (heading anchors preserved).
   fires at the **nearest eligible enemy Outpost within range
   40** automatically. `specific`, `furthest`, `newest`,
   `distributed` and the tile-pick UI all wait for polish.
-- **Outpost size tiers.** §11:773-784 Small + Large variants
-  deferred. Stage 2 v1 ships **Medium 3×3 only** (the Stage 1
-  shape).
+- **Outpost size tiers.** §11:773-784 Small + Large variants.
+  **MOVED into Stage 2 sub-stage 2.6 on 2026-06-24 (opt D)** — no
+  longer deferred. Stage 2 early v1 ships Medium 3×3; 2.6 adds
+  Small + Large before the AI / rename boundary.
 - **AI sign write-back** (`AI_INTENT|...`) for mode change.
   Deferred. v1 AI Outposts permanently `nearest`.
 - **News fan-out beyond vanilla.** Deferred — vanilla news
@@ -2085,6 +2560,185 @@ See `design/stage2_plan.md` for the 2.x sub-stage breakdown:
 2.5 GS→AI sign channel (read-only), 2.6 battle-strategy
 skeleton, 2.7 AI utility function, 2.8 soak + exit.
 
+> **STAGE SPLIT 2026-06-21 (see §3).** Sub-stages **2.0–2.3**
+> remain Stage 2 (mechanics, human-tested; exit on human
+> playtest). Sub-stages **2.4–2.8** (QMTR fork, sign channel,
+> battle-strategy skeleton, utility function, soak) move to the
+> new **Stage 3 (AI)**. The numbering above is retained for
+> traceability against `stage2_plan.md`; a planning session
+> should re-file 2.4–2.8 as Stage 3 task files when AI work
+> begins. This concept note does not rewrite `stage2_plan.md`.
+
+### Quartermaster rename + BaNaNaS distribution (LOCKED 2026-06-21)
+
+The mod is renamed Warworks → **Quartermaster**, executed as a
+discrete step at the **Stage 2 → Stage 3 boundary** (after the
+two-player mechanics are human-validated, before Stage 3 AI work
+begins). Doing it before Stage 3 means the AI is built against
+the already-renamed GS/GRF (no later reference churn).
+
+- **One BaNaNaS lineage, renamed — not a fork.** Stage 1.13
+  "Warworks" is live on BaNaNaS (single-player). BaNaNaS content
+  cannot be author-deleted (permanent for save/server
+  determinism). So rather than publish a second listing, the
+  EXISTING lineage is renamed on the next upload — BaNaNaS lets
+  you edit the display name per version while keeping the opaque
+  unique key. One evolving product, Warworks → Quartermaster; the
+  single-player experience lives inside it via `decay`/M1 mode
+  (§S2-0).
+- **Keep opaque keys (lineage continuity):** GRF grfid
+  `JP\01\01`; GS `GetShortName()` = `OPGS` (players never see it;
+  BaNaNaS keys on it). Reversal of the brief "new grfid for a
+  separate product" idea — single lineage wins.
+- **Rename displays (player-visible):** GRF `STR_GRF_NAME` →
+  `QuartermasterGRF`, file `warworks.nml`/`.grf` →
+  `quartermaster.*`; GS `GetName()` + code class `OutpostGS` →
+  `QuartermasterGS`; AI already `QuartermasterAI` / `QMTR` (fresh
+  — no 1.13 listing, Stage 1 had no AI). Display style is the
+  no-space form, matching the existing AI.
+- **Save-compat:** changing GS `GetName()` severs old-save → GS
+  auto-upgrade (documented OTTD script-ID bug), but no
+  long-lived saves to preserve, so accepted. GRF grfid kept →
+  old GRF saves load fine.
+- **First two-player BaNaNaS upload happens at or after this
+  rename** — the rename always PRECEDES any two-player publish
+  (hard constraint; the old name is permanent once re-published).
+- **Cost:** coordinated reference sweep (CLAUDE.md, soak-rig.md,
+  Windmill, sync scripts, build scripts) + regenerating soak
+  replay `.sav` fixtures (they embed the GS short name). Must
+  land between soak runs, never mid-match.
+- Sources: wiki Script Identification, bananas.openttd.org.
+
+### Dual-cargo restoration (2026-06-23)
+
+Reverses the single-cargo collapse of §4 (2026-06-04). User
+directive: "Troops are DEFINITELY supposed to be in the mod at
+this stage. Critical for combat mechanics." Restores the ORIGINAL
+two-cargo combat model. Authoritative over §4 + §S2-3 wherever
+they say "single cargo" / "MATE drives everything".
+
+> **HARD LOCK — dual cargo is committed absolutely (2026-06-25).**
+> User: "Dual cargo I am committed to absolutely. Lock it in."
+> This is NOT provisional and NOT to be re-collapsed to single
+> cargo. The single-cargo model (§4 2026-06-04) is permanently
+> dead. Any future doc/code that re-reads one cargo for both
+> defence and offence is a regression to be fixed, not a design
+> option. Materiel defends, Troops project — full stop.
+>
+> **Third cargo incoming — Shells (artillery train, Stage 4).**
+> The rail-mounted artillery train (§9 / §13 /
+> `design/concept.artillerytrain.md`) fires using its own
+> dedicated **Shells** cargo — a separate offensive munition from
+> Troops, produced via the artillery train's own (deeper) supply
+> chain. So the cargo model is **two front-line cargoes baseline
+> (Materiel + Troops) + a third (Shells) added with the Stage-4
+> artillery superweapon.** Shells do NOT feed the normal Outpost
+> pulse — they are the artillery train's ammunition only. Shell
+> chain detail is canonical in `concept.artillerytrain.md`; noted
+> here so the cargo model is complete. Not a Stage 2/3 concern.
+
+- **D-1. Two front-line cargoes.**
+  - **Materiel (`MATE`)** — stockpiled, capped per Outpost,
+    drained by incoming enemy pulses (+ the §11:99 passive
+    monthly decrement). **Defends** — feeds the radius
+    `defensive_component`.
+  - **Troops (`TRPS`)** — unstockpiled, consumed monthly. Sum
+    delivered to an Outpost during the month fires that Outpost's
+    end-of-month **offensive pulse**; excess wasted. **Projects**
+    — feeds the radius `offensive_component` AND sets pulse
+    magnitude.
+- **D-2. Sourcing = Barracks chain (option A, 2026-06-23).**
+  - **Barracks** industry (already defined in
+    `mod/newgrf/warworks.nml`): inputs **Materiel + Passengers**,
+    output **Troops**. Both inputs required (no Passengers → no
+    Troops; no Materiel → no Troops).
+  - Towns become a war input via Passengers — carries the
+    intended moral weight (every pulse built on people moved out
+    of a town).
+  - **Materiel** sourced as before (Munitions Works / the
+    existing supplier).
+  - Both cargoes ride any transport mode (rail / road / **ship** —
+    see D-8 / air).
+- **D-3. Pulse formula (amends §S2-3).** Offensive input is
+  **Troops delivered this month** (not MATE). The drained
+  stockpile is the target's **Materiel**. Formula shape, cap,
+  `T_alloc` distribution, range-40, Chebyshev distance — all
+  unchanged; substitute Troops for the offensive input:
+  ```
+  damage = min(int(Troops_alloc × 10 / d), Troops_alloc / 2)
+  ```
+  drained from target Materiel. Eligibility: target **Materiel
+  stockpile > 0**. The §S2-3a `SetProductionLevel`-signalled
+  NewGRF drain mechanism is unchanged — it drains the Outpost's
+  **Materiel** acceptance.
+- **D-4. Radius formula (restores §11 original).**
+  `radius = defensive_component(Materiel stockpile) +
+  offensive_component(Troops delivered) + altitude_level`. The
+  single-cargo collapse that made both components read one cargo
+  is undone; each component reads its own cargo again.
+- **D-5. Asset state — mostly already in tree.** `TRPS` cargo +
+  the Barracks industry survive in `warworks.nml` (the #85
+  removal was never executed). Restoration is un-collapsing GS
+  logic, not new NewGRF from scratch. **Backlog #85 (remove
+  Barracks/Munitions) is VOID. Backlog #84 (strip Materiel/Troops
+  refs) is VOID / inverted** — those refs are correct again.
+- **D-6. Stage 3 AI impact — DIRECTION LOCKED 2026-06-24 (K2),
+  detail deferred.** §6 AI locks (2026-06-18) assume single-cargo
+  MATE-first. With two cargoes the AI routes **both** — Materiel
+  to defend, Troops to project — plus the Barracks chain (Materiel
+  + Passengers → Troops). **Direction = K2** (balanced dual
+  frontier-first; co-rank both flows by projected own-tile gain) —
+  see the dual-cargo re-lock banner atop §6 "AI implementation
+  approach". Three stale locks (#4 allocator, #5 whitelist, #6
+  gating) get a detailed dual-cargo parameter pass in the Stage-3
+  AI concept session + soak; the rest are cargo-agnostic and
+  unaffected. K2 is also mode-sensitive by construction, partially
+  self-handling backlog #147.
+- **D-7. Barracks conversion ratio — LOCKED 1:1, no knob
+  (2026-06-24, Stage 2.4).** 1 Materiel + 1 Passengers → 1 Troops,
+  hardcoded in the NewGRF produce callback (`produce_barracks`,
+  `warworks.nml`). The runtime-tunable `Config.barracks_*` knob
+  proposed in stage2.4_tasks A4 was **declined** by the user: a GS
+  config value cannot reach a NewGRF compile-time property (§11a)
+  and NewGRF params were already rejected (0-at-runtime footgun,
+  `warworks.nml` L36-42). 1:1 keeps balancing simple. Tooth-to-tail
+  realism (1:3–10) is NOT pursued. Still cosmetic-open: rename
+  Passengers → "Personnel" for this chain (deferred, §D-7 original).
+- **D-8. Boats carry both cargoes (Stage 2 feature).** Ship
+  vehicle types refittable to **Materiel AND Troops**; water
+  routes are valid for both supply and troop projection. Pairs
+  with water territory demarcation (backlog #148). See
+  `design/stage2_plan.md`.
+- **D-8a. Water demarcation = sparse company-coloured corner
+  flags (LOCKED 2026-06-25, Stage 2.4 playtest).** The original
+  buoy plan was dropped: the engine renders buoys neutral grey
+  (no company colour) with a large waypoint nametag. The ONLY
+  primitive that adopts company livery is a 2CC NewGRF object,
+  but objects are solid to ships — a full water perimeter would
+  wall the owner's own navy in. Resolution: a 2CC on-water flag
+  object (`border_flag_water`) placed ONLY on convex frontier
+  CORNERS, leaving straight runs + channels open for ship
+  passage. Trade-off accepted: the water border is a dotted line
+  of flags, not a solid wall. Build-through is preserved by NOT
+  marking the flag irremovable (same as the land flag, whose
+  `OBJ_FLAG_IRREMOVABLE` was also removed this stage to fix
+  player overbuild — the `OWNER_NONE`+`CannotRemove` clear path
+  was blocking construction).
+- **D-9. Industry-chain simplification still stands.** The
+  single Munitions Works → Materiel model (no Food/Petrol/Weps/
+  Ammo tree) is NOT reopened by this. Only the **dual-cargo
+  front-line + Barracks-for-Troops** half returns. If the full
+  multi-input chain is wanted, that is a separate future call.
+- **D-10. M1 decay law (S2-0a) reconciled (2026-06-24).** The
+  S2-0a `decayrate = C·R·B/A` law was written single-cargo;
+  reconciled to dual-cargo with NO formula change — see the
+  "Dual-cargo reconciliation" amendment in §S2-0a. Key results:
+  `R` = gross Materiel-equivalent production; `(1−C)·R` = the
+  offensive Materiel headroom (Barracks budget); Passengers are a
+  separate parallel offence gate; enemy pulses stack above the
+  passive baseline. **C default revised 0.6 → 0.5** (clean 50/50
+  defence/offence split).
+
 ## 12. Art notes
 
 Sprite requirements gathered during design. Art is downstream of
@@ -2109,10 +2763,15 @@ mechanics; this list grows as decisions land.
 
 ## 13. Parked ideas (future exploration, not in scope yet)
 
-- **Schwere Gustav — rail-mounted superweapon.** The historical
-  80 cm Schwere Gustav was the largest gun ever fired in combat
-  and was rail-mounted. Perfect thematic fit for a rail-logistics
-  war game. Loose implementation seeds (none locked):
+- **Schwere Gustav — rail-mounted superweapon. PROMOTED
+  2026-06-21 to a scheduled Stage 4 feature** (see §9 "Artillery
+  train" + the companion doc `design/concept.artillerytrain.md`,
+  which already holds locked feasibility decisions). No longer
+  merely "parked" — it has a roadmap slot after Stage 3 (AI). The
+  historical 80 cm Schwere Gustav was the largest gun ever fired
+  in combat and was rail-mounted. Perfect thematic fit for a
+  rail-logistics war game. Original loose seeds (superseded by
+  the companion doc's locks where they conflict):
   - A unique vehicle class or special rail-borne Outpost variant
     that must be transported on its own dedicated track to a firing
     position before it can deploy.
@@ -2152,6 +2811,16 @@ mechanics; this list grows as decisions land.
 
 ## 14. Open questions (not being brainstormed yet, flagged so not lost)
 
+- **§S2-5 Phase 5 plane-in-flight wording (raised by 2.3c impl,
+  2026-06-22).** The text says an in-flight plane's airport is
+  "demolished mid-flight" and vanilla lost-orders fires. Empirically
+  the engine REFUSES `RemoveAirport` while any aircraft is bound to the
+  airport (even airborne) — err=265. So demolition defers one pass: the
+  plane lands, the hangar pre-pass sells it (removing the binding), and
+  the next pass clears the airport. Same end-state, one month later. The
+  implementation handles this; the question is purely whether to re-word
+  §S2-5 Phase 5 in a concept session (footnote already added inline).
+  See `design/stage2.3c_notes.md` finding #1.
 - **Where does the "intended company count N" come from at match
   start?** Options: GS config setting set via in-game console, baked
   per-map scenario, or encoded in the map seed. Implementation
@@ -2175,20 +2844,37 @@ mechanics; this list grows as decisions land.
   Passengers is renamed to "Personnel" for this chain. Resolve
   before Stage 4.
 
-- **Overrun Outpost fate.** Outposts are indestructible (GS cannot
-  close industries; all flagged no-closure). When enemy territory
-  advances over an enemy Outpost, the building stays standing. Open:
-  - Does control/ownership change, or does it stay the original
-    owner's (a derelict enemy structure inside your land)?
-  - Can the conqueror deliver cargo to it and use its radius /
-    pulses, or is it inert until/unless the original owner re-supplies?
-  - If the original owner re-supplies it (trains can still reach
-    across enemy land), does its radius re-bloom inside enemy
-    territory — a re-established pocket? Contested-tile rules (§ topic
-    5, ownership channel) interact here.
-  - Does a permanent inert enemy Outpost block the conqueror from
-    building their own Outpost nearby (footprint / spacing)?
-  Big unresolved knot. Resolve before Stage 2 territory-flip spike
-  depends on it. The old "GS demolishes overrun Outpost — pure
-  denial" rule is VOID.
+- **~~Overrun Outpost fate.~~ RESOLVED 2026-06-18** — see §6
+  "Overrun-Outpost fate" lock. Conqueror captures and can use
+  it; logical ownership transfers when center tile flips to
+  another company; wrong-owner deliveries dropped on arrival;
+  shadow-ownership in GS state, published via OUTPOST2 sign
+  channel; footprint still blocks placement (engine-level).
+
+- **GS-data exposure for QuartermasterAI (OPEN) — moved to
+  `design/ai_concept.md` §2.** Six sub-questions (a)–(f) on what the
+  GS must publish so the AI can act on the 14 strategy-layer locks:
+  (a) tile-ownership map mechanism, (b) radius-formula home, (c)
+  enemy-pressure visibility, (d) global tile-share sign, (e) sign
+  schema versioning, (f) mod economic-rule exposure. Lock in a
+  concept session before the Stage 3 sign-channel task spec. Opener
+  prompt lives in `ai_concept.md` §2.
+
+- **`undefended_tile = "decay"` follow-ups (2026-06-19).** S2-0
+  lock in. Resolution status:
+  1. **Pulse mechanic (§S2-3) under `decay`. RESOLVED P1** — see
+     §S2-0 "Pulse mechanic under decay" lock. Pulses run both
+     modes, same formula; decay cascade is a feature.
+  2. **Foreign-Outpost fine (§S2-7) under `decay`. RESOLVED F1** —
+     see §S2-0 unchanged-list, §S2-7 entry. Event-time read is
+     mode-agnostic; fine fires on trespass-at-funding in both
+     modes, just less often under decay (emergent).
+  3. **QMTR siting + allocator under `decay`. DEFERRED Q3c** —
+     backlog #147. Ship decay AI persist-tuned; tune after first
+     decay soak. Q3a (per-mode allocator) vs Q3b (accept degraded)
+     decided on soak evidence, not pre-tuned.
+
+- **Quartermaster rename — RESOLVED + LOCKED 2026-06-21.** See
+  §11 "Quartermaster rename + BaNaNaS distribution". Scheme +
+  timing (Stage 2 → Stage 3 boundary) locked. No longer open.
 

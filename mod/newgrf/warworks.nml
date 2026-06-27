@@ -30,7 +30,7 @@ grf {
     name:                   string(STR_GRF_NAME);
     desc:                   string(STR_GRF_DESC);
     url:                    string(STR_GRF_URL);
-    version:                25;         /* Stage 2.2B (2026-06-18, V1.13 §6 port) — outpost_location_ok adds industry_distance(outpost) >= 10 clause: forces 10-Manhattan-tile spatial separation between Outposts so packed-claim snowball is impossible. Plus prior: #134 fund_cost_multiplier=128, #124 sprite threshold rank*150, V1.12 UX/UI bundle, #127 industry scatter. No callback signatures / object IDs / tile IDs changed; min_compatible_version unchanged at 10. */
+    version:                33;         /* Stage 2.4 (2026-06-25) — adds border_flag_water object (id 7, 2CC on-water perimeter flag for sparse water-corner demarcation). v26 (same day) dropped OBJ_FLAG_IRREMOVABLE from border_flag for build-through but was published WITHOUT bumping past an earlier v26 build that lacked the water object — OpenTTD won't reload a same-version GRF, so the water object never reached the running game. Bumping to 27 forces the reload. No object IDs reused / callback signatures / tile encodings changed; save-compatible. min_compatible_version unchanged at 10. */
     min_compatible_version: 10;         /* Stage 1.10 GS-injection + HQ-first gate state not save-compatible with v9; 2.2B did not break save compat */
 
     /* NOTE: conversion ratios are NOT NewGRF parameters. NML def_value
@@ -2293,12 +2293,10 @@ switch (FEAT_OBJECTS, SELF, sw_auz_fence_view, view) {
  * engine recolour it to the OWNING company's primary livery at
  * render time — replaces the SCC-coloured dot signs that came before.
  *
- * OBJ_FLAG_IRREMOVABLE prevents the player from bulldozing border
- * flags (concept: territory marker must be authoritative; player
- * builds inside the territory, not on the perimeter). The GS still
- * removes flags as the border shifts: it calls GSTile.DemolishTile
- * OUTSIDE any GSCompanyMode so the demolish runs as deity (the
- * engine bypasses the IRREMOVABLE check for deity).
+ * Stage 2.4: the flag is intentionally NOT irremovable — see the
+ * object_flags note below. Markers must never block the player's
+ * construction, so the player can overbuild (engine auto-clears) or
+ * even bulldoze a flag; the monthly territory pass re-places it.
  *
  * Placeholder visual uses Flag_ConcreteBase (tall pole + concrete
  * pad). The pad covers the tile's ground neatly so the perimeter
@@ -2336,21 +2334,27 @@ item (FEAT_OBJECTS, border_flag, 3) {
         build_cost_multiplier: 0;
         /* OBJ_FLAG_ANYTHING_REMOVE = engine's ObjectFlag::Autoremove
          * (bit 2 — NML and engine use different names for the same
-         * flag). Required alongside IRREMOVABLE so the GS can
-         * demolish flags as the border shifts: the engine's
-         * ClearTile_Object skips the CannotRemove check when both
-         * flags are set (object_cmd.cpp line 575:
-         * `CannotRemove && !Autoremove`). The player's bulldoze tool
-         * still hits CheckTileOwnership / CannotRemove on the manual
-         * path, so the flag stays protected against direct removal.
-         * Bonus UX: a player overbuilding with rail/road also gets
-         * the auto-removal path, so border flags don't block
-         * legitimate infra placement. Discovered Stage 1.9 — border-
-         * flag fade-out was silently broken before this flag was
-         * added (deity-mode demolish failed CheckTileOwnership, and
-         * even owner-mode demolish would have failed CannotRemove
-         * without Autoremove). */
-        object_flags:          bitmask(OBJ_FLAG_2CC, OBJ_FLAG_IRREMOVABLE,
+         * flag). Lets the GS demolish flags as the border shifts and
+         * lets a player overbuild rail/road/station straight across a
+         * flag (the engine auto-clears it).
+         *
+         * Stage 2.4 (2026-06-25 playtest fix): OBJ_FLAG_IRREMOVABLE
+         * REMOVED. It was blocking player build-through. ClearTile_-
+         * Object (object_cmd.cpp) returns CMD_ERROR for an overbuild
+         * when the flag tile is OWNER_NONE and CannotRemove is set
+         * ("Owned by nobody and unremovable, so we can only remove it
+         * with brute force"). GS-placed perimeter flags hit that path,
+         * so rail/road/station could not be laid across them. Dropping
+         * CannotRemove makes every owner-case fall through to allowed:
+         * the OWNER_NONE branch no longer errors, and the owner-of-tile
+         * branch was already fine (`CannotRemove && !Autoremove` =
+         * false once Autoremove is set). Trade-off: a player may now
+         * manually bulldoze a perimeter flag — harmless, the monthly
+         * territory pass re-places it (ReconcileMarkersOverInfra /
+         * ApplyBoundaryByOwner). Authoritative-marker intent is given
+         * up in favour of never obstructing construction (concept C1
+         * locked rule: markers must never block the player). */
+        object_flags:          bitmask(OBJ_FLAG_2CC,
                                        OBJ_FLAG_ANYTHING_REMOVE,
                                        OBJ_FLAG_ALLOW_BRIDGE);
         height:                4;
@@ -2358,6 +2362,65 @@ item (FEAT_OBJECTS, border_flag, 3) {
     }
     graphics {
         default: sl_border_flag;
+    }
+}
+
+/* Stage 2.4 (2026-06-25) — on-WATER variant of the perimeter flag.
+ *
+ * Buoys (the first 2.4 water marker) looked wrong: the engine renders
+ * them neutral grey (no 2CC company colour) and they carry a large
+ * waypoint nametag. This object is the same 2CC flag fabric, placed on
+ * water, so it adopts the owning company's livery exactly like the land
+ * flag — and has no station nametag.
+ *
+ * OBJ_FLAG_ON_WATER lets it sit on a water tile; OBJ_FLAG_DRAW_WATER
+ * makes the engine draw the sea/canal under it (so the flag reads as
+ * floating on water rather than on a land pad). No IRREMOVABLE — same
+ * build-through rule as the land flag (a player may overbuild a dock /
+ * lock over it; the monthly pass reconciles).
+ *
+ * Placed SPARSELY — the GS (ComputeBoundaryByOwner) only emits water
+ * frontier CORNER tiles, leaving straight runs open so ships still
+ * transit the border. Solid objects block ship movement, so a full
+ * water perimeter would wall the owner in; corner-only keeps lanes
+ * navigable while still marking the territory. Bespoke buoy-base art is
+ * Stage 4 polish (#81); for now the bare flag floats. */
+spritelayout sl_border_flag_water {
+    building {
+        sprite:        spr_auz_flag_nobase;
+        /* Same 2CC remap path as sl_border_flag — CC1 indices
+         * (198..207) recolour to the owning company's primary livery. */
+        recolour_mode: RECOLOUR_REMAP;
+        palette:       PALETTE_USE_DEFAULT;
+        xoffset: 0; yoffset: 0; zoffset: 0;
+        xextent: 16; yextent: 16; zextent: 16;
+    }
+}
+
+/* Local id MUST be unique per FEAT_OBJECTS. id 7 collided with
+ * auz_shed_barrels_right_v2_obj (the later decl silently overwrote
+ * this one, so "Border Flag (Water)" vanished from the object list
+ * and MainGS::FindWaterFlagType could never resolve it — the
+ * "border flag (Water) not in object list" GS warning). Moved to 27
+ * (next free; 0–26 were all taken). Next new object = 28. */
+item (FEAT_OBJECTS, border_flag_water, 27) {
+    property {
+        class:                 "WWBF";
+        classname:             string(STR_OBJCLASS_BORDER_FLAG);
+        name:                  string(STR_OBJ_BORDER_FLAG_WATER);
+        climates_available:    ALL_CLIMATES;
+        size:                  [1, 1];
+        build_cost_multiplier: 0;
+        object_flags:          bitmask(OBJ_FLAG_2CC,
+                                       OBJ_FLAG_ON_WATER,
+                                       OBJ_FLAG_DRAW_WATER,
+                                       OBJ_FLAG_ANYTHING_REMOVE,
+                                       OBJ_FLAG_ALLOW_BRIDGE);
+        height:                4;
+        num_views:             1;
+    }
+    graphics {
+        default: sl_border_flag_water;
     }
 }
 

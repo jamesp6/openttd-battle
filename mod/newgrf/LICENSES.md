@@ -37,6 +37,53 @@ All consumed packs (both kinds) are GPLv2-compatible.
 - **Attribution requirement:** the GRF credits string must name
   the 2cc TrainsInNML upstream when this sprite is in use.
 
+### FIRS — Pyrite Smelter industry sprites
+
+- **Author:** Andy "andythenorth" + the FIRS contributors.
+- **Source:** <https://github.com/andythenorth/firs>
+  (`src/graphics/industries/pyrite_smelter.png`, retrieved 2026-06-15).
+- **License:** GPL v2 (FIRS-wide, `license.pt` in the repo root).
+- **File bundled:** `mod/newgrf/artillery_train/sprites/shell_factory.png`
+  — verbatim copy of FIRS's pyrite_smelter.png.  800×311 8-bit
+  palette PNG, 9 component sprites at known offsets (greeble,
+  roaster ×2, chimney, acid plant ×2, metal ×2, office).
+- **Why bundled:** placeholder donor sprite for the Shell Foundry
+  industry in the artillery train mod.  The Pyrite Smelter
+  silhouette (chimney + roasters + acid plant) reads as a heavy
+  munitions plant.  See concept.artillerytrain.md §4
+  ("Shell Foundry industry — LOCKED option A").
+- **Modifications planned:** none for first pass.  Future work
+  (backlog #109) may recolour and/or replace specific components
+  (e.g. swap acid-plant tanks for shell stockpiles); any
+  derivative remains GPL v2 or later.
+- **Attribution requirement:** as above.
+
+### Finnish Trainset — GBL covered wagon
+
+- **Author:** juzza1, kyosuke1989 (Finnish Trainset); fork by jfkuayue.
+- **Source:** <https://github.com/jfkuayue/Finnish-Trainset-Fix>
+  (`gfx/gbl_1.png` = default/closed state, retrieved 2026-06-19).
+  Upstream project: <https://dev.openttdcoop.org/projects/finnishtrainset/>.
+- **Upstream BaNaNaS:** `4a560101` (Finnish Trainset).
+- **License:** GPL v2 (repository `LICENSE`).
+- **File bundled:** `mod/newgrf/artillery_train/sprites/shell_boxcar.png`
+  — verbatim copy of GBL closed-state PNG.  300×80 8-bit palette PNG;
+  8 directions in top 40px row (Finnish `template11` layout).  Used as
+  both the cosmetic-wagon donor and the body layer of the numbered
+  magazine composites.
+- **Derivative work:** the 41 `numbered_wagon_NN.png` composites combine
+  this GBL body (lower layer) with the locally-generated numeral overlay
+  (upper layer, CC palette index 1 = near-black so it reads on any
+  background — NOT company-recoloured).  Composites produced by
+  `sprites/_build_numbered_wagons.py`; stay GPL v2 or later.
+- **Why bundled:** user-chosen dark covered-wagon body.  Reads as a
+  munitions magazine; darker/less colourful than the prior 2cc boxcar.
+- **Era note:** GBL introduced 1970 in source; Big Boy is 1941.  Era
+  mismatch accepted for the dev GRF; revisit at polish.
+- **Modifications planned:** none for the donor body itself.
+- **Attribution requirement:** GRF credits string names the Finnish
+  Trainset upstream when this sprite is in use.
+
 ### 2cc TrainsInNML — Gen2 Flat Wagon (crates load)
 
 - **Author:** Transportman + the 2cc TrainsInNML contributors.
@@ -56,6 +103,32 @@ All consumed packs (both kinds) are GPLv2-compatible.
   (backlog #109) may repaint crates as artillery shells; any
   derivative remains GPL v2 or later.
 - **Attribution requirement:** as above.
+
+### Iron Horse — Pegasus loco + cosmetic wagons
+
+- **Author:** Andy "andythenorth" + the Iron Horse contributors.
+- **Source:** <https://github.com/andythenorth/iron-horse> (Iron Horse 4).
+  Sprites extracted from the locally-built `generated/graphics/iron-horse/`
+  PNGs (run `make graphics nml`); spriteset cell geometry + per-direction
+  offsets copied verbatim from the generated `iron-horse.nml` templates
+  (`spriteset_template_asymmetric_*`, `spriteset_template_symmetric_*`).
+- **Upstream BaNaNaS:** `43411223` (Iron Horse 4).
+- **License:** GPL v2 (repository `license.pt`).
+- **Files bundled** (`mod/newgrf/artillery_train/sprites/`):
+  - `pegasus.png` — 2-8-2 Pegasus (LNER P1/P2), FREIGHT_BLACK livery
+    body row (y=70).  Used as the permanent towing locomotive at the
+    head of the artillery consist.
+  - `ih/sliding_wall_car_type_{1,2,3}_pony_gen_{4B,4C,5B,5C,5D}.png` —
+    sliding wall vans (15 variants).
+- **Use:** Pegasus = artillery tug (STREAM A), STOCK_STANDARD livery
+  (body row y=40) for company-colour pixels.  The 15 sliding wall
+  vans are standalone numbered buyable vehicles for design review
+  (STREAM B), no intro/end dates.  Only the body sprite row (y=10) is
+  taken; IH's sprite-stack overlay layers (tail lights etc) are not
+  replicated.
+- **Modifications:** none to the sprites themselves.
+- **Attribution requirement:** GRF credits string names Iron Horse
+  upstream when these sprites are in use.
 
 ## External NewGRFs consumed (soft runtime dependencies)
 
